@@ -89,36 +89,42 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 /** Where a step is saved. The numbers outlive a version, so they stay fixed. */
-const STEP = { languages: 0, permissions: 1, shortcut: 3, setup: 4, download: 5, try: 6, done: 7 };
+const STEP = { languages: 0, microphone: 1, typing: 2, shortcut: 3, setup: 4, download: 5, try: 6, done: 7 };
 async function bootAt(step: keyof typeof STEP) {
   backend.onboarding_step = STEP[step];
   await boot();
 }
 
+/** Allow both, and leave the pages that asked for them. */
 async function grantAndContinue() {
   perms = { microphone: true, accessibility: true };
   vi.advanceTimersByTime(1600); await settle();
   await clickNext();
+  if (visibleStep() === "typing") await clickNext();
 }
 
 describe("step navigation", () => {
-  it("starts on the languages with seven progress dots and no Back", async () => {
+  it("starts on the languages with eight progress dots and no Back", async () => {
     await boot();
     expect(visibleStep()).toBe("languages");
-    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(7);
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
     expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
     expect($("#ob-back").hidden).toBe(true);
     // No permission is needed to answer the first question.
     expect(next().disabled).toBe(false);
     await clickNext();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("explains each permission beside its button", async () => {
-    await bootAt("permissions");
+    await bootAt("microphone");
     expect($("#perm-cloud").hidden).toBe(true);
     expect($("#perm-mic-btn").getAttribute("aria-describedby")).toBe("perm-mic-info");
     expect($("#perm-mic-info").textContent).toContain("before you press the key");
+    perms.microphone = true;
+    vi.advanceTimersByTime(1600); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("typing");
     expect($("#perm-ax-btn").getAttribute("aria-describedby")).toBe("perm-ax-info");
     expect($("#perm-ax-info").textContent).toMatch(/type where your cursor is/);
   });
@@ -147,40 +153,42 @@ describe("step navigation", () => {
     expect($("#settings-problem").hidden).toBe(true);
   });
 
-  it("keeps Continue disabled and ignores Escape until both permissions are granted", async () => {
-    await bootAt("permissions");
+  it.each([["microphone", "microphone"], ["typing", "accessibility"]] as const)("keeps Continue disabled and ignores Escape until %s is allowed", async (page, grant) => {
+    perms = { microphone: true, accessibility: true, [grant]: false };
+    await bootAt(page);
     expect(next().disabled).toBe(true);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
     next().click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe(page);
   });
 
-  it("turns each Enable button into an Enabled pill", async () => {
-    await bootAt("permissions");
-    $<HTMLButtonElement>("#perm-mic-btn").click(); await settle();
-    expect($("#perm-mic-btn").hidden).toBe(true);
-    expect($("#perm-mic-ok").hidden).toBe(false);
-    expect(next().disabled).toBe(true);
-  });
-
-  it("moves keyboard focus to the next requested permission and then Continue", async () => {
-    await bootAt("permissions");
+  it("asks for one permission at a time, and moves the keyboard on to Continue", async () => {
+    await bootAt("microphone");
     $("#perm-mic-btn").focus();
     $("#perm-mic-btn").click(); await settle();
-    expect(document.activeElement).toBe($("#perm-ax-btn"));
-    $("#perm-ax-btn").click(); await settle();
+    expect($("#perm-mic-btn").hidden).toBe(true);
+    expect($("#perm-mic-ok").hidden).toBe(false);
     expect(document.activeElement).toBe(next());
+    await clickNext();
+    expect(visibleStep()).toBe("typing");
+    expect(next().disabled).toBe(true);
+    $("#perm-ax-btn").focus();
+    $("#perm-ax-btn").click(); await settle();
+    expect($("#perm-ax-ok").hidden).toBe(false);
+    expect(document.activeElement).toBe(next());
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
   });
 
   it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
     await boot();
     expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
-    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 7/);
+    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 8/);
     $("#ob-stage").scrollTop = 265;
     await clickNext();
-    expect($("#ob-progress").textContent).toMatch(/Permissions.*2 of 7/);
+    expect($("#ob-progress").textContent).toMatch(/Microphone.*2 of 8/);
     expect($("#ob-stage").scrollTop).toBe(0);
-    expect(document.activeElement).toBe($("#t-permissions"));
+    expect(document.activeElement).toBe($("#t-microphone"));
     $("#ob-stage").scrollTop = 89;
     $("#ob-back").click();
     expect($("#ob-stage").scrollTop).toBe(0);
@@ -214,7 +222,7 @@ describe("step navigation", () => {
   it("shows the example in the user's language once a key is chosen, keeping free text private", async () => {
     perms = { microphone: true, accessibility: true };
     Object.assign(backend, { languages: ["ro"], use_cases: ["agents", "other:private project 204"] });
-    await bootAt("permissions");
+    await bootAt("typing");
     expect($("#ob-sky").textContent).not.toContain("testele");
     await clickNext();
     expect($("#ob-said-text").textContent).toBe("rulează testele");
@@ -227,7 +235,7 @@ describe("step navigation", () => {
   it.each(["silent", "error"])("explains a %s Accessibility request and lets the user retry", async mode => {
     perms.microphone = true;
     overrides.request_accessibility = () => { if (mode === "error") throw Error("Unavailable"); };
-    await bootAt("permissions");
+    await bootAt("typing");
     const button = $("#perm-ax-btn");
     button.click();
     button.click();
@@ -245,7 +253,7 @@ describe("step navigation", () => {
   it("goes forward and back, moving the current dot", async () => {
     await boot();
     await clickNext();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect($("#ob-dots li:nth-child(2)").getAttribute("aria-current")).toBe("step");
     expect($("#ob-dots li:nth-child(1)").dataset.state).toBe("done");
     expect($("#ob-back").hidden).toBe(false);
@@ -278,7 +286,7 @@ describe("resume", () => {
     backend.onboarding_step = 3; perms = { microphone: true, accessibility: true };
     await boot();
     expect(visibleStep()).toBe("shortcut");
-    expect($("#ob-dots li:nth-child(3)").getAttribute("aria-current")).toBe("step");
+    expect($("#ob-dots li:nth-child(4)").getAttribute("aria-current")).toBe("step");
   });
 
   it("falls back to the step kept locally when settings do not carry it", async () => {
@@ -287,27 +295,23 @@ describe("resume", () => {
     expect(visibleStep()).toBe("shortcut");
   });
 
-  it("goes on with the next step when the saved one is no longer asked", async () => {
-    // Step 2 asked what Keebye would be used for.
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 2; backend.use_cases = ["write"];
-    await boot();
-    expect(visibleStep()).toBe("shortcut");
-    $("#ob-back").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
-    await clickNext();
-    expect(visibleStep()).toBe("shortcut");
-    expect(backend.use_cases).toEqual(["write"]);
-  });
-
-  it("returns to permissions when a resumed step finds them missing", async () => {
-    backend.onboarding_step = 4;
-    await boot();
-    expect(visibleStep()).toBe("permissions");
+  it.each([
+    [{ microphone: false, accessibility: false }, "microphone"],
+    [{ microphone: false, accessibility: true }, "microphone"],
+    [{ microphone: true, accessibility: false }, "typing"],
+  ])("returns to the permission a resumed step finds missing: %j", async (missing, page) => {
+    perms = missing;
+    await bootAt("setup");
+    expect(visibleStep()).toBe(page);
+    await grantAndContinue();
+    expect(visibleStep()).toBe("setup");
   });
 
   it("keeps the download step through an Accessibility restart without starting another transfer", async () => {
     backend.onboarding_step = 5;
+    perms.microphone = true;
     await boot();
+    expect(visibleStep()).toBe("typing");
     $<HTMLButtonElement>("#perm-ax-btn").click(); await settle();
     const save = calls.lastIndexOf("set_settings");
     expect(save).toBeGreaterThanOrEqual(0);
@@ -325,10 +329,9 @@ describe("resume", () => {
     backend.languages = ["ro", "en"]; backend.use_cases = ["agents"];
     overrides.permissions_status = () => { throw "interrupted"; };
     await boot();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect(next().disabled).toBe(true);
     expect($("#ob-note").textContent).toContain("try again");
-    expect(next().textContent).toBe("Resume setup");
     expect(calls).not.toContain("system_profile");
     delete overrides.permissions_status;
     await grantAndContinue();
@@ -343,11 +346,11 @@ describe("resume", () => {
 });
 
 describe("permissions polling", () => {
-  beforeEach(() => { backend.onboarding_step = STEP.permissions; });
+  beforeEach(() => { backend.onboarding_step = STEP.typing; perms.microphone = true; });
   const polls = () => calls.filter(name => name === "permissions_status").length;
 
   it("retries a failed insertion probe instead of showing an enabled badge", async () => {
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => { throw "interrupted"; };
     await boot();
     expect($("#perm-ax-ok").hidden).toBe(true);
@@ -374,13 +377,12 @@ describe("permissions polling", () => {
   it("keeps a completed account on a single repair page and returns directly to Home", async () => {
     backend.onboarding_done = true;
     backend.onboarding_step = 7;
-    perms.microphone = true;
     await boot();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("typing");
     expect($("#ob-progress").textContent).toBe("Restore access");
     expect($("#ob-dots").hidden).toBe(true);
     expect(next().textContent).toBe("Open dashboard");
-    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect($("#ob-back").hidden).toBe(true);
     expect($("#perm-ax-btn").hidden).toBe(false);
     $("#perm-ax-btn").click(); await settle();
     expect($("#perm-ax-ok").hidden).toBe(false);
@@ -393,7 +395,7 @@ describe("permissions polling", () => {
   it("lets a returning user manage settings without granting or pretending to enable dictation", async () => {
     backend.onboarding_done = true;
     backend.onboarding_step = 7;
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => "blocked";
     overrides.open_dashboard = () => { throw Error("not available"); };
     await boot();
@@ -410,22 +412,44 @@ describe("permissions polling", () => {
     expect(writes).toEqual([]);
   });
 
+  it("repairs both permissions of a completed account, one after the other", async () => {
+    backend.onboarding_done = true;
+    backend.onboarding_step = 7;
+    perms.microphone = false;
+    await boot();
+    expect(visibleStep()).toBe("microphone");
+    expect($("#perm-intro").textContent).toContain("Your settings are saved.");
+    // The dashboard stays within reach without any permission.
+    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Open dashboard");
+    $("#perm-mic-btn").click(); await settle();
+    expect(next().textContent).toBe("Continue");
+    await clickNext();
+    expect(visibleStep()).toBe("typing");
+    expect($("#ob-progress").textContent).toBe("Restore access");
+    expect($("#typing-intro").textContent).toContain("Your settings are saved.");
+    $("#perm-ax-btn").click(); await settle();
+    await clickNext();
+    expect(ipc.close).toHaveBeenCalledOnce();
+    expect(writes).toEqual([]);
+  });
+
   it("preserves an explicit setup replay from Settings on a completed account", async () => {
     backend.onboarding_done = true;
     backend.onboarding_step = 0;
+    perms.microphone = false;
     await boot();
     expect($("#ob-dots").hidden).toBe(false);
     expect(visibleStep()).toBe("languages");
     await clickNext();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect(next().disabled).toBe(true);
   });
 
   it("does not mistake listener access for permission to insert text", async () => {
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => "blocked";
     await boot();
-    expect($("#perm-mic-ok").hidden).toBe(false);
     expect($("#perm-ax-ok").hidden).toBe(true);
     expect($("#perm-ax-btn").textContent).toBe("Request typing access");
     expect($("#perm-ax-info").textContent).toContain("type");
@@ -438,7 +462,7 @@ describe("permissions polling", () => {
   });
 
   it("labels a selected-app grant without requiring control of all apps", async () => {
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => "selected";
     await boot();
     expect($("#perm-ax-ok").textContent).toBe("Selected apps");
@@ -446,7 +470,8 @@ describe("permissions polling", () => {
   });
 
   it.each(["denied", "blocked"])("explains how to restore a %s microphone and clears the hint on grant", async outcome => {
-    perms.accessibility = true;
+    perms = { microphone: false, accessibility: true };
+    backend.onboarding_step = STEP.microphone;
     overrides.request_microphone = () => { if (outcome === "denied") throw "Request denied"; };
     await boot();
     $("#perm-mic-btn").focus();
@@ -472,7 +497,7 @@ describe("permissions polling", () => {
     let reject!: () => void;
     overrides.permissions_status = () => new Promise((_resolve, fail) => { reject = () => fail("offline"); });
     $("#try-recover").click();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect($("#perm-mic-ok").hidden && $("#perm-ax-ok").hidden).toBe(true);
     reject(); await settle();
     expect(next().disabled).toBe(true);
@@ -480,7 +505,8 @@ describe("permissions polling", () => {
     delete overrides.permissions_status;
     vi.advanceTimersByTime(1600); await settle();
     expect($("#ob-note").textContent).toBe("");
-    expect($("#perm-mic-btn").hidden || $("#perm-ax-ok").hidden).toBe(false);
+    expect($("#perm-mic-btn").hidden).toBe(false);
+    expect(next().textContent).toBe("Return to practice");
     $("#perm-mic-btn").click(); await settle();
     await clickNext();
     expect(visibleStep()).toBe("try");
@@ -499,9 +525,23 @@ describe("permissions polling", () => {
     expect($("#ob-note").textContent).toBe("");
   });
 
+  it("goes straight to typing when the review finds only that missing", async () => {
+    perms = { microphone: true, accessibility: true };
+    await bootAt("try");
+    perms.accessibility = false;
+    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
+    $("#try-recover").click(); await settle();
+    expect(visibleStep()).toBe("typing");
+    expect(next().textContent).toBe("Return to practice");
+    perms.accessibility = true;
+    vi.advanceTimersByTime(1600); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+  });
+
   it("stops checking once both permissions are granted", async () => {
     await boot();
-    perms = { microphone: true, accessibility: true };
+    perms.accessibility = true;
     vi.advanceTimersByTime(1600); await settle();
     const after = polls();
     vi.advanceTimersByTime(15_000); await settle();
@@ -526,8 +566,7 @@ describe("permissions polling", () => {
     expect(next().disabled).toBe(true);
     expect($("#perm-ax-ok").hidden).toBe(true);
     await clickNext();
-    expect(visibleStep()).toBe("permissions");
-    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect(visibleStep()).toBe("typing");
     expect($("#perm-ax-ok").hidden).toBe(true);
     const after = polls();
     expect(after).toBeGreaterThan(before);
@@ -535,7 +574,7 @@ describe("permissions polling", () => {
     expect(polls()).toBeGreaterThan(after);
     expect(next().disabled).toBe(true);
     $<HTMLButtonElement>("#ob-next").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("typing");
   });
 });
 
@@ -551,7 +590,7 @@ describe("languages", () => {
     await profile(STEP.languages);
     await clickNext();
     expect(backend.languages).toEqual(["en"]);
-    expect(backend.onboarding_step).toBe(STEP.permissions);
+    expect(backend.onboarding_step).toBe(STEP.microphone);
     expect(writes).toHaveLength(1);
   });
 
@@ -577,7 +616,7 @@ describe("languages", () => {
     expect(backend.languages).toEqual(["ro", "fr", "zz"]);
     expect(backend.translate_to_english).toBe(false);
     expect(backend.stt_language).toBe("en");
-    expect(backend.onboarding_step).toBe(STEP.permissions);
+    expect(backend.onboarding_step).toBe(STEP.microphone);
     expect(writes).toHaveLength(1);
     expect(localStorage.getItem("keebye.onboarding_step")).toBe("1");
   });
@@ -698,8 +737,8 @@ describe("languages", () => {
     delete overrides.set_settings;
     await clickNext();
     expect(backend.languages).toEqual(["en", "ro"]);
-    expect(backend.onboarding_step).toBe(STEP.permissions);
-    expect(visibleStep()).toBe("permissions");
+    expect(backend.onboarding_step).toBe(STEP.microphone);
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("does not overwrite a newer language setting if the user left it untouched", async () => {
@@ -708,7 +747,7 @@ describe("languages", () => {
     backend.languages = ["de"];
     await clickNext();
     expect(backend.languages).toEqual(["de"]);
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("offers an explicit way to go on when the languages cannot be saved", async () => {
@@ -719,7 +758,7 @@ describe("languages", () => {
     expect(visibleStep()).toBe("languages");
     expect($("#ob-discard").hidden).toBe(false);
     $("#ob-discard").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect($("#ob-discard").hidden).toBe(true);
     expect(backend.languages).toBeUndefined();
   });
@@ -738,7 +777,7 @@ describe("languages", () => {
     $<HTMLInputElement>('#lang-list input[value="fr"]').click();
     await clickNext();
     expect(writes.some(write => JSON.stringify(write.languages) === '["en","fr"]')).toBe(true);
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("matches languages by their own name", async () => {
@@ -1159,13 +1198,16 @@ describe("platform shortcuts and setup", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("explains the Windows microphone prompt without offering macOS permissions", async () => {
-    await windows(STEP.permissions);
-    expect($("#perm-ax").hidden).toBe(true);
-    expect($("#perm-help").hidden).toBe(true);
+    await windows(STEP.microphone);
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(7);
     expect($("#perm-mic-btn").hidden).toBe(true);
     expect($("#perm-mic-ok").textContent).toMatch(/first use/i);
-    expect($("#t-permissions").textContent).not.toContain("Two");
     expect(next().disabled).toBe(false);
+    // Windows lets an app type without asking, so there is no page about it.
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("opens settings for blocked Windows microphones and resumes practice on return", async () => {
@@ -1173,7 +1215,7 @@ describe("platform shortcuts and setup", () => {
     overrides.effective_model_status = () => ({ status: "ready" });
     await windows(6, false);
     const action = $("#perm-mic-btn");
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect(next().disabled).toBe(true);
     expect(action.hidden).toBe(false);
     expect(action.textContent).toBe("Open settings");
@@ -1202,13 +1244,14 @@ describe("platform shortcuts and setup", () => {
   it("asks only for the microphone when a finished Windows setup needs access again", async () => {
     backend.onboarding_done = true;
     await windows(7, false);
-    expect(visibleStep()).toBe("permissions");
-    expect($("#perm-intro").textContent).toBe("Your settings are saved. Dictation needs microphone access.");
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Open dashboard");
+    expect($("#perm-intro").textContent).toBe("Your settings are saved. Dictation needs your microphone.");
   });
 
   it("gives a manual Windows route when opening microphone settings fails", async () => {
     overrides.request_microphone = () => { throw "Unavailable"; };
-    await windows(STEP.permissions, false);
+    await windows(STEP.microphone, false);
     $("#perm-mic-btn").click(); await settle();
     expect($("#ob-note").textContent).toMatch(/Windows Settings.*microphone/i);
     expect($("#perm-mic-btn").hidden).toBe(false);
@@ -2828,7 +2871,7 @@ describe("dictation availability during practice", () => {
     expect($("#try-recover").hidden).toBe(false);
     expect($("#try-recover").textContent).toMatch(/permission/i);
     $("#try-recover").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect(next().disabled).toBe(true);
     expect($("#perm-mic-btn").hidden).toBe(false);
     expect(calls).not.toContain("request_microphone");
@@ -2889,7 +2932,7 @@ describe("dictation availability during practice", () => {
     expect($("#done-how").textContent).toMatch(/permission/i);
     expect($("#done-keys").hidden).toBe(true);
     $("#done-recover").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("typing");
     perms.accessibility = true;
     window.dispatchEvent(new Event("focus")); await settle();
     await clickNext();
@@ -3309,7 +3352,7 @@ describe("saving", () => {
   it("optional saves fail quietly and never block the next step", async () => {
     overrides.set_settings = () => { throw new Error("unknown field"); };
     perms = { microphone: true, accessibility: true };
-    await bootAt("permissions");
+    await bootAt("typing");
     await clickNext();
     expect(visibleStep()).toBe("shortcut");
     expect($("#ob-note").textContent).toBe("");

@@ -66,9 +66,9 @@
           </fieldset>
         </section>
 
-        <!-- 2. Permissions -->
-        <section class="ob-step" data-step="permissions" aria-labelledby="t-permissions" hidden>
-          <h1 id="t-permissions" tabindex="-1">Let Keebye <em>hear and type</em></h1>
+        <!-- 2. Microphone -->
+        <section class="ob-step" data-step="microphone" aria-labelledby="t-microphone" hidden>
+          <h1 id="t-microphone" tabindex="-1">Let Keebye <em>hear you</em></h1>
           <p class="ob-lede"><span id="perm-intro">On-device dictation keeps your audio on this computer.</span><span id="perm-cloud" hidden> Cloud dictation sends audio online.</span></p>
           <ul class="ob-card ob-rows">
             <li class="ob-row" id="perm-mic">
@@ -79,6 +79,15 @@
               <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Enable</button>
               <span class="ob-pill" id="perm-mic-ok" hidden>Enabled ✓</span>
             </li>
+          </ul>
+          <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
+        </section>
+
+        <!-- 3. Typing, only on a Mac -->
+        <section class="ob-step" data-step="typing" aria-labelledby="t-typing" hidden>
+          <h1 id="t-typing" tabindex="-1">Let Keebye <em>type for you</em></h1>
+          <p class="ob-lede" id="typing-intro">Your words go where your cursor is, in the app you are using.</p>
+          <ul class="ob-card ob-rows">
             <li class="ob-row" id="perm-ax">
               <span class="ob-icon" aria-hidden="true">
                 <span class="glyph g-keyboard" aria-hidden="true"></span>
@@ -88,7 +97,6 @@
               <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
             </li>
           </ul>
-          <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
           <details class="ob-fine" id="perm-help">
             <summary>Already allowed Accessibility?</summary>
             In Privacy &amp; Security, look for Accessibility or System &amp; App Protection Override.
@@ -96,7 +104,7 @@
           </details>
         </section>
 
-        <!-- 3. Shortcut -->
+        <!-- 4. Shortcut -->
         <section class="ob-step" data-step="shortcut" aria-labelledby="t-shortcut" hidden>
           <h1 id="t-shortcut" tabindex="-1">Choose your <em>dictation key</em></h1>
           <p class="ob-lede">Pick a key below or select the keycap and press your shortcut.</p>
@@ -133,7 +141,7 @@
           </details>
         </section>
 
-        <!-- 4. Setup -->
+        <!-- 5. Setup -->
         <section class="ob-step" data-step="setup" aria-labelledby="t-setup" hidden>
           <h1 id="t-setup" tabindex="-1">Your <em>speech model</em></h1>
           <p class="ob-lede">It turns your speech into text. Standard cleanup needs no extra download.</p>
@@ -173,14 +181,14 @@
           </ul>
         </section>
 
-        <!-- 5. Downloads -->
+        <!-- 6. Downloads -->
         <section class="ob-step" data-step="download" aria-labelledby="t-download" hidden>
           <h1 id="t-download" tabindex="-1">Downloading your <em>models</em></h1>
           <p class="ob-lede" id="dl-help" role="status">You can continue while your models download.</p>
           <ul class="ob-card ob-downloads" id="dl-list"></ul>
         </section>
 
-        <!-- 6. First dictation -->
+        <!-- 7. First dictation -->
         <section class="ob-step" data-step="try" aria-labelledby="t-try" hidden>
           <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
           <p class="ob-lede" id="try-how"></p>
@@ -205,7 +213,7 @@
           <button type="button" class="ob-recover" id="try-recover" aria-describedby="try-model" hidden>Choose a speech model</button>
         </section>
 
-        <!-- 7. Done -->
+        <!-- 8. Done -->
         <section class="ob-step" data-step="done" aria-labelledby="t-done" hidden>
           <h1 id="t-done" tabindex="-1">Checking <em>dictation</em></h1>
           <p class="ob-lede" id="done-how" role="status"></p>

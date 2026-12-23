@@ -1,6 +1,6 @@
 // First-run onboarding: one focused step per screen.
 //
-//   languages → permissions → shortcut
+//   languages → microphone → typing (Mac only) → shortcut
 //   → setup (machine + recommended models) → downloads → first dictation → done
 //
 // First run requires both permissions. Returning users can get back to
@@ -33,19 +33,20 @@ import type { CustomHotkey, Settings } from "./settings-types";
 import { checkPermissions } from "./permissions";
 import { uiError } from "./ui-error";
 
-// A saved step number outlives a version: a step that is no longer asked
-// leaves its place empty, so that the ones after it keep theirs.
-const STEPS = ["languages", "permissions", "", "shortcut", "setup", "download", "try", "done"] as const;
-type StepId = Exclude<(typeof STEPS)[number], "">;
-/** The numbers of the steps a new user goes through, in order. */
-const PATH = STEPS.flatMap((id, i) => id ? [i] : []);
+// A saved step number outlives a version, so the steps keep their places.
+const STEPS = ["languages", "microphone", "typing", "shortcut", "setup", "download", "try", "done"] as const;
+type StepId = (typeof STEPS)[number];
+/** The numbers of the steps a new user goes through, in order. Windows lets
+ * an app type without asking. */
+const PATH = STEPS.flatMap((id, i) => id === "typing" && isWindows() ? [] : [i]);
 const after = (index: number) => PATH.find(i => i > index) ?? PATH[PATH.length - 1];
 const before = (index: number) => PATH.filter(i => i < index).pop() ?? PATH[0];
 const STEP_NAMES: Record<StepId, string> = {
-  languages: "Languages", permissions: "Permissions", shortcut: "Shortcut",
+  languages: "Languages", microphone: "Microphone", typing: "Typing", shortcut: "Shortcut",
   setup: "Speech", download: "Downloads", try: "Practice", done: "Finish",
 };
-const PERMISSIONS = STEPS.indexOf("permissions");
+const MICROPHONE = STEPS.indexOf("microphone");
+const TYPING = STEPS.indexOf("typing");
 const STEP_KEY = "keebye.onboarding_step";
 const MB = 1_000_000;
 
@@ -106,7 +107,6 @@ function savedStep(settings: Settings | undefined): number {
   }
   return Number.isInteger(value) ? Math.min(Math.max(value, 0), STEPS.length - 1) : 0;
 }
-const idOf = (index: number) => STEPS[index] as StepId;
 
 // --- Navigation -------------------------------------------------------------
 
@@ -121,10 +121,10 @@ interface StepSpec {
 const specs: Partial<Record<StepId, StepSpec>> = {};
 
 function renderNav(): void {
-  const spec = specs[idOf(step)] ?? {};
+  const spec = specs[STEPS[step]] ?? {};
   write(nextBtn, spec.label?.() ?? "Continue");
   nextBtn.disabled = spec.ready ? !spec.ready() : false;
-  backBtn.hidden = step === 0;
+  backBtn.hidden = step === 0 || repairOnly;
   document.querySelectorAll<HTMLElement>("#ob-dots li").forEach((dot, place) => {
     const i = PATH[place];
     dot.dataset.state = i < step ? "done" : i === step ? "current" : "upcoming";
@@ -156,12 +156,12 @@ function showScrollHint(): void {
 }
 
 function show(index: number): void {
-  const to = STEPS[index] ? index : after(index);
+  const to = PATH.includes(index) ? index : after(index);
   // Which way the step slides in: CSS reads it from the stage.
   $("ob-stage").dataset.dir = to < step ? "back" : "forward";
-  if (to !== step) specs[idOf(step)]?.leave?.();
+  if (to !== step) specs[STEPS[step]]?.leave?.();
   step = to;
-  const id = idOf(step);
+  const id = STEPS[step];
   $("ob-progress").textContent = repairOnly ? "Restore access" : `${STEP_NAMES[id]} · ${PATH.indexOf(step) + 1} of ${PATH.length}`;
   $("ob-dots").hidden = repairOnly;
   $("ob-stage").scrollTop = 0;
@@ -180,8 +180,8 @@ function go(index: number): void {
   // A shortcut repair is a detour, not a restart of model selection. Back
   // and Continue both return to the original page without rewriting its step.
   if (STEPS[step] === "shortcut" && shortcutReturn !== undefined) { show(shortcutReturn); return; }
-  if (STEPS[index] === "permissions") reviewPermissions();
-  else show(index);
+  if (index === MICROPHONE || index === TYPING) checkAgain();
+  show(index);
   void saveStep(step);
 }
 
@@ -199,12 +199,14 @@ function wireNav(): void {
       if (button.dataset.action !== "permissions") { go(STEPS.indexOf("setup")); return; }
       // Keep the saved step intact if granting access restarts the app.
       permissionReturn = step;
-      reviewPermissions();
+      checkAgain();
+      seeking = true;
+      show(MICROPHONE);
     });
   }
   window.addEventListener("focus", () => {
     if (!nextBtn.isConnected) return;
-    if (STEPS[step] === "permissions") void pollPermissions();
+    if (asking()) void pollPermissions();
     else if (STEPS[step] === "shortcut") void checkShortcut();
     else if (STEPS[step] === "setup" && !savingSetup) setupLook = loadSetup("model-status", undefined, setup !== null && !checkingSetup);
     else if (STEPS[step] === "download" && downloadAuth && !restoring) void planFromStatus(true, downloadAuth);
@@ -233,9 +235,9 @@ function wireNav(): void {
     const top = end ? -stage.scrollTop : Math.max(stage.clientHeight - 36, 1);
     stage.scrollBy({ top, behavior: prefersMotion() ? "smooth" : "auto" });
   });
-  $("ob-dots").innerHTML = PATH.map((index, i) => `<li aria-label="Step ${i + 1} of ${PATH.length}" data-hover="Step ${i + 1} of ${PATH.length}: ${STEP_NAMES[idOf(index)]}"></li>`).join("");
+  $("ob-dots").innerHTML = PATH.map((index, i) => `<li aria-label="Step ${i + 1} of ${PATH.length}" data-hover="Step ${i + 1} of ${PATH.length}: ${STEP_NAMES[STEPS[index]]}"></li>`).join("");
   nextBtn.addEventListener("click", () => {
-    const spec = specs[idOf(step)] ?? {};
+    const spec = specs[STEPS[step]] ?? {};
     if (spec.ready && !spec.ready()) return;
     if (spec.next) void spec.next();
     else go(after(step));
@@ -246,7 +248,7 @@ function wireNav(): void {
   backBtn.addEventListener("click", () => { if (step > 0) go(before(step)); });
 }
 
-// --- 2. Permissions ---------------------------------------------------------
+// --- 2. Microphone and typing ---------------------------------------------------------
 
 let micOk = false;
 let axOk = false;
@@ -260,17 +262,35 @@ let permissionReturn: number | undefined;
 let repairOnly = false;
 let repairError = "";
 
+/** After "Review permissions" the first check finds the page with the gap. */
+let seeking = false;
+const asking = () => step === MICROPHONE || step === TYPING;
+const allowed = () => step === MICROPHONE ? micOk : axOk;
+
 // Back and recovery can both return after a grant was revoked. Hide stale
 // badges and prevent Continue until the first fresh check has answered.
-function reviewPermissions(): void {
+function checkAgain(): void {
   micOk = axOk = false;
   insertion = undefined;
-  show(PERMISSIONS);
-  void pollPermissions();
+}
+
+/** Where Continue leads from a permission: the other one, if it is missing
+ * or on the way, else back to where the user came from. */
+function afterPermission(): number {
+  if (step === MICROPHONE && !isWindows() && !(axOk && permissionReturn !== undefined)) return TYPING;
+  return permissionReturn ?? after(step);
+}
+
+/** A repair ends at the dashboard, with or without the access. */
+const closesRepair = () => repairOnly && !(step === MICROPHONE && micOk && !axOk);
+
+function permissionLabel(): string {
+  if (closesRepair()) return "Open dashboard";
+  return afterPermission() === TYPING ? "Continue" : returnLabel(permissionReturn);
 }
 
 function returnLabel(target?: number): string {
-  if (target === undefined || target === after(PERMISSIONS)) return "Continue";
+  if (target === undefined || target === STEPS.indexOf("shortcut")) return "Continue";
   if (STEPS[target] === "try") return "Return to practice";
   return STEPS[target] === "done" ? "Finish setup" : "Resume setup";
 }
@@ -291,7 +311,7 @@ function renderPermissions(): void {
       : limited ? `${permissionApp} can type only in the apps you allow.`
       : axOk ? `${permissionApp} can type where your cursor is.` : `Choose ${permissionApp} in System Settings to type where your cursor is.`;
   }
-  let advanceFocus = document.activeElement === nextBtn && !(micOk && axOk);
+  let advanceFocus = document.activeElement === nextBtn && !allowed();
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
     if (ok && document.activeElement === button) advanceFocus = true;
@@ -300,15 +320,14 @@ function renderPermissions(): void {
   }
   $("perm-help").hidden = isWindows() || axOk;
   $("perm-windows").hidden = !isWindows() || micOk || permissionCheckFailed;
-  if (STEPS[step] !== "permissions") return;
+  if (!asking()) return;
   const hint = permissionCheckFailed ? "Couldn’t check permissions. Keebye will try again automatically."
-    : repairError || axHint || micHint;
+    : repairError || (step === MICROPHONE ? micHint : axHint);
   if ($("ob-note").textContent !== hint) note(hint);
   renderNav();
   if (advanceFocus) {
-    if (!micOk) $("perm-mic-btn").focus();
-    else if (!axOk && !isWindows()) $("perm-ax-btn").focus();
-    else nextBtn.focus();
+    if (allowed()) nextBtn.focus();
+    else $(step === MICROPHONE ? "perm-mic-btn" : "perm-ax-btn").focus();
   }
 }
 
@@ -332,18 +351,26 @@ async function pollPermissions(): Promise<void> {
     permissionCheckFailed = true;
   }
   if (micOk && axOk) stopPermissionPolling();
-  else if (STEPS[step] === "permissions") startPermissionPolling();
+  else if (asking()) startPermissionPolling();
+  if (seeking && !permissionCheckFailed) {
+    seeking = false;
+    if (step === MICROPHONE && micOk && !axOk) { show(TYPING); return; }
+  }
   renderPermissions();
 }
 
 function wirePermissions(): void {
-  specs.permissions = {
-    ready: () => repairOnly ? !finishing : micOk && axOk,
-    label: () => repairOnly ? "Open dashboard" : returnLabel(permissionReturn),
-    enter: () => { renderPermissions(); startPermissionPolling(); },
-    leave: () => { ++permissionGeneration; stopPermissionPolling(); },
+  specs.microphone = specs.typing = {
+    ready: () => repairOnly ? !finishing : allowed(),
+    label: permissionLabel,
+    enter: () => {
+      renderPermissions();
+      startPermissionPolling();
+      if (!allowed()) void pollPermissions();
+    },
+    leave: () => { ++permissionGeneration; stopPermissionPolling(); seeking = false; },
     next: async () => {
-      if (repairOnly) {
+      if (closesRepair()) {
         finishing = true;
         repairError = "";
         renderPermissions();
@@ -358,7 +385,8 @@ function wirePermissions(): void {
         }
         return;
       }
-      const target = permissionReturn ?? after(PERMISSIONS);
+      const target = afterPermission();
+      if (target === TYPING) { show(TYPING); if (!repairOnly) void saveStep(permissionReturn ?? TYPING); return; }
       permissionReturn = undefined;
       go(target);
     },
@@ -372,7 +400,7 @@ function wirePermissions(): void {
     try { await invoke("request_microphone"); }
     catch { if (isWindows()) hint = "Search Windows Settings for microphone privacy."; }
     finally { mic.removeAttribute("aria-busy"); }
-    if (STEPS[step] !== "permissions") return;
+    if (step !== MICROPHONE) return;
     micHint = hint;
     await pollPermissions();
   });
@@ -386,7 +414,7 @@ function wirePermissions(): void {
     renderPermissions();
     try {
       // Granting Accessibility can restart Keebye. Save the resume step first.
-      if (!repairOnly) await saveStep(permissionReturn ?? PERMISSIONS);
+      if (!repairOnly) await saveStep(permissionReturn ?? TYPING);
       if (requestTyping) await invoke("request_accessibility", { typing: true });
       else await invoke("request_accessibility");
       axHint = `In Privacy & Security → Accessibility or System & App Protection Override, review ${permissionApp}. Use + if it’s missing.`;
@@ -399,7 +427,7 @@ function wirePermissions(): void {
   });
 }
 
-// Polled only while the step shows, until both are granted: the user grants
+// Polled only while one of the steps shows, until both are granted: the user grants
 // access in System Settings, which sends no event.
 let permissionTimer: number | undefined;
 function startPermissionPolling(): void {
@@ -562,7 +590,7 @@ function wireLanguages(): void {
   specs.languages = languageStep(() => [...languages].map(lang => lang.code));
 }
 
-// --- 3. Shortcut ------------------------------------------------------------
+// --- 4. Shortcut ------------------------------------------------------------
 
 interface ShortcutCapture {
   lease?: number;
@@ -1005,7 +1033,7 @@ function wireTry(): void {
   };
 }
 
-// --- 4. Setup ---------------------------------------------------------------
+// --- 5. Setup ---------------------------------------------------------------
 
 interface SystemProfile {
   chip: string;
@@ -1350,7 +1378,7 @@ function wireSetup(): void {
   };
 }
 
-// --- 5. Downloads -----------------------------------------------------------
+// --- 6. Downloads -----------------------------------------------------------
 
 // Only an explicit user action can move a missing model into the queue.
 type DownloadState = "missing" | "waiting" | "downloading" | "ready" | "error";
@@ -1923,7 +1951,7 @@ async function listenDownloads(): Promise<void> {
   } catch (e) { console.warn("keebye onboarding: download events unavailable", e); }
 }
 
-// --- 7. Done ----------------------------------------------------------------
+// --- 8. Done ----------------------------------------------------------------
 
 let finishing = false;
 
@@ -1966,10 +1994,8 @@ function wireDone(): void {
 async function boot(): Promise<void> {
   try { current = await invoke<Settings>("get_settings"); }
   catch (e) { console.warn("keebye onboarding: settings unavailable, using defaults", e); }
-  // Windows handles microphone access on use and has no macOS Accessibility dialog.
+  // Windows handles microphone access on use.
   if (isWindows()) {
-    $("t-permissions").textContent = "Dictate on Windows";
-    $("perm-ax").hidden = $("perm-help").hidden = true;
     $("perm-mic-ok").textContent = "On first use";
     $("perm-mic-btn").textContent = "Open settings";
     $("perm-mic-btn").setAttribute("aria-label", "Open settings for microphone access");
@@ -1993,13 +2019,17 @@ async function boot(): Promise<void> {
   let start = savedStep(current);
   // An interrupted check is not a grant. Preserve the exact step even if
   // Accessibility restarts the app before the user can resume.
-  if (start > PERMISSIONS && !(micOk && axOk)) {
+  const gap = micOk ? TYPING : MICROPHONE;
+  if (start > gap && !(micOk && axOk)) {
     // Re-run setup explicitly stores step zero. Only shortcut the repair
     // that follows a previously completed wizard, never a partial setup.
     repairOnly = current?.onboarding_done === true && STEPS[start] === "done";
-    if (repairOnly) $("perm-intro").textContent = `Your settings are saved. Dictation needs ${isWindows() ? "microphone access" : "both permissions"}.`;
-    permissionReturn = start;
-    start = PERMISSIONS;
+    if (repairOnly) {
+      $("perm-intro").textContent = "Your settings are saved. Dictation needs your microphone.";
+      $("typing-intro").textContent = "Your settings are saved. Dictation needs permission to type.";
+    }
+    if (start > TYPING) permissionReturn = start;
+    start = gap;
   }
   show(start);
 }
