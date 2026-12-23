@@ -250,6 +250,23 @@ fn a_new_conversation_gets_no_prompt_of_the_old_one() {
 }
 
 #[test]
+fn a_run_whose_limits_cannot_be_read_does_not_go_on_without_them() {
+    let desk = Desk::new();
+    let prompts = Asked::default();
+    let run = Record {
+        limits: Some(Limits {
+            check: Some("npm test | tee log".into()),
+            ..rounds(3)
+        }),
+        ..earlier(State::Working)
+    };
+    let terminal = desk.go_on(run, true, asked(&prompts)).unwrap();
+    assert!(terminal.limits.is_none());
+    assert_eq!(terminal.plan, Plan::default());
+    assert_eq!(*prompts.lock().unwrap(), [None]);
+}
+
+#[test]
 fn a_second_press_opens_nothing() {
     let desk = Desk::new();
     let prompts = Asked::default();

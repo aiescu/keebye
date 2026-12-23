@@ -339,14 +339,23 @@ impl Terminals {
         owner: Account,
     ) -> Result<Terminal, String> {
         let seat = self.seat(Some(&run.id))?;
-        let prompt = (same && run.goes_on()).then_some(CONTINUE);
-        let mut plan = run.plan.clone();
+        let limits = run.limits.clone().map(Limits::valid).transpose();
+        // Without the limits it had, a run does not go on by itself.
+        let known = limits.is_ok();
+        let prompt = (same && known && run.goes_on()).then_some(CONTINUE);
+        let mut plan = if known {
+            run.plan.clone()
+        } else {
+            Plan::default()
+        };
         // A prompt is not repeated in a conversation that never had it.
         plan.repeat.take_if(|_| !same);
         // What was used of the limits before stays used.
         let (used, sent) = (run.used, run.sent);
-        let limits = run.limits.clone().and_then(|limits| limits.valid().ok());
-        let work = limits.map(|limits| Work::resume(limits, Moment::now().unix, used, sent));
+        let work = limits
+            .ok()
+            .flatten()
+            .map(|limits| Work::resume(limits, Moment::now().unix, used, sent));
         let (page, accounts) = (self.page.clone(), self.accounts.clone());
         let live = Live::again(run, name, prepare, page, accounts, self.clock.clone());
         let live = Arc::new(live);
