@@ -1,6 +1,7 @@
 //! Exercise the real in-memory queue, project validation and subprocess path.
 //! No tests use installed agent binaries, credentials, or a user's checkout.
 use super::*;
+use keebye_core::run_state::RunState;
 use std::fs;
 use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
@@ -649,10 +650,18 @@ fn a_computer_that_slept_past_the_reset_goes_on_at_once() {
     let limit = job.limit.unwrap();
     assert_eq!(limit.resets_at, Some(iso8601_at(RESET)));
     assert_eq!(limit.retry_at, Some(iso8601_at(RESET + 60)));
+    let [waits] = &reports(sandbox.scope)[..] else {
+        panic!("one task")
+    };
+    assert_eq!((&waits.id, waits.kind), (&id, RunKind::Task));
+    assert_eq!((&*waits.name, waits.state), ("Codex", RunState::Waiting));
+    assert_eq!(Some(&waits.project), job.project.as_ref());
+    assert!(waits.line.as_ref().unwrap().starts_with("Continues "));
     clock.store(RESET + 7200, Ordering::SeqCst);
     // The next look at the clock would come within seconds. Do not wait.
     store().runs[0].child.as_ref().unwrap().wake();
     assert_eq!(sandbox.settled(&id).state, JobState::Done);
+    assert_eq!(reports(sandbox.scope)[0].state, RunState::Ready);
 }
 
 #[test]

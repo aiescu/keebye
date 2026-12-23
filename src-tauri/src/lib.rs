@@ -27,6 +27,7 @@ pub mod mcp_stdio;
 pub mod model_fetch;
 mod model_hash;
 pub mod model_progress;
+pub mod notices;
 pub mod overlay;
 pub mod paste_key;
 pub mod pasteboard;
@@ -107,6 +108,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tray::ask_in_app_menu(&handle)?;
             overlay::create(&handle)?;
+            notices::start(&handle);
 
             // Show the settings window whenever the tray (or anything else) emits
             // `open-settings`. Creation is deferred off this emit callback rather
@@ -253,6 +255,7 @@ pub fn run() {
             assistant::factory_drafts,
             assistant::factory_discard,
             assistant::factory_paste,
+            notices::factory_states,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,
             factory_tasks::tasks_choose_project,

@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::LimitKind;
 use keebye_core::questions::asks_for_input;
+use keebye_core::run_state::{self, Report, RunKind};
 use keebye_core::task_limit::{self, Limit, Tries};
 use keebye_core::tasks::{Draft, Job, JobState, Project, UsageLimit, Verification};
 use serde::Serialize;
@@ -1561,6 +1562,29 @@ pub fn jobs(scope: Scope) -> Vec<Job> {
         .filter(|r| r.scope == scope)
         .map(Run::shown)
         .collect()
+}
+
+/// How every task stands, newest first.
+pub fn reports(scope: Scope) -> Vec<Report> {
+    let unix = unix_now();
+    let utc_offset = crate::insights::utc_offset(unix);
+    let report = |run: &Run| {
+        let (standing, line) = run_state::of_task(&run.job, unix, utc_offset);
+        Report {
+            id: run.job.id.clone(),
+            kind: RunKind::Task,
+            name: run.agent.label().to_owned(),
+            project: run.job.project.clone().unwrap_or_default(),
+            crew: None,
+            state: standing.state,
+            line,
+            since_ms: unix * 1_000,
+            why: standing.why,
+        }
+    };
+    let store = store();
+    let runs = store.runs.iter().filter(|run| run.scope == scope);
+    runs.map(report).collect()
 }
 
 /// How many tasks run or wait for something. All of them end with Keebye.
