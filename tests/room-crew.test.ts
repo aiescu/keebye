@@ -127,6 +127,16 @@ test("with the keyboard at one of the crew, the line in the bar says its name, n
   expect(says()).toBe("Hold Right Command to talk to Codex");
 });
 
+test("the header of one of the crew says its name first, then the project, and the program when asked", async () => {
+  Object.assign(app.add({ title: "Review of the import" }), { crew: "reader", name: "Second Reader" });
+  await start();
+  const [name, place] = [$(".pane-names strong"), $(".pane-title")];
+  expect([name.textContent, place.textContent]).toEqual(["Second Reader", "keebye"]);
+  expect(name.dataset.hover).toBe("Works with Claude Code in keebye");
+  expect(place.dataset.hover).toBe("/Users/ada/work/keebye");
+  expect(labels()).toEqual(["Second Reader in keebye, Resting"]);
+});
+
 test("the question before it ends and the word after it name the member of the crew", async () => {
   Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
   await start();
