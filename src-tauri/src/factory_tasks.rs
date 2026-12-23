@@ -255,6 +255,14 @@ fn task_agent(app: &AppHandle) -> String {
         .unwrap_or_else(|| "auto".to_string())
 }
 
+/// The agent chosen for one task, or the one from the settings.
+fn agent_for(chosen: Option<&str>, usual: String) -> String {
+    match chosen {
+        Some(agent @ ("claude" | "codex")) => agent.into(),
+        _ => usual,
+    }
+}
+
 /// Store first, then notify. A newly opened webview also drains the queue after
 /// it registers its listener, so no timeout or broadcast of the task is needed.
 pub fn draft_from_gesture(
@@ -449,6 +457,7 @@ pub async fn tasks_compose(
     app: AppHandle,
     webview: tauri::Webview,
     text: Option<String>,
+    agent: Option<String>,
     again: Option<String>,
     switch_agent: Option<bool>,
 ) -> Result<Composed, String> {
@@ -464,7 +473,8 @@ pub async fn tasks_compose(
     } else {
         let cwd = crate::terminal::focused_cwd();
         let text = text.unwrap_or_default();
-        compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, None)?
+        let agent = agent_for(agent.as_deref(), task_agent(&app));
+        compose_with_hint(&text, cwd.as_deref(), &agent, scope, None)?
     };
     if gate_work(&app, &webview)? != scope {
         return Err("The session changed. Compose a new task.".into());
@@ -691,6 +701,16 @@ mod tests {
         // Started or discarded.
         kept.keep(mine, None).unwrap();
         assert_eq!(kept.read(mine), None);
+    }
+
+    #[test]
+    fn a_task_runs_on_the_agent_it_was_given_to_or_on_the_usual_one() {
+        assert_eq!(agent_for(Some("codex"), "claude".into()), "codex");
+        assert_eq!(agent_for(Some("claude"), "auto".into()), "claude");
+        assert_eq!(agent_for(None, "codex".into()), "codex");
+        // Nothing else a page may say names a program.
+        assert_eq!(agent_for(Some("shell"), "auto".into()), "auto");
+        assert_eq!(agent_for(Some(""), "claude".into()), "claude");
     }
 
     #[test]
