@@ -516,13 +516,14 @@ impl Autonomy {
         let done = self.worked.is_some() && seen.quiet_ms >= DONE_MS && !stopped_early;
         if done && seen.drafting && self.repeats_left() {
             self.hold();
-        } else if done && view.prompt && self.may_send(seen) {
-            if view.asks && self.repeats_left() {
-                // The next prompt would be read as the answer.
+        } else if done && self.may_send(seen) {
+            if (view.asks || !view.prompt) && self.repeats_left() {
+                // The next prompt would be read as the answer, or go into a
+                // panel that was left open.
                 self.phase = Phase::NeedsYou;
-                return Act::Nothing;
+            } else if view.prompt {
+                return self.finish();
             }
-            return self.finish();
         }
         Act::Nothing
     }
@@ -1058,7 +1059,7 @@ const WORKING: [&str; 3] = [
 ];
 
 /// Hints under a menu that waits for an answer.
-const MENU_HINTS: [&str; 17] = [
+const MENU_HINTS: [&str; 18] = [
     "enter to confirm",
     "enter to select",
     "enter to continue",
@@ -1077,6 +1078,7 @@ const MENU_HINTS: [&str; 17] = [
     "enter continue",
     "esc skip",
     "esc dismiss",
+    "esc close",
 ];
 
 /// Questions of both agents that can stand without a menu.
@@ -3360,6 +3362,38 @@ mod tests {
         autonomy.set_plan(repeating(1));
         let sent = acts(&mut autonomy, &done, NOW + 91, 180);
         assert_eq!(sent.len(), 1, "{:?}", autonomy.phase());
+    }
+
+    /// Codex 0.179 opens a panel instead, which takes the keys.
+    #[test]
+    fn a_panel_left_open_needs_the_person() {
+        let panel = |said: &str| {
+            format!(
+                "  >_ OpenAI Codex (v0.179.0)\n     ~/notes\n\n{said}\n\n\n\
+                 \u{20} >_ Session status      v0.179.0\n\n   Overview   Configuration   Session\n\n\
+                 \u{20} Model:         GPT-6.3-Astra (reasoning ultra)\n\
+                 \u{20} 5h limit:      [░░░░░░░░░░] 0% left (resets 15:14)\n\
+                 \u{20} Weekly limit:  [█████░░░░░] 52% left (resets 12:23 on 29 Dec)\n\n\
+                 \u{20} ←→  ↑/↓/j/k  c all  u usage  esc\n"
+            )
+        };
+        let open = panel(CODEX_LIMITED);
+        let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+        acts(&mut autonomy, &ultra(CODEX_LIMITED), NOW, 60);
+        assert_eq!(acts(&mut autonomy, &open, NOW + 60, 6 * HOUR), []);
+        assert_eq!(autonomy.phase(), &Phase::NeedsYou);
+        let closed = ultra(CODEX_LIMITED);
+        let sent = acts(&mut autonomy, &closed, NOW + 60 + 6 * HOUR, 60);
+        assert_eq!(sent.len(), 1, "{:?}", autonomy.phase());
+
+        let mut autonomy = Autonomy::new(Agent::Codex, repeating(1));
+        let working = ultra("› fix the login\n\n• Working (3s • esc to interrupt)");
+        moves(&mut autonomy, &working, NOW, 30);
+        let done = "› fix the login\n\n• Done.\n\n  Worked for 30s • 11:20";
+        assert_eq!(acts(&mut autonomy, &panel(done), NOW + 30, HOUR), []);
+        assert_eq!(autonomy.phase(), &Phase::NeedsYou);
+        let sent = acts(&mut autonomy, &ultra(done), NOW + 30 + HOUR, 60);
+        assert_eq!(sent, [(10, say("Check it again."))]);
     }
 
     fn claude_says(said: &str) -> String {
