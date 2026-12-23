@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::questions::{asks_for_input, marks_list};
+
 /// The program in the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1114,6 +1116,11 @@ const INTERRUPTIONS: [&str; 2] = ["interrupted ·", "conversation interrupted"];
 struct Row {
     /// In lower case, see [`plain`].
     text: String,
+    /// As it was written, for the check whether it asks something. A row of a
+    /// table starts with `|`.
+    words: String,
+    /// Where they begin.
+    column: usize,
     /// `>`, `❯`, `›` or `»` in front: the prompt, a sent prompt or a chosen
     /// option.
     pointer: bool,
@@ -1141,11 +1148,9 @@ fn rows_of(screen: &str) -> Vec<Row> {
     let mut framed = false;
     for line in screen.lines() {
         let side = |c: char| c.is_whitespace() || matches!(c, '│' | '┃');
+        let drawn = |c: char| matches!(c, '─'..='╿' | '▀'..='▟');
         let inside = line.trim_matches(side);
-        if inside
-            .chars()
-            .all(|c| matches!(c, '─'..='╿' | '▀'..='▟') || c.is_whitespace())
-        {
+        if inside.chars().all(|c| drawn(c) || c.is_whitespace()) {
             apart = true;
             framed = !inside.is_empty();
             continue;
@@ -1163,15 +1168,23 @@ fn rows_of(screen: &str) -> Vec<Row> {
         } else {
             inside.trim_start_matches(mark)
         };
+        let boxed = line.trim_start().starts_with(['│', '┃']);
+        let list = match first {
+            _ if boxed => "| ",
+            '•' if indent > 0 => "• ",
+            _ => "",
+        };
         rows.push(Row {
             text: plain(text),
+            words: format!("{list}{}", text.replace(drawn, " ")),
+            column: indent + inside.chars().count() - text.chars().count(),
             pointer,
             indented: line.starts_with(char::is_whitespace),
             entry: alone && indent <= 2 && matches!(first, '●' | '⏺' | '•'),
             marked: !pointer && text.len() < inside.len(),
             notice: first == '⚠',
             apart,
-            framed: framed || line.trim_start().starts_with(['│', '┃']),
+            framed: framed || boxed,
         });
         apart = false;
         framed = false;
@@ -1246,7 +1259,8 @@ impl View {
             cleared: last_sent(agent, &rows)
                 .is_some_and(|text| ["/clear", "/new"].contains(&text.trim()))
                 || fresh,
-            asks: prompt_at(agent, part).is_some_and(|at| ends_with_question(&part[..at])),
+            asks: prompt_at(agent, part)
+                .is_some_and(|at| asks_for_input(&last_words(&rows[..start + at]))),
             question,
             interrupted: part
                 .iter()
@@ -1306,18 +1320,42 @@ fn ends_with_status(below: &[Row]) -> bool {
     whole && !said && !menu && (status.len() <= 2 || words.contains(" · "))
 }
 
-/// Whether something is asked in the last rows an agent wrote. Options or a
-/// remark may follow it.
-fn ends_with_question(said: &[Row]) -> bool {
-    let end = &said[said.len().saturating_sub(QUESTION_ROWS)..];
-    let mut words = end.iter().flat_map(|row| row.text.split_whitespace());
-    words.any(|word| {
-        word.trim_end_matches(['*', ')', '"', '”', '_'])
-            .ends_with('?')
-    })
-}
+/// With this many rows below it, a paragraph of one row can be the title of a
+/// report.
+const TITLE_ROWS: usize = 8;
 
-const QUESTION_ROWS: usize = 8;
+/// What the agent said last, as it may have written it: the pane has broken
+/// its paragraphs and lists into rows.
+fn last_words(rows: &[Row]) -> String {
+    // Further in, the same marks belong to a list or a quote.
+    let begins =
+        |row: &Row| row.entry && !row.words.starts_with('•') || row.pointer && !row.indented;
+    let mut said = &rows[rows.iter().rposition(begins).unwrap_or(0)..];
+    if said.first().is_some_and(|row| row.pointer) {
+        // The person said that.
+        let more = said[1..].iter();
+        let more = more.take_while(|row| !row.apart && !row.marked).count();
+        said = &said[1 + more..];
+    }
+    let edge = said.iter().map(|row| row.column).min().unwrap_or(0);
+    let mut text = String::new();
+    for (i, row) in said.iter().enumerate() {
+        let item = marks_list(&row.words);
+        if row.apart || row.marked || item {
+            text.push_str(if row.apart { "\n\n" } else { "\n" });
+            text.push_str(&" ".repeat(row.column - edge));
+            // The screen shows a title without its marks.
+            let alone = row.apart && !item && said.get(i + 1).is_some_and(|next| next.apart);
+            if alone && i + TITLE_ROWS < said.len() {
+                text.push_str("# ");
+            }
+        } else {
+            text.push(' ');
+        }
+        text.push_str(&row.words);
+    }
+    text
+}
 
 fn last_sent(agent: Agent, rows: &[Row]) -> Option<&str> {
     let open = prompt_at(agent, rows);
@@ -2015,6 +2053,87 @@ mod tests {
             }
             assert_ne!(terminal.next_act().1, Act::Nothing, "{said}");
         }
+    }
+
+    /// The phase an hour after the agent said this, with a prompt to repeat, and
+    /// whether that was sent.
+    fn an_hour_after(prompt: &str, said: &str) -> (Phase, bool) {
+        let mut terminal = Terminal::new(repeating(1));
+        terminal.rows = 60;
+        terminal.person(prompt, 60);
+        terminal.print(said);
+        for _ in 0..HOUR {
+            if terminal.wait(1) != Act::Nothing {
+                return (terminal.autonomy.phase().clone(), true);
+            }
+        }
+        (terminal.autonomy.phase().clone(), false)
+    }
+
+    #[test]
+    fn an_agent_can_ask_in_many_ways() {
+        let options = "\n  - One more way to do it";
+        let long = "\n  - Keep both of them for one\n    release, then remove the\n    old one";
+        for said in [
+            "● Voulez-vous continuer ?",
+            "● 旧的表要删除吗？",
+            "● 古いテーブルを削除してもよろしいですか？",
+            "● هل أحذف الجدول القديم؟",
+            "● Should I run `rm -rf old?`",
+            "● Should I run `rm -rf old`?`",
+            "● Should I run rm -rf old?",
+            "● I found two ways. Let me know which one you prefer and I'll implement it.",
+            "● Tell me which one to use and I'll write the migration.",
+            "● Where was the backup stored?\n\n  I could not find it in this project.",
+            "● Where was the backup stored?\n\n✻ Brewed for 3s · done 12:08 AM",
+            "● Please confirm that I may delete the old table.",
+            "● I need your approval before I drop the table.",
+            // The pane breaks the rows.
+            "● I found two ways. Let me\n  know which one you\n  prefer and I'll do it.",
+            "● Both ways work.\n\n  1. Refresh early, which costs\n     one more request.\n  2. Retry once.\n\n  Tell me\n  which.",
+            // Options, short ones and long ones.
+            &format!("● Which one do you want?\n{}", options.repeat(8)),
+            &format!("● Which one do you want?\n{}", options.repeat(20)),
+            &format!("● Which one do you want?\n{}", long.repeat(3)),
+            &format!("● Which one do you want?\n{}", long.repeat(9)),
+            &format!("● Which one do you want?\n{}", options.replace('-', "•").repeat(8)),
+            &format!(
+                "● Which one do you want?{}",
+                "\n\n  - Keep both of them for one release, then remove the old one".repeat(20)
+            ),
+            &format!(
+                "● Which one do you want?\n\n  ┌──────┬──────┐\n{}  └──────┴──────┘",
+                "  │ Both │ Keeps the old one for one more release │\n  ├──────┼──────┤\n".repeat(9)
+            ),
+            "● Which one do you want?\n\n  1. Keep both.\n\n     Costs more space.\n  2. Drop it.\n\n✻ Brewed for 3s · done 12:08 AM",
+        ] {
+            let after = an_hour_after("fix the login", said);
+            assert_eq!(after, (Phase::NeedsYou, false), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_report_that_mentions_a_question_is_finished() {
+        let answered = "\n  The token is now renewed a minute before it expires.".repeat(14);
+        for said in [
+            "● I fixed it. The test 'is it empty?' passes now.",
+            "● Changed the title to \"Delete this project?\" and updated its test.",
+            "● The dialog now asks “Delete this project? You\n  can’t undo this.” before it removes one.",
+            "● The queue is blocked until the worker drains it, so I raised\n  the count.",
+            "● Set the empty field message to: Please provide a valid address.",
+            "● Done. Let me know if you want me to change anything else.",
+            &format!("● Why did it fail? The token had expired.\n{answered}"),
+            "● Shall I look? I will.\n\n● 1. I read the log.\n  2. I fixed the login.",
+            // The screen does not show that this is a title.
+            &format!("● What changed?\n{}", "\n  - One more file is read.".repeat(8)),
+        ] {
+            let after = an_hour_after("fix the login", said);
+            assert_eq!(after, (Phase::Watching, true), "{said}");
+        }
+        // The words of the person ask the agent, not the other way round.
+        let prompt = "check it again and\n  tell me which tests fail";
+        let after = an_hour_after(prompt, "✻ Conversation compacted (ctrl+o for history)");
+        assert_eq!(after, (Phase::Watching, true));
     }
 
     const THREE: &str = "You've hit your limit · resets 3pm";

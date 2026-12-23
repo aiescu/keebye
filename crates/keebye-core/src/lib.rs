@@ -17,6 +17,7 @@ pub mod lexicon;
 pub mod metrics;
 pub mod mic_idle;
 pub mod polish_prompt;
+pub mod questions;
 pub mod ring;
 pub mod screen;
 pub mod script;

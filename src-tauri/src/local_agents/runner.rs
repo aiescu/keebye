@@ -5,10 +5,11 @@ use super::{
     activity_for, command, event_for,
     process::{Cancellation, Process},
     settle, shorten, store, touch,
-    verification::{asks_for_input, Evidence},
+    verification::Evidence,
     Activity, Agent, Event, JobState, Repository, Run, Scope, Verification, MAX_SHOWN,
     VOICE_ALERTS,
 };
+use keebye_core::questions::asks_for_input;
 use keebye_core::task_limit::{
     explain, next_round, resume_prompt, stays_awake, Limit, Next, Watch,
 };

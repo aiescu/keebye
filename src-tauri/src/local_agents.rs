@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::LimitKind;
+use keebye_core::questions::asks_for_input;
 use keebye_core::task_limit::{self, Limit, Tries};
 use keebye_core::tasks::{Draft, Job, JobState, Project, UsageLimit, Verification};
 use serde::Serialize;
@@ -829,9 +830,7 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
         );
     }
     match text {
-        Some(t) if verification::asks_for_input(t) => {
-            (JobState::NeedsYou, Some(clip_start(t, MAX_ANSWER)), None)
-        }
+        Some(t) if asks_for_input(t) => (JobState::NeedsYou, Some(clip_start(t, MAX_ANSWER)), None),
         Some(t) => (JobState::Done, None, Some(clip(t, MAX_ANSWER))),
         None => (JobState::Done, None, Some("Finished".to_string())),
     }
