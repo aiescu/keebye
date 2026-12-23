@@ -8,6 +8,7 @@ import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAlt
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
+import { HOME_REASONS, modelProblem, UNKNOWN, type Availability, type SpeechModel } from "./dictation-words";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
 import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
@@ -26,8 +27,7 @@ let shortcutWarning = "";
 
 // Home already reads all three. Keep only the language label and booleans
 // needed here, never a copy of the user's settings, account or history.
-interface ModelStatus { model?: string; status: string; reason?: string }
-let effectiveSpeech: ModelStatus | undefined;
+let effectiveSpeech: SpeechModel | undefined;
 let savedSpeech: { engine: string; language?: Language; translate: boolean } | undefined;
 let speechAccess: { signedIn: boolean; canary: boolean; cloud: boolean } | undefined;
 
@@ -72,12 +72,7 @@ function renderSpeechRoute(): void {
   }
   instruction.hidden = !ready || !instruction.textContent;
   renderTodayCue();
-  if (effectiveSpeech?.status === "error" && effectiveSpeech.model !== "cloud") {
-    if (effectiveSpeech.reason === "damaged") status.textContent = "Repair your speech model";
-    else if (savedSpeech?.translate) status.textContent = "Translation unavailable";
-    else if (effectiveSpeech.reason === "configuration") status.textContent = "Check speech settings";
-    else status.textContent = "Set up your speech model";
-  }
+  if (effectiveSpeech?.status === "error" && effectiveSpeech.model !== "cloud") status.textContent = modelProblem(effectiveSpeech, savedSpeech?.translate);
   // Keep the focused control mounted and avoid repeating announcements when
   // an unrelated save or a routine window focus refresh returns the same data.
   if (byId("home-language").textContent === label && byId("home-engine").textContent === detail) return;
@@ -262,20 +257,13 @@ async function refreshReadiness(): Promise<void> {
   const action = byId("home-status-action");
   try {
     const [availability, model] = await Promise.all([
-      invoke<{ available: boolean; reason: string }>("dictation_availability"),
-      invoke<ModelStatus>("effective_model_status"),
+      invoke<Availability>("dictation_availability"),
+      invoke<SpeechModel>("effective_model_status"),
     ]);
     await released();
     if (generation !== readinessGeneration) return;
     const ready = availability.available && model.status === "ready";
-    const reasons: Record<string, string> = {
-      signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access to start dictating",
-      insertion: "Text insertion needs permission",
-      secure_input: "Dictation paused for secure input", shortcut: "Dictation shortcut unavailable", busy: "Keebye is busy",
-    };
-    status.textContent = ready ? "Ready to dictate" : !availability.available ? reasons[availability.reason] ?? "Dictation unavailable"
-      : model.model === "cloud" && model.status === "error" ? "Cloud unavailable. Choose an on-device engine."
-      : model.status === "downloading" ? "Speech model is downloading" : "Set up your speech model";
+    status.textContent = ready ? "Ready to dictate" : !availability.available ? HOME_REASONS[availability.reason] ?? "Dictation unavailable" : modelProblem(model);
     status.dataset.ready = String(ready);
     status.dataset.busy = String(!availability.available && availability.reason === "busy");
     effectiveSpeech = availability.available ? model : undefined;
@@ -310,7 +298,7 @@ async function refreshReadiness(): Promise<void> {
   } catch {
     if (generation !== readinessGeneration) return;
     effectiveSpeech = undefined;
-    status.textContent = "Could not check dictation status";
+    status.textContent = UNKNOWN;
     status.dataset.ready = "false";
     delete status.dataset.busy;
     setHover("home-status", ""); setHover("home-status-action", "");

@@ -30,16 +30,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { appIcon } from "./app-icons";
+import {
+  CAPTIONS, CHECKING, clockText, isCaption, loudness, NEAR_LIMIT_SECONDS, PILL_REASONS, PIPELINE_LABEL, readPipeline, RECORDING_LIMIT_SECONDS, UNKNOWN,
+  type Availability, type Destination, type PipelinePayload, type PipelineSnapshot, type PipelineState,
+} from "./dictation-words";
 
-type PipelineState =
-  | "idle"
-  | "loading"
-  | "connecting"
-  | "recording"
-  | "transcribing"
-  | "injecting"
-  | "dispatching"
-  | "updating";
 type ModelStatus = "ready" | "downloading" | "error";
 
 const pill = document.getElementById("pill") as HTMLElement;
@@ -47,37 +42,6 @@ const status = document.getElementById("pill-status") as HTMLElement;
 const bars = Array.from(pill.querySelectorAll<HTMLElement>(".bars span"));
 const label = pill.querySelector(".label") as HTMLElement;
 const preview = pill.querySelector(".preview") as HTMLElement;
-
-const PIPELINE_LABEL: Record<Exclude<PipelineState, "idle">, string> = {
-  loading: "Preparing dictation…",
-  updating: "Installing update…",
-  connecting: "Connecting microphone…",
-  recording: "Listening.",
-  transcribing: "Transcribing…",
-  injecting: "Inserting…",
-  dispatching: "Preparing your draft…",
-};
-
-// Only the session knows which gesture was accepted. Never infer a
-// destination from the settings, an open question, or the user's words.
-const CAPTIONS = {
-  chatgpt: { title: "ChatGPT draft", announcement: "Listening for a ChatGPT draft." },
-  claude: { title: "Claude draft", announcement: "Listening for a Claude draft." },
-  task: { title: "Task for review", announcement: "Listening for a coding task to review." },
-  answer: { title: "Reply to agent", announcement: "Recording your reply to the agent." },
-  english: { title: "Translate to English", announcement: "Listening for translation into English." },
-  factory: { title: "Factory draft", announcement: "Listening for a Factory draft." },
-};
-type Destination = keyof typeof CAPTIONS;
-interface PipelineSnapshot { state: PipelineState; destination?: Destination; elapsedMs?: number }
-type PipelinePayload = PipelineSnapshot | PipelineState;
-
-function readPipeline(value: PipelinePayload): PipelineSnapshot | undefined {
-  const next = typeof value === "string" ? { state: value } : value;
-  if (typeof next?.state !== "string" ||
-      (next.state !== "idle" && !Object.prototype.hasOwnProperty.call(PIPELINE_LABEL, next.state))) return;
-  return next;
-}
 
 const caption = document.createElement("span");
 caption.className = "recording-caption";
@@ -88,8 +52,6 @@ const MESSAGE_MS = 2600;
 /** Reading time per character for longer messages, about 170 words a minute. */
 const MESSAGE_MS_PER_CHAR = 60;
 const LONGEST_MESSAGE_MS = 10_000;
-/** Mirrors hotkey::MAX_UTTERANCE. The native hotkey still decides when to stop. */
-const RECORDING_LIMIT_SECONDS = 300;
 
 let pipeline: PipelineState = "idle";
 let destination: Destination | undefined;
@@ -101,7 +63,7 @@ let modelAdvice: string | undefined;
 let questionId: number | undefined;
 let reviewingReply = false;
 const REVIEW_REPLY = "Review your reply in Keebye. Dictation types at the cursor.";
-let availability = { available: false, reason: "Checking dictation…" };
+let availability: Availability = { available: false, reason: CHECKING };
 // Revocation can arrive before an in-flight recognizer finishes. Do not
 // redisplay that recording if the user signs back in while it winds down.
 let previewBlocked = false;
@@ -110,11 +72,11 @@ function blockPreview(): void {
   preview.textContent = "";
 }
 
-function accessLost(value: typeof availability): boolean {
+function accessLost(value: Availability): boolean {
   return !value.available && ["signed_out", "permissions", "secure_input", "disabled", "shortcut"].includes(value.reason);
 }
 
-function applyAvailability(value: typeof availability): void {
+function applyAvailability(value: Availability): void {
   availability = value;
   if (accessLost(value)) blockPreview();
 }
@@ -131,11 +93,6 @@ const RETRY_DELAYS = [250, 750];
 let pipelineRetryTimer: number | undefined;
 let pipelineQueryFailed = false;
 const failedListeners = new Set<string>();
-const reasons: Record<string, string> = {
-  signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access in Account",
-  insertion: "Check typing access in Account",
-  secure_input: "Paused for secure input", shortcut: "Choose a shortcut in Settings", busy: "Dictation is busy",
-};
 let downloadPct: number | undefined;
 let messageTimer: number | undefined;
 
@@ -149,7 +106,7 @@ function renderResting(): void {
   delete pill.dataset.tone;
   if (!availability.available) {
     pill.dataset.rest = "error";
-    label.textContent = reasons[availability.reason] ?? availability.reason;
+    label.textContent = PILL_REASONS[availability.reason] ?? availability.reason;
   } else if (model === undefined) {
     pill.dataset.rest = "checking";
     label.textContent = "Checking speech model…";
@@ -175,10 +132,6 @@ function renderPipeline(state: Exclude<PipelineState, "idle">): void {
   else label.textContent = PIPELINE_LABEL[state];
 }
 
-function clockText(seconds: number): string {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
 // A newly attached pill can start partway through a second. Recalculate
 // the next boundary after every tick, including late WebKit callbacks.
 function scheduleClock(): void {
@@ -196,7 +149,7 @@ function updateClock(): void {
   if (messageTimer !== undefined) return;
   const seconds = Math.min(RECORDING_LIMIT_SECONDS, Math.floor((performance.now() - recordedAt) / 1000));
   nextClockAt = recordedAt + (seconds + 1) * 1000;
-  const nearLimit = seconds >= RECORDING_LIMIT_SECONDS - 30;
+  const nearLimit = seconds >= NEAR_LIMIT_SECONDS;
   pill.classList.toggle("near-limit", nearLimit);
   const limit = nearLimit ? ` / ${clockText(RECORDING_LIMIT_SECONDS)}` : "";
   const route = destination && CAPTIONS[destination];
@@ -307,8 +260,7 @@ function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSn
     clearMeter();
   }
   pipeline = state;
-  destination = state === "recording" && typeof target === "string" &&
-    Object.prototype.hasOwnProperty.call(CAPTIONS, target) ? target : undefined;
+  destination = state === "recording" && isCaption(target) ? target : undefined;
   pill.dataset.state = state;
   pipelineQueryFailed = false;
   refresh();
@@ -369,20 +321,16 @@ function clearMeter(): void {
 }
 
 // Each bar represents one input sample (~100 ms), newest on the right.
-// The mic sends raw RMS before gain. Plot -60 to -14 dBFS so even a quiet
-// voice at -43 dBFS is legible. Never infer activity from the clock.
 void listenWithRecovery<number>("audio-level", ({ payload }) => {
   if (pipeline !== "recording") return;
   lastLevelAt = performance.now();
   // WebKit can delay a timer when the pill is not the active window. Catch
   // up on the next meter sample without scheduling another callback.
   if (lastLevelAt >= nextClockAt) updateClock();
-  const db = Number.isFinite(payload) && payload > 0 ? 20 * Math.log10(payload) : -60;
-  const level = Math.max(0, Math.min(1, (db + 60) / 46));
   for (let i = 0; i < bars.length - 1; i++) {
     bars[i].style.transform = bars[i + 1].style.transform;
   }
-  bars[bars.length - 1].style.transform = `scaleY(${(0.16 + 0.84 * level).toFixed(2)})`;
+  bars[bars.length - 1].style.transform = `scaleY(${(0.16 + 0.84 * loudness(payload)).toFixed(2)})`;
 });
 
 // --- Model lifecycle events ----------------------------------------------
@@ -461,10 +409,10 @@ async function queryAvailability(): Promise<void> {
   const generation = ++availabilityGeneration;
   await availabilityListening;
   try {
-    const value = await invoke<typeof availability>("dictation_availability");
+    const value = await invoke<Availability>("dictation_availability");
     if (generation === availabilityGeneration) applyAvailability(value);
   } catch {
-    if (generation === availabilityGeneration) availability = { available: false, reason: "Could not check dictation status" };
+    if (generation === availabilityGeneration) availability = { available: false, reason: UNKNOWN };
   }
   refresh();
 }
