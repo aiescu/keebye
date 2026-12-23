@@ -25,6 +25,7 @@ use recorder::{Recorder, Surroundings};
 
 const SIGNED_OUT: &str = "Sign in to see your runs.";
 const NEED_ACCOUNT: &str = "Sign in to change your crew.";
+const GONE: &str = "This run is no longer in the list.";
 const NO_STORE: &str = "Keebye cannot open its saved data right now. Try again in a moment.";
 const LONG_NAME: &str = "This name is too long. Use up to 40 characters.";
 const LONG_NOTE: &str = "These notes are too long. Use up to 2,000 characters.";
@@ -246,6 +247,11 @@ fn closed(runs: Vec<Record>, open: &[String]) -> Vec<Record> {
     runs.into_iter().filter(closed).collect()
 }
 
+fn closed_ids(runs: Vec<Record>) -> Vec<String> {
+    let closed = closed(runs, &crate::factory_terminals::open_ids());
+    closed.into_iter().map(|run| run.id).collect()
+}
+
 #[tauri::command]
 pub async fn crew_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<CrewMember>, String> {
     crate::factory_terminals::admit(&webview)?;
@@ -286,6 +292,32 @@ pub async fn runs_open(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Op
     // Git looks at every folder.
     tauri::async_runtime::spawn_blocking(look)
         .await
+        .map_err(|_| NO_STORE.into())
+}
+
+/// Forgets one run. The conversation stays in the agent's own files.
+#[tauri::command]
+pub async fn runs_remove(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+) -> Result<(), String> {
+    crate::factory_terminals::admit(&webview)?;
+    let (account, db, runs) = runs(&app)?;
+    let mut ids = closed_ids(runs);
+    ids.retain(|listed| *listed == id);
+    if ids.is_empty() {
+        return Err(GONE.into());
+    }
+    db.remove_runs(&account, &ids).map_err(|_| NO_STORE.into())
+}
+
+/// Forgets every run that is not open right now.
+#[tauri::command]
+pub async fn runs_remove_all(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+    crate::factory_terminals::admit(&webview)?;
+    let (account, db, runs) = runs(&app)?;
+    db.remove_runs(&account, &closed_ids(runs))
         .map_err(|_| NO_STORE.into())
 }
 

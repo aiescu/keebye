@@ -259,6 +259,8 @@ pub fn run() {
             factory_runs::crew_list,
             factory_runs::crew_save,
             factory_runs::runs_open,
+            factory_runs::runs_remove,
+            factory_runs::runs_remove_all,
             factory_terminals::terminals_list,
             factory_terminals::terminals_open,
             factory_terminals::terminals_attach,
