@@ -120,9 +120,9 @@ interface Kept {
 export const DRAFT = "task:draft";
 
 const AUTONOMY: Record<Autonomy, string> = {
-  read: "Read only",
-  edit: "Edit files",
-  edit_pr: "Edit files · extra review",
+  read: "Only reads",
+  edit: "Edits files",
+  edit_pr: "Edits files · extra review",
 };
 const VERIFICATION = {
   pending: "Review queued",

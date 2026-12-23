@@ -148,7 +148,7 @@ test("an easy start click fills the card and asks the Factory to compose it", as
   expect(el("task-card-body").hidden).toBe(false);
   expect(el("task-text").value).toBe(easy[0].task);
   expect(el("task-card-label").textContent).toBe("Review my changes");
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(el("task-project").value).toBe("p-site");
   expect(el("task-start").disabled).toBe(true);
   expect(calls("tasks_compose")).toEqual([{ text: easy[0].task }]);
@@ -168,12 +168,12 @@ test("composing typed text shows the task, its label and what it may do in plain
   expect(el("task-card").dataset.state).toBe("ready");
   expect(el("task-text").value).toBe("Fix the pill staying on Listening after release");
   expect(el("task-card-label").textContent).toBe("keebye · builder");
-  expect(el("task-autonomy").textContent).toBe("Edit files");
+  expect(el("task-autonomy").textContent).toBe("Edits files");
   expect(el("task-card-agent").textContent).toBe("Claude Code or Codex");
   expect(el("task-question").hidden).toBe(true);
   expect(el("task-input").value).toBe("");
   expect(el("task-status").textContent).toContain("Ready");
-  for (const [level, words] of [["read", "Read only"], ["edit_pr", "Edit files · extra review"]] as const) {
+  for (const [level, words] of [["read", "Only reads"], ["edit_pr", "Edits files · extra review"]] as const) {
     replies.tasks_compose = () => draft({ autonomy: level, draft_id: level }); await composeFromInput("again");
     expect(el("task-autonomy").firstChild!.textContent).toBe(words);
   }
@@ -347,7 +347,7 @@ test("a task can be downgraded to read-only and an extra review costs a separate
   expect(calls("tasks_start")).toHaveLength(0);
   el("task-read-only").click();
   expect(el("task-start").dataset.confirm).toBe("false");
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(el("task-verify-title").textContent).not.toContain("fix");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", autonomy: "read", verify: true }]);
@@ -360,7 +360,7 @@ test("read-only presets cannot become editable when the agent guesses edit", asy
   replies.tasks_compose = () => draft({ autonomy: "edit" });
   await boot(); document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
   expect(el("task-read-wrap").hidden).toBe(true);
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site", autonomy: "read" }]);
 });
@@ -370,9 +370,9 @@ test("a task that only seems to ask starts read-only, and clearing the limit all
   await boot({ task_autonomy_cap: "read" }); await composeFromInput();
   expect(el("task-read-wrap").hidden).toBe(false);
   expect(el("task-read-only").checked).toBe(true);
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   el("task-read-only").click();
-  expect(el("task-autonomy").firstChild!.textContent).toBe("Edit files");
+  expect(el("task-autonomy").firstChild!.textContent).toBe("Edits files");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
   expect(el("task-start").textContent).toBe("Confirm local edits");
@@ -385,7 +385,7 @@ test("an easy task saved with editing is not limited by its wording", async () =
   await boot({ easy_start_tasks: [{ label: "Tests", task: "Repară testele care pică", project: "p-keebye", autonomy: "edit" }] });
   document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
   expect(el("task-read-only").checked).toBe(false);
-  expect(el("task-autonomy").textContent).toBe("Edit files");
+  expect(el("task-autonomy").textContent).toBe("Edits files");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", autonomy: "edit" }]);
 });
@@ -397,7 +397,7 @@ test("composing again with an answer never lifts the limit to reading", async ()
   el("task-answer").value = "The login test"; el("task-answer-send").click(); await settle();
   expect(calls("tasks_compose")).toHaveLength(2);
   expect(el("task-read-only").checked).toBe(true);
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
 });
 
 test("a legacy publishing prompt always reconfirms, even on a legacy profile", async () => {
@@ -676,7 +676,7 @@ test("a spoken task fills the card, brings it forward and starts nothing", async
   expect(room.review).toHaveBeenCalledOnce();
   expect(el("task-card").dataset.state).toBe("ready");
   expect(el("task-text").value).toBe("Add a test for the pill");
-  expect(el("task-project").value).toBe("p-keebye"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-project").value).toBe("p-keebye"); expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(calls("tasks_compose")).toHaveLength(0);
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "spoken", projectId: "p-keebye" }]);
@@ -787,7 +787,7 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(settings.easy_start_tasks[2]).toEqual({ label: "Add tests", task: "Write tests for this branch", project: "p-keebye", autonomy: "edit" });
   expect(el("easy-label").value).toBe(""); expect(el("easy-status").textContent).toBe("Saved");
   expect(document.querySelectorAll("#easy-list button")).toHaveLength(3);
-  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit files · keebye");
+  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edits files · keebye");
 
   document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Change easy task Review my changes"]')!.click();
   expect(el("easy-task").value).toBe(easy[0].task); expect(el("easy-project").value).toBe("p-site"); expect(el("easy-save").textContent).toBe("Save task");
@@ -1083,7 +1083,7 @@ test("Run again puts a task that ended on the card for review", async () => {
   expect(calls("tasks_compose")).toEqual([{ again: "done" }]);
   expect(el("task-text").value).toBe("Task done"); expect(document.activeElement).toBe(el("task-text"));
   reply.resolve(draft({ task: "Task done", autonomy: "read", specialist: "Codex" })); await settle();
-  expect(el("task-card").dataset.state).toBe("ready"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-card").dataset.state).toBe("ready"); expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(el("task-card-agent").textContent).toBe("Codex"); expect(calls("tasks_start")).toHaveLength(0);
   // A draft under review is never replaced.
   el("task-text").value = "My own words";
@@ -1679,7 +1679,7 @@ test("words handed over are drafted for the agent, project and access chosen wit
   expect(tasks.hand("Explain the import", "codex", "p-site", "read")).toBe("");
   await settle();
   expect(calls("tasks_compose")).toEqual([{ text: "Explain the import", agent: "codex" }]);
-  expect(el("task-project").value).toBe("p-site"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-project").value).toBe("p-site"); expect(el("task-autonomy").textContent).toBe("Only reads");
   // One draft at a time. The words stay with the one who wants to hand them over.
   expect(tasks.hand("Another one", "claude", "", "edit")).toBe("Start or discard the draft of the new task first.");
   expect(calls("tasks_compose")).toHaveLength(1);
