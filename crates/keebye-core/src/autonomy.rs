@@ -118,7 +118,8 @@ const AFTER_TYPING: i64 = 10;
 const WRITING: i64 = 3;
 /// Less work than this between two limits is none.
 const REAL_WORK: i64 = 20;
-/// A prompt that starts nothing for this long has gone wrong.
+/// A prompt that starts nothing for this long has gone wrong, or it was a
+/// command like `/model`.
 const NO_REACTION: i64 = 180;
 /// A longer gap between two looks means that the computer slept.
 const SLEPT: i64 = 300;
@@ -170,6 +171,11 @@ pub struct Autonomy {
     worked: Option<i64>,
     /// It finished that work, and nothing was sent since.
     finished: bool,
+    /// When the person sent something after finished work. If that starts
+    /// nothing, the work is finished all the same.
+    sent_after_work: Option<i64>,
+    /// At the last look the person had something to answer.
+    unanswered: bool,
     /// It did more than run into the next limit.
     progress: bool,
     /// When Keebye sent a prompt that has not started anything yet.
@@ -202,6 +208,8 @@ impl Autonomy {
             writing_since: None,
             worked: None,
             finished: false,
+            sent_after_work: None,
+            unanswered: false,
             progress: false,
             asked: None,
             wait: None,
@@ -302,6 +310,7 @@ impl Autonomy {
         let view = View::read(self.agent, seen);
         self.follow_person(seen);
         self.follow_work(seen, &view);
+        self.unanswered = view.question || view.asks || view.interrupted;
         let old = |limit: &Limit| self.is_answered(limit) && !(limit.answers_continue && wrote);
         if !view.limit.as_ref().is_some_and(old) {
             self.answered = None;
@@ -389,7 +398,10 @@ impl Autonomy {
         }
         self.held &= seen.drafting;
         if seen.sent {
+            let worked = self.worked.is_some() || self.finished;
+            let after_work = worked && !self.unanswered || self.sent_after_work.is_some();
             self.start_turn();
+            self.sent_after_work = after_work.then_some(self.time);
             self.asked = None;
             self.forget_limits();
         }
@@ -415,9 +427,15 @@ impl Autonomy {
                 self.finished = false;
                 self.progress |= self.time - began >= REAL_WORK;
             }
+            self.sent_after_work = None;
             self.asked = None;
             self.wait = None;
             self.held = false;
+        }
+        let nothing_came = |at| self.since(at) >= NO_REACTION;
+        if self.sent_after_work.is_some_and(nothing_came) {
+            self.sent_after_work = None;
+            self.worked = Some(self.time);
         }
     }
 
@@ -607,6 +625,7 @@ impl Autonomy {
         self.writing_since = None;
         self.worked = None;
         self.finished = false;
+        self.sent_after_work = None;
         self.progress = false;
     }
 
@@ -615,6 +634,7 @@ impl Autonomy {
         self.wait = None;
         self.worked = None;
         self.finished = false;
+        self.sent_after_work = None;
         // The message may stay on the screen, above what comes next.
         self.answered = Some(limit.place.clone());
         self.phase = Phase::Stopped { reason };
@@ -2157,6 +2177,41 @@ mod tests {
     }
 
     #[test]
+    fn a_command_after_the_work_does_not_end_the_repeat() {
+        for before in [true, false] {
+            let mut terminal = Terminal::new(keep_going());
+            terminal.person("fix the login", 60);
+            terminal.answer();
+            if before {
+                terminal.autonomy.set_plan(repeating(2));
+            } else {
+                terminal.pass(60);
+            }
+            terminal.command();
+            terminal.command();
+            terminal.autonomy.set_plan(repeating(2));
+            let (seconds, act) = terminal.next_act();
+            assert_eq!(act, say("Check it again."), "{before}");
+            assert!((NO_REACTION..=NO_REACTION + 10).contains(&seconds));
+            // The next one waits for work again.
+            terminal.pass(HOUR);
+            assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        }
+
+        // Nothing was finished before it.
+        let mut terminal = Terminal::new(repeating(2));
+        terminal.command();
+        terminal.pass(DAY);
+        // The agent's question is still the person's to answer.
+        let mut terminal = Terminal::new(repeating(2));
+        terminal.person("fix the login", 60);
+        terminal.print("● Which database should I use?\n");
+        terminal.pass(60);
+        terminal.command();
+        terminal.pass(DAY);
+    }
+
+    #[test]
     fn a_draft_taken_back_lets_the_repeat_go_on() {
         for draft_during_the_work in [true, false] {
             let mut terminal = Terminal::new(repeating(3));
@@ -2941,6 +2996,10 @@ mod tests {
         /// When it was printed, and the earliest moment to go on.
         due: i64,
         worked: bool,
+        /// Seconds watched so far, and when the person sent something after
+        /// finished work.
+        time: i64,
+        sent_after_work: Option<i64>,
         repeats: u32,
         continues: u32,
         sent: u32,
@@ -2982,11 +3041,14 @@ mod tests {
         } else {
             let repeat = plan.repeat.as_ref().unwrap();
             assert_eq!(*act, say(&repeat.prompt));
-            assert!(truth.worked && truth.limit.is_none(), "{screen}");
+            let nothing_came = |at| truth.time - at >= NO_REACTION;
+            let finished = truth.worked || truth.sent_after_work.is_some_and(nothing_came);
+            assert!(finished && truth.limit.is_none(), "{screen}");
             truth.repeats += 1;
             assert!(truth.repeats <= repeat.times, "{screen}");
         }
         truth.worked = false;
+        truth.sent_after_work = None;
         assert!(truth.continues <= 20, "{screen}");
         assert_eq!(terminal.autonomy.sent(), truth.sent);
     }
@@ -2998,6 +3060,7 @@ mod tests {
             0..=3 if !terminal.working && terminal.menu.is_none() && !terminal.drafting => {
                 terminal.working = true;
                 truth.worked = true;
+                truth.sent_after_work = None;
                 truth.limit = None;
                 terminal.lines.push(
                     dice.pick(&["❯ go on\n", "● Reading.", "● Fixing it.\n"])
@@ -3037,6 +3100,8 @@ mod tests {
                 if !terminal.drafting && dice.roll(2) == 0 {
                     terminal.sent = true;
                     truth.continues = 0;
+                    let after_work = truth.worked || truth.sent_after_work.is_some();
+                    truth.sent_after_work = after_work.then_some(truth.time);
                     truth.worked = terminal.working;
                 }
             }
@@ -3137,9 +3202,11 @@ mod tests {
                 ..Truth::default()
             };
             for _ in 0..20 {
+                let before = terminal.now;
                 event(&mut terminal, &mut truth, &mut dice, unlucky);
                 let step = dice.pick(&[1, 1, 3, 6, 11, 11, 61, 240, 240, HOUR]);
                 let act = terminal.wait(step);
+                truth.time += (terminal.now - before).max(0);
                 check(&terminal, &mut truth, &act);
                 match act {
                     Act::Nothing => {}
