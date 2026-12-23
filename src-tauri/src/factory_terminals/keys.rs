@@ -253,7 +253,8 @@ fn sequence(text: &str) -> usize {
         // Arrows, function keys, and answers to a program's questions.
         Some(b'[') => ends_at(2, |b| (0x40..=0x7e).contains(b)),
         Some(b']' | b'P') => ends_at(2, |b| matches!(b, 0x07 | b'\\')),
-        Some(b'O') => bytes.len().min(3),
+        // Another letter after it was typed: Option with O came first.
+        Some(b'O') => 2 + usize::from(bytes.get(2).is_some_and(u8::is_ascii)),
         // Option with a letter, or Option with Return for a new line.
         Some(_) => 1 + text[1..].chars().next().map_or(0, char::len_utf8),
     }
@@ -483,6 +484,25 @@ mod tests {
         // Option and Return starts a new line in the same draft.
         assert!(drafting(&["a", "\x1b\r"]));
         assert!(drafting(&["\x1b[Dabc"]));
+    }
+
+    #[test]
+    fn no_input_ends_in_the_middle_of_a_character() {
+        // In vim: leave the text, open a line above and type.
+        assert!(drafting(&["\x1bOé"]));
+        assert!(drafting(&["abc\x1bO😀"]));
+        for text in [
+            "\x1bOùé\x1b[é\x1b]ù\x07\x1bPé\x1b\\\x1bé",
+            "é\x1b[200~日\x1bO本\x1b[201~\x1b\x1bO😀",
+            "\x1b[3é~\x1b[1;é5C\x1b\u{301}O\u{301}",
+        ] {
+            let starts = || text.char_indices().map(|(at, _)| at);
+            for from in starts() {
+                for to in starts().filter(|to| *to > from).chain([text.len()]) {
+                    drafting(&[&text[from..to]]);
+                }
+            }
+        }
     }
 
     #[test]
