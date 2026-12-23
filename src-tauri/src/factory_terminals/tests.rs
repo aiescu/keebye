@@ -555,19 +555,37 @@ fn a_program_of_another_user_still_has_a_pane() {
 }
 
 /// npm installs an agent as a script for `node`, which starts the real one.
+/// The stand-in is built here, because macOS can kill a copy of its own tools.
 #[test]
 fn an_agent_behind_its_runtime_is_the_program_in_front() {
     let folder = std::env::temp_dir().join(format!("keebye-front-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("agent.rs");
+    let waits = "fn main() { println!(\"waiting\"); std::io::stdin().read_line(&mut String::new()).unwrap(); }";
+    std::fs::write(&source, waits).unwrap();
     let named = folder.join("claude");
-    std::fs::copy("/bin/sleep", &named).unwrap();
+    let built = std::process::Command::new("rustc")
+        .current_dir(&folder)
+        .arg(&source)
+        .arg("-o")
+        .arg(&named)
+        .status()
+        .unwrap();
+    assert!(built.success());
     let desk = Desk::new();
-    let code = format!("set -m; sh -c \"'{}' 600; true\"", named.display());
+    let code = format!(
+        "set -m; sh -c \"'{}'; true\"; echo over; read a",
+        named.display()
+    );
     let id = desk.open(Agent::Shell, &code, None).unwrap();
     let live = desk.live(&id);
-    desk.until("claude", &id, |_| {
-        live.in_front().is_some_and(|(name, _)| name == "claude")
-    });
+    let front = || live.in_front().map(|(name, _)| name);
+    // Its own words prove that it runs, before anything is said about it.
+    desk.until_text(&id, "waiting");
+    desk.until("claude", &id, |_| front().as_deref() == Some("claude"));
+    live.input("\r".into()).unwrap();
+    desk.until_text(&id, "over");
+    desk.until("shell", &id, |_| front().as_deref() != Some("claude"));
     desk.terminals.quit();
     std::fs::remove_dir_all(folder).unwrap();
 }
