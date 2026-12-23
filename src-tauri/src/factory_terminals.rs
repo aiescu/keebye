@@ -38,7 +38,7 @@ const MAX_TERMINALS: usize = 9;
 
 const WRONG_WINDOW: &str = "Terminals can only be used from their own window";
 const NEED_PRO: &str = "Terminals need Keebye Pro.";
-const SIGNED_OUT: &str = "Sign in to open a terminal.";
+const SIGNED_OUT: &str = "Sign in to open a terminal. Terminals are part of Keebye Pro.";
 const GONE: &str = "This terminal is already closed.";
 const NO_PROJECT: &str = "Choose a project folder for this agent.";
 const ONLY_AGENTS: &str = "Autonomous mode works with Claude Code and Codex.";
