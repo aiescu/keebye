@@ -136,7 +136,7 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane-ask p { flex: 1 1 180px; margin: 0; font-size: 13px; line-height: 1.4; }
 .pane-ended { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px 7px 14px; border-top: 1px solid var(--hairline); background: var(--hover); }
 .pane-ended p { flex: 1 1 120px; margin: 0; color: var(--muted); font-size: 12.5px; }
-.pane[data-status="ended"] .term-host { opacity: .62; }
+.pane[data-status="ended"] .term-host { opacity: .85; }
 
 button.pane-spare { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 0; border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); font-size: 13px; }
 button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background: var(--hover); color: var(--ink); }
