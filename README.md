@@ -53,16 +53,29 @@ A walkthrough of setup, the dashboard, local AI polish and starting an agent by 
   </a>
 </p>
 
+## Several agents in one window
+
+![The Factory with four terminals: one agent needs an answer, the Second Reader is finished, one works and one waits for its limit](docs/readme/factory.png)
+
+The **Factory** holds up to nine terminals side by side: Claude Code, Codex or a plain shell, each in its own project. The list at the left says who needs you, who is ready and who still works. Speak to the terminal you clicked, or send one prompt to several.
+
+- **A crew.** Start an agent as the Second Reader, the Planner, the Designer or the Writer. Each has its own short working instructions, which you can read before it starts.
+- **Long runs.** At a usage limit Keebye can wait for the reset and let the agent go on. **Work until** ends a run after a number of hours or prompts, and runs your own check, such as `npm test`, after each round.
+- **Notices.** A small card beside the pill says when an agent needs you or is ready.
+- **After a restart.** Keebye still knows which agents were open. Each one waits until you press **Continue**.
+
+The [guide to terminals](docs/terminals.md) covers all of this. Opening a terminal needs Pro.
+
 ## Send a draft or start a task
 
-**Drafts** adds a second shortcut. Choose a destination in Keebye. Ordinary dictation still types at your cursor.
+A second shortcut takes your words somewhere else, while the ordinary key still types at your cursor.
 
-| Draft in ChatGPT or Claude | Start a coding task with your installed agent |
-| --- | --- |
-| ![Factory with ChatGPT selected and a draft ready to paste](docs/readme/factory.png) | ![Reviewing a spoken task, project, access and optional second pass](docs/readme/agent.png) |
-| Focus the chat’s message box. Review the pasted draft and press Send yourself. A failed handoff keeps the draft available for retry. | Choose a local project, check permissions and press **Start task**. An optional second pass reviews the work in the same session. |
+- **Drafts.** Choose ChatGPT or Claude under **Drafts**. Keebye pastes what you said into the message box of the desktop app. Review it and press Send yourself. A draft that could not be pasted stays in Keebye for another try.
+- **Tasks in the background.** Speak or type what should get done. Check the project, the agent and the access, then press **Start task**. An optional second pass reviews the work in the same session.
 
-With the Factory preset, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. [Terminals](docs/terminals.md) covers several agents side by side and autonomous mode. The screenshots use sample data.
+![Checking a task before it starts: its text, project, agent, access and an optional review](docs/readme/agent.png)
+
+With the right-side keys, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. The screenshots use sample data.
 
 | Terminal mode on Mac | Supported editors and agents |
 | --- | --- |
@@ -116,7 +129,7 @@ Open Keebye, sign in and choose your languages. Allow the microphone and grant A
 | Terminal mode and voice commands (on Windows, in terminals you open in Keebye) | | Yes |
 | Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
-| Up to nine terminals side by side, with autonomous mode (beta) | | Yes |
+| Up to nine terminals side by side, with a crew and autonomous mode (beta) | | Yes |
 
 Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [See plans and pricing](https://keebye.com/#pricing).
 
