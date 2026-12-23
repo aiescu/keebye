@@ -166,7 +166,8 @@ export function report(runs: Run[]): Line[] {
   const plain = (says: string): Line => ({ state: "resting", who: "", says, key: null });
   const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), rest = all.slice(LINES);
   if (!all.length) return [plain("Nothing needs you, and nothing is working.")];
-  const lines = all.slice(0, LINES).map((run): Line => ({ state: silence(run) ? "resting" : run.state, who: run.name.replace(/\.$/, ""), says: tells(run), key: run.key }));
+  const called = ({ name, project }: Run) => name.replace(/\.$/, "") + (project && all.filter(run => run.name === name).length > 1 ? ` in ${project}` : "");
+  const lines = all.slice(0, LINES).map((run): Line => ({ state: silence(run) ? "resting" : run.state, who: called(run), says: tells(run), key: run.key }));
   if (!rest.length) return lines;
   const count = (one: string, many: string, ...states: RunState[]) => { const n = rest.filter(run => states.includes(run.state)).length; return n ? `${n} ${n === 1 ? one : many}` : ""; };
   const more = [count("needs you", "need you", "needs_you"), count("is ready", "are ready", "ready"), count("has not finished yet", "have not finished yet", "working", "waiting")];

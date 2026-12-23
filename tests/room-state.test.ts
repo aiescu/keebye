@@ -161,6 +161,14 @@ test("the Lookout calls it neither work nor ready when that is not so", () => {
   expect(lookout(run("Import", "waiting", { line: "Continues at 3:45 PM" }), run("Docs", "waiting", { line: "Waits for its limit to reset" }))).toEqual(["Import continues at 3:45 PM", "Docs waits for its limit to reset"]);
 });
 
+test("two of the same name are told apart by their project", () => {
+  const reader = (key: string, project: string) => run(key, "ready", { name: "Second Reader", project });
+  expect(lookout(reader("a", "harbor-api"), reader("b", "field-notes"), run("Import", "working")))
+    .toEqual(["Second Reader in harbor-api is ready", "Second Reader in field-notes is ready", "Import is still working"]);
+  // One that rests is not named here.
+  expect(lookout(reader("a", "harbor-api"), { ...reader("b", "field-notes"), state: "resting" })).toEqual(["Second Reader is ready"]);
+});
+
 test("the Lookout has three lines and says how many more there are", () => {
   const [ask, done, busy] = (["needs_you", "ready", "working"] as const).map(state => (name: string) => run(name, state));
   expect(lookout(busy("a"), ask("b"), done("c"), ask("d"), busy("e"), done("f"), run("g", "waiting"), run("h", "resting")))
