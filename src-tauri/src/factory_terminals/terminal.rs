@@ -11,6 +11,7 @@ use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, CONTI
 use keebye_core::crew::CrewId;
 use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
+use keebye_core::run_record::{codex_farewell, Record};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
 use portable_pty::PtySize;
@@ -21,6 +22,7 @@ use super::input_line::{first_row, has_line, line, Line};
 use super::keys::{self, Typing};
 use super::launch::Ready;
 use super::pty::{Message, Pty, Watch, ENDED};
+use super::run::{self, Run};
 use super::{Access, Attached, Draft, Event, LogEntry, Terminal};
 use crate::factory_runs::instructions::Paper;
 
@@ -49,6 +51,10 @@ pub(super) trait Page: Send + Sync + 'static {
     fn output(&self, id: &str, seq: u64, text: &str);
     /// Something in the list is different.
     fn changed(&self);
+    /// Keeps a run for later. Returns at once.
+    fn remember(&self, owner: &Account, record: Record);
+    /// The person closed that run.
+    fn forget(&self, owner: &Account, id: &str);
 }
 
 /// The account behind the terminals. Both can wait for a question of the
@@ -131,6 +137,8 @@ struct State {
     planner: Option<Account>,
     autonomy: Autonomy,
     log: VecDeque<LogEntry>,
+    /// What is kept of it for the time after Keebye was closed.
+    kept: Run,
     last_output: Instant,
     /// When autonomous mode last sent something.
     last_said: Option<Instant>,
@@ -198,6 +206,7 @@ impl State {
             planner: None,
             autonomy: Autonomy::new(agent, Plan::default()),
             log: VecDeque::new(),
+            kept: Run::new(unix_ms()),
             last_output: Instant::now(),
             last_said: None,
             look_at: None,
@@ -232,6 +241,9 @@ impl State {
         // who wanted it. A prompt is not repeated in a conversation that never
         // had it.
         self.planner.take_if(|planner| !planner.is(&owner));
+        if self.owner.as_ref().is_some_and(|before| !before.is(&owner)) {
+            self.kept.prompt = None;
+        }
         let plan = Plan {
             keep_going: self.planner.is_some() && self.autonomy.plan().keep_going,
             repeat: None,
@@ -396,12 +408,56 @@ impl State {
             What::Said(text) => {
                 // "Continue now" is nothing another agent could go on with.
                 if outcome == Outcome::Written && text != CONTINUE {
+                    if owner.is_some() && owner == self.owner {
+                        self.kept.prompt.get_or_insert(text.clone());
+                    }
                     self.prompt = Some((text.clone(), owner.clone()));
                 }
                 self.settle(text, owner, Delivery::after(outcome, false));
             }
             What::Own { act, again, at } => self.told_own(act, again, at, owner, outcome),
         }
+    }
+
+    /// The run as it is now, and whose it is. A shell has none.
+    fn record(&self, live: &Live) -> Option<(Account, Record)> {
+        let about = &live.about;
+        let owner = self.owner.clone().filter(|_| about.agent != Agent::Shell)?;
+        let mut plan = Plan::default();
+        if self
+            .planner
+            .as_ref()
+            .is_some_and(|planner| planner.is(&owner))
+        {
+            plan = self.autonomy.plan().clone();
+            // Those that were sent do not come again.
+            let sent = self.autonomy.repeats();
+            plan.repeat = plan.repeat.and_then(|mut repeat| {
+                repeat.times = repeat.times.saturating_sub(sent);
+                (repeat.times > 0).then_some(repeat)
+            });
+        }
+        let run = &self.kept;
+        let record = Record {
+            id: live.id.clone(),
+            crew: about.crew,
+            agent: about.agent,
+            access: about.access,
+            project: about.project.clone(),
+            project_name: about.project_name.clone(),
+            conversation: run.conversation.clone(),
+            began: run.began,
+            prompt: run.prompt.clone(),
+            plan,
+            limits: None,
+            used: 0,
+            sent: 0,
+            state: run::state(self.running, &self.phase(), &self.autonomy),
+            journal: self.log.iter().cloned().collect(),
+            opened_at: run.opened_at,
+            last_at: unix_ms(),
+        };
+        Some((owner, record))
     }
 
     fn told_first(&mut self, give: Give, outcome: Outcome) {
@@ -729,7 +785,9 @@ impl Live {
             }
             let old = state.begin(self.about.agent, size, ready.paste, owner.clone());
             state.paper = ready.paper;
+            state.kept.begin(ready.conversation);
             if let Some(prompt) = prompt.map(keys::prompt).filter(|text| !text.is_empty()) {
+                state.kept.prompt.get_or_insert(prompt.clone());
                 state.prompt = Some((prompt, Some(owner.clone())));
             }
             (state.run, state.seq_before, old)
@@ -758,6 +816,7 @@ impl Live {
             }
         };
         state.pty = Some(pty.clone());
+        self.remember(&mut state);
         let closed = state.closed;
         drop(state);
         if closed {
@@ -765,6 +824,36 @@ impl Live {
             return Err(ENDED.into());
         }
         Ok(())
+    }
+
+    /// Has the run written down if there is news. A write can wait for the
+    /// disk, so nobody waits for it here.
+    fn remember(&self, state: &mut State) {
+        if state.closed {
+            return;
+        }
+        let Some((owner, record)) = state.record(self) else {
+            return;
+        };
+        if let Some(record) = state.kept.news(record) {
+            self.page.remember(&owner, record);
+        }
+    }
+
+    /// Has the run written down as it is right now.
+    pub fn keep(&self) {
+        let mut state = self.state();
+        state.kept.write_again();
+        self.remember(&mut state);
+    }
+
+    /// The person is done with it. Nothing is written down from now on.
+    pub fn forget(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        if let Some(owner) = &state.owner {
+            self.page.forget(owner, &self.id);
+        }
     }
 
     /// The same agent in the same folder, without its first prompt.
@@ -841,7 +930,10 @@ impl Live {
 
     /// Hears what became of something it sent, from the thread that writes.
     fn told(&self, id: u64, outcome: Outcome) {
-        self.state().told(id, outcome);
+        let mut state = self.state();
+        state.told(id, outcome);
+        self.remember(&mut state);
+        drop(state);
         self.clock.wake();
         self.page.changed();
     }
@@ -963,6 +1055,7 @@ impl Live {
     pub fn set_plan(&self, plan: Plan, planner: Option<&Account>) {
         let mut state = self.state();
         state.set_plan(plan, planner.cloned());
+        self.remember(&mut state);
         state.look_at = state.running.then(Instant::now);
         drop(state);
         self.clock.wake();
@@ -1085,6 +1178,8 @@ impl Live {
         let too_early = state.read_line(self.about.agent, now.instant);
         if self.about.agent != Agent::Shell && !paused {
             state.observe(self, now);
+            let State { kept, autonomy, .. } = &mut *state;
+            kept.follow(autonomy);
         }
         match of_first {
             Some(Standing::Go) => state.give_prompt(self, now),
@@ -1103,6 +1198,7 @@ impl Live {
         let idle = settled && !waits && !too_early && (!watched || stopped);
         state.look_at = (!idle).then(|| now.instant + LOOK_EVERY);
         let next = state.look_at;
+        self.remember(&mut state);
         drop(state);
         if changed {
             self.page.changed();
@@ -1171,6 +1267,14 @@ impl Live {
         let before = state.autonomy.phase().clone();
         state.autonomy.closed();
         state.note_phase(&before);
+        if self.about.agent == Agent::Codex {
+            // It names its conversation when the person leaves it.
+            if let Some(id) = codex_farewell(&state.screen.text()) {
+                state.kept.conversation = Some(id);
+                state.kept.began = true;
+            }
+        }
+        self.remember(&mut state);
         let closed = state.closed;
         drop(state);
         // The computer may sleep again.

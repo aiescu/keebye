@@ -10,12 +10,19 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Condvar;
 use std::time::Duration;
 
+#[path = "run_tests.rs"]
+mod run_tests;
+
 const PATIENCE: Duration = Duration::from_secs(30);
+const CONVERSATION: &str = "019fe8f3-e859-7f6d-90fd-b72a079d5050";
 
 /// A page that writes down what it is told.
 #[derive(Default)]
 struct Notes {
     told: Mutex<Vec<(String, u64, String)>>,
+    /// Runs as they were written down, and those that were forgotten.
+    runs: Mutex<Vec<(Account, Record)>>,
+    forgotten: Mutex<Vec<String>>,
     news: Condvar,
 }
 
@@ -30,6 +37,14 @@ impl Page for Notes {
 
     fn changed(&self) {
         self.news.notify_all();
+    }
+
+    fn remember(&self, owner: &Account, record: Record) {
+        self.runs.lock().unwrap().push((owner.clone(), record));
+    }
+
+    fn forget(&self, _: &Account, id: &str) {
+        self.forgotten.lock().unwrap().push(id.into());
     }
 }
 
@@ -101,6 +116,7 @@ fn script(code: &str) -> Prepare {
             command,
             paste: prompt.map(keys::prompt),
             paper: None,
+            conversation: Some(CONVERSATION.into()),
         })
     })
 }
@@ -389,6 +405,7 @@ fn instructions_lie_on_the_disk_only_while_the_agent_runs() {
             command,
             paste: None,
             paper: Some(paper),
+            conversation: None,
         })
     });
     let id = desk.open_with(Agent::Claude, prepare, None).unwrap();

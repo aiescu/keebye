@@ -93,6 +93,8 @@ pub(super) struct Ready {
     pub paste: Option<String>,
     /// Has to stay where it is until the program has ended.
     pub paper: Option<Paper>,
+    /// The agent's ID of the conversation, when Keebye knows it.
+    pub conversation: Option<String>,
 }
 
 impl Launch {
@@ -105,6 +107,7 @@ impl Launch {
                 command: shell()?,
                 paste: prompt,
                 paper: None,
+                conversation: None,
             },
             Agent::Claude => agent(local_agents::Agent::Claude, self, prompt)?,
             Agent::Codex => agent(local_agents::Agent::Codex, self, prompt)?,
@@ -144,6 +147,7 @@ fn agent(
     }
     Ok(Ready {
         paper: options.paper,
+        conversation: options.conversation,
         ..with_prompt(command, prompt)
     })
 }
@@ -162,6 +166,7 @@ pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -
         command,
         paste,
         paper: None,
+        conversation: None,
     }
 }
 
@@ -169,6 +174,7 @@ pub(super) fn with_prompt(mut command: CommandBuilder, prompt: Option<String>) -
 struct Options {
     list: Vec<String>,
     paper: Option<Paper>,
+    conversation: Option<String>,
 }
 
 /// Always says what the agent may do. Its own settings could have switched the
@@ -205,6 +211,7 @@ fn options(
     };
     let mut list: Vec<String> = fixed.iter().map(|option| option.to_string()).collect();
     let mut paper = None;
+    let mut conversation = None;
     match agent {
         local_agents::Agent::Claude => {
             // It adds the text to its own instructions, for this start alone.
@@ -214,8 +221,11 @@ fn options(
                 list.extend(["--append-system-prompt-file".into(), path]);
                 paper = Some(file);
             }
-            list.extend(["--session-id".into(), uuid::Uuid::new_v4().to_string()]);
+            let id = uuid::Uuid::new_v4().to_string();
+            list.extend(["--session-id".into(), id.clone()]);
+            conversation = Some(id);
         }
+        // It chooses the ID of its conversation itself.
         local_agents::Agent::Codex => {
             // It has no option for a file that adds to its own instructions.
             // This setting does, for this start alone, and takes the place of
@@ -226,7 +236,11 @@ fn options(
             }
         }
     }
-    Ok(Options { list, paper })
+    Ok(Options {
+        list,
+        paper,
+        conversation,
+    })
 }
 
 /// Claude Code looks for its own subcommands even after `--`, so a prompt that
@@ -337,6 +351,7 @@ mod tests {
         assert_eq!(claude.list[3], "Edit,Write,NotebookEdit");
         assert_eq!(claude.list[4], "--append-system-prompt-file");
         assert_eq!(claude.list[6], "--session-id");
+        assert_eq!(claude.conversation.as_ref(), Some(&claude.list[7]));
         let path = PathBuf::from(&claude.list[5]);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         drop(claude);
@@ -344,7 +359,7 @@ mod tests {
         let codex = options(local_agents::Agent::Codex, Access::Read, Some(text)).unwrap();
         let setting = r##"developer_instructions="# Reader\n\nSay \"no\" to $(this), `that` and C:\\new.\n""##;
         assert_eq!(codex.list[4..], ["-c", setting]);
-        assert!(codex.paper.is_none());
+        assert!(codex.paper.is_none() && codex.conversation.is_none());
     }
 
     #[test]

@@ -15,6 +15,7 @@ use keebye_core::autonomy::{Agent, Phase, Plan};
 use keebye_core::crew::CrewId;
 use keebye_core::delivery;
 use keebye_core::owner::Account;
+use keebye_core::run_record::Record;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
@@ -31,6 +32,7 @@ mod launch;
 mod output;
 mod pty;
 pub mod quit;
+mod run;
 mod terminal;
 mod tree;
 
@@ -312,18 +314,23 @@ impl Terminals {
         let live = self.find(id)?;
         self.list().open.retain(|other| other.id != id);
         self.focused().take_if(|focused| focused == id);
+        live.forget();
         std::thread::spawn(move || live.stop());
         self.page.changed();
         Ok(())
     }
 
-    /// Ends all programs side by side. Blocks for up to a second.
+    /// Ends all programs side by side, once their runs are written down as they
+    /// are now. Blocks for up to a second.
     fn quit(&self) {
         let open = {
             let mut list = self.list();
             list.quitting = true;
             std::mem::take(&mut list.open)
         };
+        for live in &open {
+            live.keep();
+        }
         std::thread::scope(|scope| {
             for live in &open {
                 scope.spawn(|| live.stop());
@@ -408,10 +415,22 @@ impl Page for TerminalsWindow {
             let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview);
         });
     }
+
+    fn remember(&self, owner: &Account, record: Record) {
+        factory_runs::recorder(&self.0).keep(owner, record);
+    }
+
+    fn forget(&self, owner: &Account, id: &str) {
+        factory_runs::recorder(&self.0).forget(owner, id);
+    }
 }
 
 /// Keebye's account.
 struct SignedIn(AppHandle);
+
+pub(crate) fn who(app: &AppHandle) -> Option<Account> {
+    SignedIn(app.clone()).who()
+}
 
 impl Accounts for SignedIn {
     fn who(&self) -> Option<Account> {

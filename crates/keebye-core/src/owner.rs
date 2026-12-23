@@ -31,6 +31,10 @@ impl Account {
         Self { person, login }
     }
 
+    pub fn person(&self) -> &str {
+        &self.person
+    }
+
     /// The name of a person can change within a login, once the server has told
     /// more about them.
     pub fn is(&self, other: &Self) -> bool {

@@ -6,12 +6,14 @@
 //! opened it, and nothing here starts without a press of the person.
 
 pub(crate) mod instructions;
+mod recorder;
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use keebye_core::autonomy::Agent;
 use keebye_core::crew::{self, Access, CrewId, Member, CREW};
+use keebye_core::owner::Account;
 use keebye_core::run_limits::Limits;
 use keebye_core::run_record::{Entry, Here, Next, Record, State};
 use serde::Serialize;
@@ -19,6 +21,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::db::{Db, OwnCrew};
 use crate::local_agents::picker;
+use recorder::{Recorder, Surroundings};
 
 const SIGNED_OUT: &str = "Sign in to see your runs.";
 const NEED_ACCOUNT: &str = "Sign in to change your crew.";
@@ -117,6 +120,32 @@ impl OpenRun {
     }
 }
 
+/// The app, as the recorder knows it.
+struct App(AppHandle);
+
+impl Surroundings for App {
+    fn who(&self) -> Option<Account> {
+        crate::factory_terminals::who(&self.0)
+    }
+
+    fn db(&self) -> Option<Arc<Db>> {
+        db(&self.0)
+    }
+}
+
+static RECORDER: OnceLock<Recorder> = OnceLock::new();
+
+pub(crate) fn recorder(app: &AppHandle) -> &'static Recorder {
+    RECORDER.get_or_init(|| Recorder::new(App(app.clone())))
+}
+
+/// Keebye quits: what is still being written gets a moment.
+pub(crate) fn settle() {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.settle();
+    }
+}
+
 /// The account that is signed in.
 pub(crate) fn account(app: &AppHandle) -> Option<String> {
     app.try_state::<crate::auth::AuthState>()?.account_key()
@@ -206,6 +235,7 @@ pub(crate) fn here(record: &Record) -> Here {
 pub(crate) fn runs(app: &AppHandle) -> Result<(String, Arc<Db>, Vec<Record>), String> {
     let account = account(app).ok_or(SIGNED_OUT)?;
     let db = db(app).ok_or(NO_STORE)?;
+    recorder(app).settle();
     let runs = db.runs(&account).map_err(|_| NO_STORE)?;
     Ok((account, db, runs))
 }
