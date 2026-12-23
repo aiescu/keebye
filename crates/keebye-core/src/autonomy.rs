@@ -1130,6 +1130,8 @@ struct Row {
     entry: bool,
     /// Another mark in front, such as the corner before a result.
     marked: bool,
+    /// That corner of the one agent, or of the other: `⎿` or `└`.
+    corner: Option<char>,
     /// The mark is that of a notice, which can come before anything is said.
     notice: bool,
     /// Nothing but space or a line above.
@@ -1182,6 +1184,7 @@ fn rows_of(screen: &str) -> Vec<Row> {
             indented: line.starts_with(char::is_whitespace),
             entry: alone && indent <= 2 && matches!(first, '●' | '⏺' | '•'),
             marked: !pointer && text.len() < inside.len(),
+            corner: Some(first).filter(|first| matches!(first, '⎿' | '└')),
             notice: first == '⚠',
             apart,
             framed: framed || boxed,
@@ -1395,7 +1398,7 @@ fn is_question(part: &[Row]) -> bool {
 fn find_limit(rows: &[Row], start: usize, seen: &Seen) -> Option<Limit> {
     let part = &rows[start..];
     let messages = (0..part.len()).filter_map(|i| {
-        let message = message_at(part, i)?;
+        let message = message_at(rows, start + i)?;
         Some((i, limit_in(&message)?, message))
     });
     let menu = part.iter().any(|row| row.pointer && is_option(&row.text));
@@ -1454,25 +1457,30 @@ const PLACE_CHARS: usize = 300;
 /// The paragraph that starts at a row, if it opens with a limit message. A
 /// row in the middle of a text does not count, nor does a sentence that goes
 /// on about a limit.
-fn message_at(part: &[Row], at: usize) -> Option<String> {
-    let first = &part[at];
+fn message_at(rows: &[Row], at: usize) -> Option<String> {
+    let first = &rows[at];
     if first.pointer || !(first.marked || first.apart) {
         return None;
     }
-    let more = part[at + 1..]
+    let more = rows[at + 1..]
         .iter()
         .take_while(|row| !(row.pointer || row.marked || row.apart));
     let next = at + 1 + more.clone().count();
     // Without a mark it may be an example in an answer that goes on below it.
-    let above_prompt = part[at..].iter().any(|row| row.pointer);
+    let above_prompt = rows[at..].iter().any(|row| row.pointer);
     if !first.marked && above_prompt {
-        let ends = part[next].pointer || part[next].marked || message_at(part, next).is_some();
+        let ends = rows[next].pointer || rows[next].marked || message_at(rows, next).is_some();
         if !ends {
             return None;
         }
     }
     let text = joined(std::iter::once(first).chain(more), "\n");
     let line = text.replace('\n', " ");
+    // Where a status of the agent stands is not known, so its words decide.
+    let status = ["automatically", "new messages wait"];
+    if is_quoted(rows, at) && !status.iter().any(|words| line.contains(words)) {
+        return None;
+    }
     let sentence = [". ", " ·", "|", " ("]
         .iter()
         .filter_map(|end| line.find(end))
@@ -1484,6 +1492,24 @@ fn message_at(part: &[Row], at: usize) -> Option<String> {
         .chain([sentence])
         .any(|end| is_limit_message(line[..end].trim_end_matches('.')))
         .then_some(line)
+}
+
+/// Whether a row belongs to an answer or to the output of a command. The agent
+/// marks its own notice, also right below them.
+fn is_quoted(rows: &[Row], at: usize) -> bool {
+    let row = &rows[at];
+    let mark = |row: &Row| (row.marked || row.pointer) && !row.words.starts_with('•');
+    let Some(above) = rows[..at].iter().rposition(mark) else {
+        return false;
+    };
+    let first = &rows[above];
+    match row.corner {
+        Some('⎿') => first.text.starts_with("bash(") && first.entry && !row.apart,
+        Some(_) => first.entry && !row.apart,
+        None if row.marked => false,
+        None if first.corner.is_some() => row.column >= first.column && is_quoted(rows, above),
+        None => first.entry && row.column == first.column,
+    }
 }
 
 fn is_limit_message(sentence: &str) -> bool {
@@ -1978,6 +2004,77 @@ mod tests {
         for name in ["usage limit reached.txt", "Weekly limit reached is shown"] {
             assert_eq!(phase_of(&claude(name), 60_000), Phase::Watching, "{name}");
         }
+    }
+
+    #[test]
+    fn a_limit_in_an_answer_or_in_the_output_of_a_command_is_not_the_agents_own() {
+        let long = "  It is shown below the last answer, in red.\n".repeat(16);
+        let screen = |agent, said: &str| match agent {
+            Agent::Codex => ultra(&format!("› update the texts\n\n{said}")),
+            _ => claude_says(said),
+        };
+        for text in ["You've hit your usage limit · resets 3pm", PAY[5]] {
+            for (agent, said) in [
+                (Agent::Claude, format!("● The dialog now says:\n\n  {text}")),
+                (Agent::Codex, format!("• The dialog now says:\n\n  {text}")),
+                (
+                    Agent::Claude,
+                    format!("● The dialog now says this.\n{long}\n  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● Bash(cat errors.txt)\n  ⎿  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● Bash(cat errors.txt && cat\n      more.txt)\n  ⎿  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● Bash(cat errors.txt)\n  ⎿  Errors:\n\n     {text}"),
+                ),
+                (Agent::Codex, format!("• Ran cat errors.txt\n  └ {text}")),
+            ] {
+                let mut autonomy = Autonomy::new(agent, repeating(1));
+                let working = screen(agent, "✻ Thinking… (esc to interrupt)");
+                moves(&mut autonomy, &working, NOW, 30);
+                let sent = acts(&mut autonomy, &screen(agent, &said), NOW + 30, 60);
+                assert_eq!(sent, [(10, say("Check it again."))], "{said}");
+            }
+            // The agent's own words below them count.
+            for (agent, said) in [
+                (Agent::Claude, format!("● {text}")),
+                (Agent::Claude, format!("● Done.\n  ⎿  {text}")),
+                (Agent::Claude, format!("● Done.\n\n  ⎿  {text}")),
+                (
+                    Agent::Claude,
+                    format!("● Bash(cat errors.txt)\n  ⎿  None.\n  ⎿  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● Bash(cat errors.txt)\n  ⎿  {text}\n\n  ⎿  {text}"),
+                ),
+                (
+                    Agent::Claude,
+                    format!("● Bash(cat errors.txt)\n  ⎿  None.\n\n● {text}"),
+                ),
+                (
+                    Agent::Codex,
+                    format!("• Ran cat errors.txt\n  └ {text}\n\n■ {text}"),
+                ),
+                (Agent::Codex, format!("• Done.\n\n■ {text}")),
+                // Not drawn like the answer, so in doubt it is the agent's.
+                (Agent::Claude, format!("● Done.\n\n{text}")),
+            ] {
+                let mut autonomy = Autonomy::new(agent, keep_going());
+                acts(&mut autonomy, &screen(agent, &said), NOW, 60);
+                assert_ne!(autonomy.phase(), &Phase::Watching, "{said}");
+            }
+        }
+        let waits = "Usage limit reached · continuing automatically at 5:30am · esc to cancel";
+        let screen = claude_says(&format!("● Done.\n\n  {waits}"));
+        let until = Some(local(2026, 12, 23, 5, 30));
+        assert_eq!(phase_of(&screen, 60_000), Phase::Waiting { until });
     }
 
     #[test]
