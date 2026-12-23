@@ -15,6 +15,7 @@ pub mod hotkey;
 pub mod hotkey_capture;
 pub mod inject_plan;
 pub mod insights;
+pub mod invite;
 pub mod lexicon;
 pub mod metrics;
 pub mod mic_idle;
