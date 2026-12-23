@@ -3,9 +3,10 @@
 //   languages → microphone → typing (Mac only) → shortcut
 //   → setup (machine + recommended models) → downloads → first dictation → done
 //
-// First run requires both permissions. Returning users can get back to
-// Settings during a repair without enabling capture or changing any grants.
-// Everything else is best-effort: a command the native side does not have yet
+// Every step can be left and found again: a missing permission is asked for
+// where it is needed next. Returning users can get back to Settings during a
+// repair without enabling capture or changing any grants.
+// Everything is best-effort: a command the native side does not have yet
 // (`system_profile`, `model_download_status`) or a failed optional save falls
 // back to defaults and never blocks the flow. The current step is saved to
 // `onboarding_step` (and mirrored locally) because granting Accessibility can
@@ -113,6 +114,8 @@ function savedStep(settings: Settings | undefined): number {
 interface StepSpec {
   label?: () => string;
   ready?: () => boolean;
+  /** Whether Continue only passes this step by. Then the step's own button leads. */
+  passes?: () => boolean;
   enter?: () => void;
   leave?: () => void;
   next?: () => void | Promise<void>;
@@ -124,6 +127,7 @@ function renderNav(): void {
   const spec = specs[STEPS[step]] ?? {};
   write(nextBtn, spec.label?.() ?? "Continue");
   nextBtn.disabled = spec.ready ? !spec.ready() : false;
+  nextBtn.classList.toggle("primary", !spec.passes?.());
   backBtn.hidden = step === 0 || repairOnly;
   document.querySelectorAll<HTMLElement>("#ob-dots li").forEach((dot, place) => {
     const i = PATH[place];
@@ -252,6 +256,10 @@ function wireNav(): void {
 
 let micOk = false;
 let axOk = false;
+/** Whether a check has answered since the page was opened. */
+let checked = false;
+/** Whether the page showed its permission as given. */
+let showedAllowed = false;
 let insertion: string | undefined;
 let micHint = "";
 let axHint = "";
@@ -270,7 +278,7 @@ const allowed = () => step === MICROPHONE ? micOk : axOk;
 // Back and recovery can both return after a grant was revoked. Hide stale
 // badges and prevent Continue until the first fresh check has answered.
 function checkAgain(): void {
-  micOk = axOk = false;
+  micOk = axOk = checked = false;
   insertion = undefined;
 }
 
@@ -286,6 +294,7 @@ const closesRepair = () => repairOnly && !(step === MICROPHONE && micOk && !axOk
 
 function permissionLabel(): string {
   if (closesRepair()) return "Open dashboard";
+  if (checked && !allowed()) return "Skip for now";
   return afterPermission() === TYPING ? "Continue" : returnLabel(permissionReturn);
 }
 
@@ -311,7 +320,9 @@ function renderPermissions(): void {
       : limited ? `${permissionApp} can type only in the apps you allow.`
       : axOk ? `${permissionApp} can type where your cursor is.` : `Choose ${permissionApp} in System Settings to type where your cursor is.`;
   }
-  let advanceFocus = document.activeElement === nextBtn && !allowed();
+  // Only a grant that was taken back moves the keyboard away from Continue.
+  let advanceFocus = document.activeElement === nextBtn && showedAllowed && !allowed();
+  showedAllowed = allowed();
   for (const [name, ok] of [["mic", micOk], ["ax", axOk]] as const) {
     const button = $<HTMLButtonElement>(`perm-${name}-btn`);
     if (ok && document.activeElement === button) advanceFocus = true;
@@ -350,6 +361,7 @@ async function pollPermissions(): Promise<void> {
     micOk = axOk = false;
     permissionCheckFailed = true;
   }
+  checked = true;
   if (micOk && axOk) stopPermissionPolling();
   else if (asking()) startPermissionPolling();
   if (seeking && !permissionCheckFailed) {
@@ -361,7 +373,8 @@ async function pollPermissions(): Promise<void> {
 
 function wirePermissions(): void {
   specs.microphone = specs.typing = {
-    ready: () => repairOnly ? !finishing : allowed(),
+    ready: () => repairOnly ? !finishing : checked,
+    passes: () => !allowed() && !repairOnly,
     label: permissionLabel,
     enter: () => {
       renderPermissions();
@@ -1028,6 +1041,7 @@ function wireTry(): void {
   specs.try = {
     label,
     ready: () => !phase,
+    passes: () => !hasText(),
     enter: () => { void showSpeechReadiness(true); },
     leave: release,
   };
