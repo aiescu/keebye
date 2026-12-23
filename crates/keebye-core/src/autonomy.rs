@@ -324,7 +324,9 @@ impl Autonomy {
             self.answered = None;
         }
         if view.cleared {
-            // Nothing is left to go on with.
+            // Nothing is left to go on with, and nothing was asked yet.
+            self.start_turn();
+            self.prompted = false;
             self.wait = None;
             self.stopped_at = None;
         } else if !view.working && seen.quiet_ms >= REST_MS {
@@ -3201,6 +3203,62 @@ mod tests {
             assert_eq!(acts(&mut autonomy, &fresh, NOW + 122, 6 * HOUR), []);
             assert_eq!(autonomy.phase(), &Phase::Watching);
         }
+    }
+
+    /// What Codex writes while it starts anew is no work, and there is nothing
+    /// that a prompt like "Check it again" could mean.
+    #[test]
+    fn nothing_is_repeated_in_a_conversation_that_begins_anew() {
+        let working = ultra("› fix the login\n\n• Working (3s • esc to interrupt)");
+        let done = ultra("› fix the login\n\n• Done.");
+        let starting = ultra("• Booting MCP server: docs (1s • esc to interrupt)");
+        let fresh = ultra("  Local  ⌃x b cycle");
+        // Something is sent, and the screen moves for some seconds.
+        let sends = |autonomy: &mut Autonomy, screen: &str, from: i64, seconds: i64| {
+            for second in 0..seconds {
+                autonomy.observe(&Seen {
+                    now: from + second,
+                    utc_offset: EET,
+                    screen,
+                    quiet_ms: 90,
+                    drafting: false,
+                    sent: second == 0,
+                });
+            }
+        };
+        for asked_before in [true, false] {
+            let mut autonomy = Autonomy::new(Agent::Codex, repeating(3));
+            if asked_before {
+                sends(&mut autonomy, &working, NOW, 30);
+                acts(&mut autonomy, &done, NOW + 30, 5);
+            }
+            sends(&mut autonomy, &starting, NOW + 35, 5);
+            assert_eq!(acts(&mut autonomy, &fresh, NOW + 40, HOUR), []);
+            assert_eq!(autonomy.phase(), &Phase::Watching);
+            // The next prompt is repeated as usual.
+            let next = NOW + 40 + HOUR;
+            sends(&mut autonomy, &working, next, 30);
+            let sent = acts(&mut autonomy, &done, next + 30, 30);
+            assert_eq!(sent, [(10, say("Check it again."))], "{asked_before}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_that_was_shortened_goes_on() {
+        let screen = |said: &str| {
+            format!(
+                "  Claude Code v2.1.356\n  Opus 5.6 · ~/notes\n\n{said}\n\n\
+                 ────────────────\n❯\n────────────────\n  ? for shortcuts\n"
+            )
+        };
+        let mut autonomy = Autonomy::new(Agent::Claude, repeating(1));
+        let working = screen("❯ fix the login\n\n✻ Thinking… (esc to interrupt)");
+        for second in 0..30 {
+            acts(&mut autonomy, &working, NOW + second, 1);
+        }
+        let shortened = screen("✻ Conversation compacted (ctrl+o for history)");
+        let sent = acts(&mut autonomy, &shortened, NOW + 30, 60);
+        assert_eq!(sent, [(10, say("Check it again."))]);
     }
 
     #[test]

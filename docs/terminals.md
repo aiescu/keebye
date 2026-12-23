@@ -16,7 +16,7 @@ Click a terminal and dictate with your ordinary key: the words go into that term
 
 Autonomous mode is a switch for each agent terminal. It is off until you turn it on.
 
-**Keep going at the usage limit.** When the agent stops at its usage limit, Keebye reads the reset time from the terminal, waits until a minute after it and tells the agent to continue in the same conversation. If the terminal names no time, Keebye tries after 30 minutes and then every hour. You can switch this on after the agent has stopped as well. When you begin a new conversation with `/clear` or `/new` instead, Keebye stops waiting.
+**Keep going at the usage limit.** When the agent stops at its usage limit, Keebye reads the reset time from the terminal, waits until a minute after it and tells the agent to continue in the same conversation. If the terminal names no time, Keebye tries after 30 minutes and then every hour. You can switch this on after the agent has stopped as well. When you begin a new conversation with `/clear` or `/new` instead, Keebye stops waiting. It sends nothing there, no repeated prompt either, until you have sent a prompt yourself.
 
 **Send the prompt again.** When the agent has finished, Keebye sends the same prompt again, as many more times as you pick (1 to 50). If it has already finished when you switch this on, it gets the prompt right away. After a command such as `/model`, which starts no work, that takes up to three minutes. The panel shows how many it has sent. After the last one this switch goes off, and **Keep going at the usage limit** stays as you set it.
 
