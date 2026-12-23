@@ -1117,6 +1117,29 @@ impl Notes {
 }
 
 #[test]
+fn a_question_that_opens_while_a_prompt_is_on_its_way_gets_no_return() {
+    // It opens right before the text, and right before its Return.
+    for (asked, state) in [(0, Delivery::Unsent), (1, Delivery::Uncertain)] {
+        let desk = Desk::new();
+        let menu = std::env::temp_dir().join(format!("keebye-menu-{}", uuid::Uuid::new_v4()));
+        let code = format!("export MENU={menu:?}; {ASKING}");
+        let id = desk.open(Agent::Codex, &code, None).unwrap();
+        desk.until_text(&id, "for shortcuts");
+        let (notes, opens) = (Arc::downgrade(&desk.notes), menu.clone());
+        desk.login.when_writing(asked, move || {
+            std::fs::write(&opens, "").unwrap();
+            notes.upgrade().unwrap().until_told("esc skip");
+        });
+        assert!(desk.live(&id).say("fix it", Some(&ana())));
+        desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+        assert_eq!(desk.draft(&id), Some((state, "fix it".to_owned())));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!desk.text(&id).contains("PRESSED"));
+        std::fs::remove_file(menu).unwrap();
+    }
+}
+
+#[test]
 fn a_prompt_that_is_a_list_is_no_question() {
     const LIST: &str = "1. Fix the parser\n2. Fix the tests";
     let sent = "SENT[1. Fix the parser|2. Fix the tests]";

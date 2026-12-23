@@ -1078,8 +1078,22 @@ impl Live {
         let allowed = standing == Standing::Go || standing == Standing::Hold && !needs_pro;
         let state = self.state();
         let sending = state.sending.as_ref();
-        let wanted = sending.is_some_and(|sending| sending.id == id && !sending.cancelled);
-        allowed && wanted && state.running && !state.closed
+        let Some(sending) = sending.filter(|sending| sending.id == id && !sending.cancelled) else {
+            return false;
+        };
+        // A question can open after the last look, and Return would answer it.
+        let text = match &sending.what {
+            What::First(first, _) => Some(&first.text),
+            What::Said(text) => Some(text),
+            What::Own { act, .. } => match act {
+                Act::Say(text) => Some(text),
+                // Closes the menu of a limit.
+                Act::Press(_) | Act::Nothing | Act::Check => None,
+            },
+        };
+        let agent = self.about.agent;
+        let asks = text.is_some_and(|text| state.asks_beside(text, agent, &Moment::now()));
+        allowed && !asks && state.running && !state.closed
     }
 
     /// Lets go of a prompt that did not arrive. With `text`, which the person
