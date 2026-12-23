@@ -18,6 +18,7 @@ import { createInvite } from "./refer";
 import { wireSearch } from "./search";
 import { LANGUAGES, speechLanguage } from "./onboarding-data";
 import { isCanary, type CanaryEngine } from "./canary";
+import { ENGINE_NAMES } from "./engine-names";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { AGENT_NAMES, agentName } from "./targets";
 import { appLabel } from "./app-icons";
@@ -112,12 +113,12 @@ const CLOUD_HINT =
   "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine.";
 
 /** Local file actions need a named target, including an effective Free fallback. */
-const SPEECH_MODELS = new Map([
-  ["parakeet_int8", { name: "Parakeet Standard", size: "~671 MB" }],
-  ["parakeet_int8_202612", { name: "Parakeet · Dec 2026", size: "~660 MB" }],
-  ["parakeet_fp32", { name: "Parakeet Max", size: "~2.55 GB" }],
-  ["canary", { name: "Canary Multilingual", size: "~1 GB" }],
-  ["canary_202612", { name: "Canary · Dec 2026", size: "~1.05 GB" }],
+const SPEECH_MODELS = new Map<string, { name: string; size: string }>([
+  ["parakeet_int8", { name: ENGINE_NAMES.parakeet_int8, size: "~671 MB" }],
+  ["parakeet_int8_202612", { name: ENGINE_NAMES.parakeet_int8_202612, size: "~660 MB" }],
+  ["parakeet_fp32", { name: ENGINE_NAMES.parakeet_fp32, size: "~2.55 GB" }],
+  ["canary", { name: ENGINE_NAMES.canary, size: "~1 GB" }],
+  ["canary_202612", { name: ENGINE_NAMES.canary_202612, size: "~1.05 GB" }],
 ]);
 
 function flash(text: string, error = false): void {
