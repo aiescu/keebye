@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 
 pub const MOST_HOURS: u32 = 72;
 pub const MOST_ROUNDS: u32 = 50;
+/// Without a number of rounds from the person.
+const USUAL_ROUNDS: u32 = 10;
+/// The same check failed this often in a row: the agent does not get further.
+const MOST_FAILURES: u32 = 3;
 const MOST_COMMAND_CHARS: usize = 300;
+const HOUR: i64 = 3600;
 
 /// What the person set for one run.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -94,9 +99,137 @@ pub fn command(text: &str) -> Result<Command, String> {
     })
 }
 
+/// What comes after a finished round or a check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// Run the check.
+    Check,
+    /// The next prompt of the plan.
+    GoOn,
+    /// Tell the agent that the check failed.
+    Repair,
+    /// Nothing is left to send. The person can go on.
+    Rest,
+    Stop(End),
+}
+
+/// Why nothing more is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The check passed, and no prompt was left.
+    Checked,
+    TimeUp,
+    RoundsDone,
+    CheckFailed,
+}
+
+/// The limits of a run, and what was used of them. Times are Unix seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    limits: Limits,
+    since: i64,
+    rounds: u32,
+    sent: u32,
+    failures: u32,
+}
+
+impl Work {
+    pub fn new(limits: Limits, now: i64) -> Self {
+        Self {
+            limits,
+            since: now,
+            rounds: 0,
+            sent: 0,
+            failures: 0,
+        }
+    }
+
+    /// Goes on after Keebye was closed, with what was used before that.
+    pub fn resume(limits: Limits, now: i64, used: i64, sent: u32) -> Self {
+        Self {
+            since: now.saturating_sub(used.max(0)),
+            sent,
+            ..Self::new(limits, now)
+        }
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// Finished rounds so far.
+    pub fn rounds(&self) -> u32 {
+        self.rounds
+    }
+
+    /// Seconds of the hours, and prompts of the rounds.
+    pub fn used(&self, now: i64) -> (i64, u32) {
+        (now.saturating_sub(self.since).max(0), self.sent)
+    }
+
+    pub fn ends_at(&self) -> Option<i64> {
+        let hours = self.limits.hours?;
+        Some(self.since.saturating_add(i64::from(hours) * HOUR))
+    }
+
+    pub fn time_up(&self, now: i64) -> bool {
+        self.ends_at().is_some_and(|end| now >= end)
+    }
+
+    /// The agent has finished. `more`: the plan has another prompt.
+    pub fn round(&mut self, now: i64, more: bool) -> After {
+        self.rounds += 1;
+        if self.limits.check.is_some() {
+            After::Check
+        } else if more {
+            self.if_allowed(now, After::GoOn)
+        } else {
+            After::Rest
+        }
+    }
+
+    /// The check that followed the round has ended.
+    pub fn checked(&mut self, passed: bool, now: i64, more: bool) -> After {
+        if passed {
+            self.failures = 0;
+            if !more {
+                return After::Stop(End::Checked);
+            }
+            return self.if_allowed(now, After::GoOn);
+        }
+        self.failures += 1;
+        if self.failures >= MOST_FAILURES {
+            return After::Stop(End::CheckFailed);
+        }
+        self.if_allowed(now, After::Repair)
+    }
+
+    /// Keebye sent a prompt of its own.
+    pub fn sent(&mut self) {
+        self.sent += 1;
+    }
+
+    /// The person had a hand in it, so the next failure is the first.
+    pub fn person(&mut self) {
+        self.failures = 0;
+    }
+
+    fn if_allowed(&self, now: i64, next: After) -> After {
+        if self.time_up(now) {
+            After::Stop(End::TimeUp)
+        } else if self.sent >= self.limits.rounds.unwrap_or(USUAL_ROUNDS) {
+            After::Stop(End::RoundsDone)
+        } else {
+            next
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NOW: i64 = 1_797_976_800;
 
     fn limits(check: Option<&str>) -> Limits {
         Limits {
@@ -180,5 +313,94 @@ mod tests {
         // The page may leave out what is not set.
         let empty: Limits = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, Limits::default());
+    }
+
+    #[test]
+    fn a_check_that_passes_ends_the_work_or_leads_to_the_next_prompt() {
+        let mut work = Work::new(limits(Some("npm test")), NOW);
+        assert_eq!(work.round(NOW, false), After::Check);
+        assert_eq!(work.checked(true, NOW, false), After::Stop(End::Checked));
+        assert_eq!(work.round(NOW, true), After::Check);
+        assert_eq!(work.checked(true, NOW, true), After::GoOn);
+        assert_eq!(work.rounds(), 2);
+    }
+
+    #[test]
+    fn three_failures_in_a_row_end_the_work() {
+        let mut work = Work::new(limits(Some("npm test")), NOW);
+        assert_eq!(work.checked(false, NOW, true), After::Repair);
+        assert_eq!(work.checked(false, NOW, true), After::Repair);
+        // One that passes in between starts the count again.
+        assert_eq!(work.checked(true, NOW, true), After::GoOn);
+        assert_eq!(work.checked(false, NOW, true), After::Repair);
+        assert_eq!(work.checked(false, NOW, false), After::Repair);
+        assert_eq!(
+            work.checked(false, NOW, true),
+            After::Stop(End::CheckFailed)
+        );
+        // So does the person.
+        work.person();
+        assert_eq!(work.checked(false, NOW, true), After::Repair);
+    }
+
+    #[test]
+    fn no_round_begins_after_the_hours_are_over() {
+        let hours = Limits {
+            hours: Some(2),
+            ..Limits::default()
+        };
+        let end = NOW + 2 * HOUR;
+        let mut work = Work::new(hours.clone(), NOW);
+        assert_eq!(work.ends_at(), Some(end));
+        assert_eq!(work.round(end - 1, true), After::GoOn);
+        assert_eq!(work.round(end, true), After::Stop(End::TimeUp));
+        // Without another prompt there is nothing to stop.
+        assert_eq!(work.round(end, false), After::Rest);
+        // The hours that Keebye was closed do not count.
+        let later = Work::resume(hours, end + 9 * HOUR, 90 * 60, 3);
+        assert_eq!(later.ends_at(), Some(end + 9 * HOUR + HOUR / 2));
+        assert_eq!(later.used(end + 9 * HOUR), (90 * 60, 3));
+    }
+
+    #[test]
+    fn a_check_still_runs_after_the_hours_are_over() {
+        let both = Limits {
+            hours: Some(1),
+            ..limits(Some("npm test"))
+        };
+        let mut work = Work::new(both, NOW);
+        let late = NOW + 3 * HOUR;
+        assert_eq!(work.round(late, true), After::Check);
+        assert_eq!(work.checked(true, late, false), After::Stop(End::Checked));
+        assert_eq!(work.checked(true, late, true), After::Stop(End::TimeUp));
+        assert_eq!(work.checked(false, late, true), After::Stop(End::TimeUp));
+    }
+
+    #[test]
+    fn repeats_and_repairs_count_against_the_same_rounds() {
+        let two = Limits {
+            rounds: Some(2),
+            ..limits(Some("npm test"))
+        };
+        let mut work = Work::new(two, NOW);
+        assert_eq!(work.checked(true, NOW, true), After::GoOn);
+        work.sent();
+        assert_eq!(work.checked(false, NOW, true), After::Repair);
+        work.sent();
+        assert_eq!(work.checked(true, NOW, true), After::Stop(End::RoundsDone));
+        assert_eq!(work.checked(false, NOW, true), After::Stop(End::RoundsDone));
+        // Closing Keebye gives nobody new rounds.
+        let mut later = Work::resume(work.limits().clone(), NOW, 0, work.used(NOW).1);
+        assert_eq!(
+            later.checked(false, NOW, true),
+            After::Stop(End::RoundsDone)
+        );
+        // Without a number it is ten.
+        let mut work = Work::new(Limits::default(), NOW);
+        for _ in 0..10 {
+            assert_eq!(work.round(NOW, true), After::GoOn);
+            work.sent();
+        }
+        assert_eq!(work.round(NOW, true), After::Stop(End::RoundsDone));
     }
 }
