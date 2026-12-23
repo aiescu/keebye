@@ -166,6 +166,18 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 button.pane-spare { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 0; border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); font-size: 13px; }
 button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background: var(--hover); color: var(--ink); }
 
+/* The crew stands on a ledge under the evening sky: the only picture in this window. */
+button.crew { min-width: 0; min-height: 0; border: 0; background: transparent; color: #fff; }
+button.crew:hover:not(:disabled) { border: 0; background: #ffffff14; }
+button.crew:disabled { opacity: 1; cursor: default; }
+.shelf { flex: none; margin-right: 6px; padding: 8px 6px 10px; border-radius: 12px; background: var(--sky-wide); color: #fff; }
+.shelf-row { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.shelf-row::before { content: ''; position: absolute; left: 0; right: 0; bottom: 4px; height: 7px; border-radius: 2px 2px 4px 4px; background: linear-gradient(#4a6ba3 60%, #22335c 60%); }
+.shelf-row button.crew { position: relative; display: grid; justify-items: center; padding: 4px 0 6px; border-radius: 9px; }
+.shelf-row .figure { width: 46px; height: 46px; }
+.shelf-row :is(strong, .crew-job) { display: none; }
+.shelf p { margin: 7px 4px 0; overflow: hidden; color: var(--sky-text); font-size: 12.5px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+
 /* --- Nothing open yet ------------------------------------------------------------
    One evening sky, in the frame the first terminal will take. */
 .term-empty { flex: 1; min-height: 0; display: flex; margin: 0 6px 6px; overflow: auto; border-radius: 10px; background: var(--sky-wide); color: #fff; }
@@ -252,6 +264,8 @@ button.empty-solve { padding-inline: 24px; }
   button.empty-agent, button.empty-solve { min-height: 44px; }
   .term-empty .empty-more { margin-top: 3px; }
 }
+
+.shelf button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 4px #0b1a33; }
 
 /* --- Sheets ------------------------------------------------------------------------ */
 .term-dialog { width: min(560px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-pop); }
@@ -368,6 +382,16 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .draft-panel textarea { width: 100%; min-height: 0; max-height: 40vh; padding: 8px 10px; font-size: 13.5px; line-height: 1.45; resize: vertical; }
 .draft-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .draft-buttons .primary { min-height: 30px; padding: 3px 16px; font-size: 12.5px; }
+.report { width: 288px; padding: 14px 8px 8px; }
+.report:focus { outline: none; }
+.report h2 { margin: 0 0 6px; padding: 0 8px; font-size: 14px; font-weight: 650; }
+.report-line { display: flex; align-items: baseline; gap: 9px; width: 100%; min-height: 0; margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 450; line-height: 1.4; text-align: left; }
+button.report-line { color: var(--ink); font-weight: 550; }
+button.report-line:hover:not(:disabled) { border: 0; background: var(--hover); }
+.report-line::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--track)); translate: 0 -1px; }
+.report-line[data-state="needs_you"] { --dot: var(--amber); }
+.report-line[data-state="ready"] { --dot: var(--success); }
+.report-line[data-state="working"] { --dot: var(--teal); }
 .pane-menu { width: 268px; padding: 5px; }
 button.menu-item { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; font-weight: 500; text-align: left; }
 button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 0; background: var(--hover); }
@@ -399,6 +423,9 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .runs h2 { justify-content: center; padding: 10px 0 3px; font-size: 0; }
   button.run { grid-template-columns: 1fr; justify-items: center; padding: 6px 0; }
   .run-text { display: none; }
+  .shelf { margin-right: 4px; padding: 6px 0 4px; border-radius: 10px; }
+  .shelf-row { grid-template-columns: 1fr; }
+  .shelf-row button.crew:not(:first-child), .shelf p { display: none; }
   .runs-message { padding: 8px 0; text-align: center; }
   .runs-message p { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
   .runs-message button { padding: 5px 4px; font-size: 11.5px; line-height: 1.25; white-space: normal; }
@@ -440,7 +467,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .term-chip[data-status="waiting"]::before, .runs [data-state="waiting"] h2::before { border: 2px solid; background: Canvas; }
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }
-  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .still { border: 1px solid; }
+  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .still, .shelf, .shelf-row::before { border: 1px solid; }
   .empty-text .keycap { border: 1px solid; }
   button:is(.empty-agent[data-usual], .empty-solve) { border: 3px double; }
   .new-choice :checked + .new-card, .new-seg :checked + span { outline: 3px solid Highlight; outline-offset: -3px; }

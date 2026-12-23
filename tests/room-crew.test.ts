@@ -62,7 +62,7 @@ async function start() {
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date(2026, 11, 22, 23, 0) });
-  made.length = 0; store = new Map();
+  made.length = 0; bridge.listeners.length = 0; store = new Map();
   app = new FakeTerminals(tell);
   bridge.invoke = (command: string, args: unknown) => app.invoke(command, args);
   vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
@@ -72,6 +72,64 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
 });
 afterEach(() => { for (const undo of dispose) undo(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+test("the crew stands at the foot of the list, and one that cannot start yet says so", async () => {
+  app.add();
+  await start();
+  expect(crewOn("#shelf").map(one => one.dataset.crew)).toEqual(["lookout", "reader", "planner", "designer", "writer"]);
+  expect(crewOn("#shelf").map(one => one.disabled)).toEqual([false, true, true, true, true]);
+  expect(figure("reader").dataset.hover).toBe("Second Reader. Checks finished work. Cannot be started yet.");
+  expect(figure("reader").querySelector(".figure")!.getAttribute("aria-hidden")).toBe("true");
+  expect($("#shelf-line").textContent).toBe("Ask the Lookout what happened");
+});
+
+test("a figure shows how its own work stands, and the Lookout how all of it does", async () => {
+  app.crew = CREW;
+  Object.assign(app.add(), { crew: "planner", name: "Planner" });
+  app.add();
+  await start();
+  const stands = () => crewOn("#shelf").map(one => one.querySelector<HTMLElement>(".figure")!.dataset.state);
+  expect(stands()).toEqual(["resting", "resting", "resting", "resting", "resting"]);
+  app.phase("t1", { state: "needsYou" });
+  await settle(1000);
+  expect(stands()).toEqual(["needs_you", "resting", "needs_you", "resting", "resting"]);
+});
+
+test("pressing a figure asks what it should do, and starts nothing yet", async () => {
+  app.crew = CREW;
+  app.agents.claude = false;
+  app.add();
+  await start();
+  expect($("#shelf-line").textContent).toBe("Who should help you?");
+  await click(figure("reader"));
+  expect(open()).toBe(true);
+  expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("reader");
+  expect(calls("terminals_open")).toEqual([]);
+  expect(figure("designer").disabled).toBe(true);
+  expect(figure("designer").dataset.hover).toContain("Needs Claude Code on this computer.");
+});
+
+test("the Lookout answers in three lines at once, each leads to its pane, and nothing is started for it", async () => {
+  app.add({ title: "Search in the notes" });
+  app.add({ title: "Empty cart total" });
+  app.phase("t2", { state: "needsYou" });
+  app.jobs = [app.job()];
+  await start();
+  const before = app.called.length;
+  await click(figure("lookout"));
+  const lines = () => [...document.querySelectorAll<HTMLElement>(".report .report-line")];
+  expect(lines().map(line => line.textContent)).toEqual(["Empty cart total needs you", "Nothing new to look at", "Explain the failing test is still working"]);
+  expect(lines().map(line => line.tagName)).toEqual(["BUTTON", "P", "BUTTON"]);
+  expect(document.activeElement).toBe(lines()[0]);
+  expect(app.called.slice(before).filter(({ command }) => !["terminals_list", "tasks_list", "tasks_activity", "terminals_focus"].includes(command))).toEqual([]);
+  await press("Escape");
+  expect($(".report")).toBeNull();
+  expect(document.activeElement).toBe(figure("lookout"));
+  await click(figure("lookout"));
+  await click(lines()[0]);
+  expect($(".report")).toBeNull();
+  expect(document.activeElement).toBe(made[1].area);
+});
 
 test("one of the crew starts from the dialog, with no more access than it needs", async () => {
   app.crew = CREW;
@@ -109,4 +167,18 @@ test("one that edits files asks how far it may go, and works only with an agent 
   expect(document.querySelector('#new-form input[value="designer"]')).toBeNull();
   await click("#new-submit");
   expect(calls("terminals_open")[0].request).toMatchObject({ agent: "codex", crew: "writer", access: "ask" });
+});
+
+test("with nine terminals open there is still room for a task in the background, and for nobody else", async () => {
+  app.crew = CREW;
+  for (let i = 0; i < 9; i++) app.add();
+  await start();
+  expect(figure("reader").disabled).toBe(true);
+  expect($<HTMLButtonElement>("#new-open").disabled).toBe(false);
+  await click("#new-open");
+  expect($<HTMLInputElement>("#new-form input[name=how]:checked").value).toBe("background");
+  expect(shown("new-blocked")).toBe(false);
+  await choose("how", "terminal");
+  expect($("#new-blocked").textContent).toContain("9 terminals are open");
+  expect($<HTMLButtonElement>("#new-submit").disabled).toBe(true);
 });

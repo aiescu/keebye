@@ -64,12 +64,12 @@ export function wireDialog(dialog: HTMLDialogElement): void {
 }
 
 /** A panel that hangs from a button. A click elsewhere or Escape closes it. */
-export function popover(anchor: HTMLElement, panel: HTMLElement, closed: () => void): () => void {
+export function popover(anchor: HTMLElement, panel: HTMLElement, closed: () => void, above = false): () => void {
   const place = () => {
     const from = anchor.getBoundingClientRect(), gap = 8;
     const width = panel.offsetWidth, height = panel.offsetHeight;
     const left = Math.max(gap, Math.min(from.right - width, window.innerWidth - width - gap));
-    const top = Math.max(gap, Math.min(from.bottom + 4, window.innerHeight - height - gap));
+    const top = above ? Math.max(gap, from.top - height - gap) : Math.max(gap, Math.min(from.bottom + 4, window.innerHeight - height - gap));
     panel.style.left = left + "px";
     panel.style.top = top + "px";
   };
