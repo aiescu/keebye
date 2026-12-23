@@ -15,6 +15,8 @@
 //!
 //! Nothing here has a clock. Every time is in milliseconds on one steady clock.
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ask::{Ending, Limiter, Refusal};
@@ -459,6 +461,41 @@ fn wants(level: Level, kind: Kind) -> bool {
         Level::Everything => true,
         Level::NeedsMe => kind != Kind::Ready,
         Level::Off => false,
+    }
+}
+
+/// What the system voice still has to say. It follows the same rule as the
+/// card: a microphone that listens would write it down.
+#[derive(Debug, Default)]
+pub struct Spoken {
+    lines: VecDeque<String>,
+    hold: Hold,
+}
+
+impl Spoken {
+    pub fn add(&mut self, line: String) {
+        self.lines.push_back(line);
+    }
+
+    /// A recording started while it was said, so it is said again after it.
+    pub fn cut_off(&mut self, line: String) {
+        self.lines.push_front(line);
+    }
+
+    /// The line to say now, if there is one.
+    pub fn next(&mut self, now: u64, held: bool) -> Option<String> {
+        (!self.hold.look(now, held)).then(|| self.lines.pop_front())?
+    }
+
+    /// When to ask again although nothing has happened.
+    pub fn again(&self, now: u64) -> Option<u64> {
+        let waits = !self.lines.is_empty() && !self.hold.on && now < self.hold.until;
+        waits.then_some(self.hold.until)
+    }
+
+    /// Another account.
+    pub fn clear(&mut self) {
+        self.lines.clear();
     }
 }
 
@@ -907,5 +944,26 @@ mod tests {
             assert_eq!(desk.after(0).unwrap().tone, tone, "{id}");
             desk.news(working(id));
         }
+    }
+
+    #[test]
+    fn the_voice_does_not_speak_into_a_dictation() {
+        let mut spoken = Spoken::default();
+        spoken.add("Task in harbor-web: done.".into());
+        spoken.add("Task in calc needs you.".into());
+        assert_eq!(spoken.next(0, true), None);
+        assert_eq!(spoken.again(0), None);
+        assert_eq!(spoken.next(60_000, false), None);
+        assert_eq!(spoken.again(60_000), Some(61_000));
+        let first = spoken.next(61_000, false).unwrap();
+        assert_eq!(first, "Task in harbor-web: done.");
+        // A dictation began before the voice had finished.
+        spoken.cut_off(first.clone());
+        assert_eq!(spoken.next(62_000, true), None);
+        assert_eq!(spoken.next(70_000, false), None);
+        assert_eq!(spoken.next(71_000, false), Some(first));
+        spoken.clear();
+        assert_eq!(spoken.next(71_000, false), None);
+        assert_eq!(spoken.again(71_000), None);
     }
 }
