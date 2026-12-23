@@ -2692,7 +2692,7 @@ fn cleanup_request_owner(
     expected_session: Option<u64>,
     expected_engine: Option<&str>,
 ) -> Result<u64, &'static str> {
-    let owner = current.ok_or("Local AI cleanup requires Pro.")?;
+    let owner = current.ok_or("Local AI polish requires Pro.")?;
     match (expected_session, expected_engine) {
         (None, None) => Ok(owner),
         (Some(session), Some(engine))
@@ -5061,7 +5061,7 @@ fn validate_premium_change(
         && new.polish_mode == POLISH_MODE_LOCAL_LLM
         && !caps.local_llm
     {
-        return Err("Local LLM polish requires Pro.".into());
+        return Err("Local AI polish requires Pro.".into());
     }
     Ok(())
 }
