@@ -1310,14 +1310,17 @@ fn last_sent(agent: Agent, rows: &[Row]) -> Option<&str> {
     Some(&row.text)
 }
 
-/// Whether the agent has drawn its name and waits, with nothing said below.
+/// Whether the agent has cleared the screen, drawn its name and waits, with
+/// nothing said below.
 fn begins_anew(agent: Agent, rows: &[Row]) -> bool {
     let named = |row: &Row| NAMES.iter().any(|name| row.text.contains(name));
-    let Some((name, open)) = rows.iter().rposition(named).zip(prompt_at(agent, rows)) else {
+    let Some(open) = prompt_at(agent, rows).filter(|_| named(&rows[0])) else {
         return false;
     };
-    let said = |row: &Row| row.pointer || row.entry || row.marked;
-    name < open && !rows[name..open].iter().any(said)
+    // The card that an older Codex draws for `/status` names it as well.
+    let card = |row: &Row| row.text.starts_with("session:");
+    let said = |row: &Row| row.pointer || row.entry || row.marked || card(row);
+    !rows[..open].iter().any(said)
 }
 
 fn is_question(part: &[Row]) -> bool {
@@ -3313,10 +3316,52 @@ mod tests {
         }
     }
 
+    const CODEX_LIMITED: &str =
+        "› fix the login\n\n■ You’ve hit your usage limit. Try again at 3:14 PM.";
+
+    /// Codex 0.159 answers `/status` with a card that names it.
+    #[test]
+    fn the_answer_to_status_begins_nothing_anew() {
+        let card = "/status\n\n╭────────────────╮\n│  >_ OpenAI Codex (v0.159.3)\n\
+            │  Model:  gpt-6.3-astra\n│  Directory:  ~/notes\n│  Account:  me (Plus)\n\
+            │  Session:  019b2c3d\n│  5h limit:  [░░░░] 0% left (resets 15:14)\n\
+            │  Weekly limit:  [██░░] 52% left\n╰────────────────╯";
+        let below = |said: &str| ultra(&format!("{said}\n\n{card}"));
+        // The start of a long conversation is out of sight.
+        let alone = below("").replacen("  >_ OpenAI Codex (v0.179.0)\n     ~/notes\n", "", 1);
+        for limited in [below(CODEX_LIMITED), alone] {
+            let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+            acts(&mut autonomy, &ultra(CODEX_LIMITED), NOW, 60);
+            moves(&mut autonomy, &limited, NOW + 60, 1);
+            let sent = acts(&mut autonomy, &limited, NOW + 61, 6 * HOUR);
+            assert_eq!(sent.len(), 1, "{:?} {limited}", autonomy.phase());
+        }
+
+        let done = below("› fix the login\n\n• Done.");
+        let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+        let working = ultra("› fix the login\n\n• Working (3s • esc to interrupt)");
+        moves(&mut autonomy, &working, NOW, 30);
+        moves(&mut autonomy, &done, NOW + 30, 1);
+        assert_eq!(acts(&mut autonomy, &done, NOW + 31, 60), []);
+        autonomy.set_plan(repeating(1));
+        let sent = acts(&mut autonomy, &done, NOW + 91, 180);
+        assert_eq!(sent.len(), 1, "{:?}", autonomy.phase());
+    }
+
     fn claude_says(said: &str) -> String {
         format!(
             "❯ update it\n\n{said}\n\n────────────────\n❯\n────────────────\n  ? for shortcuts\n"
         )
+    }
+
+    #[test]
+    fn an_answer_can_name_the_agent() {
+        let mut autonomy = Autonomy::new(Agent::Claude, repeating(1));
+        let working = claude_says("✻ Thinking… (esc to interrupt)");
+        moves(&mut autonomy, &working, NOW, 30);
+        let done = claude_says("● Updated README.md. It now needs\n  Claude Code v2.1 or later.");
+        let sent = acts(&mut autonomy, &done, NOW + 30, 60);
+        assert_eq!(sent, [(10, say("Check it again."))]);
     }
 
     /// Like the input line of Codex, but it stands in a text.
