@@ -768,7 +768,7 @@ describe("languages", () => {
     expect($("#lang-picked").textContent).toMatch(/English.*Romanian.*French/);
     $('#lang-picked button[data-code="en"]').click();
     expect($<HTMLInputElement>('#lang-list input[value="en"]').checked).toBe(false);
-    expect($("#lang-hint").textContent).toBe("You can change these languages later in Settings.");
+    expect($("#lang-hint").textContent).toBe("");
     await clickNext();
     expect(backend.languages).toEqual(["ro", "fr", "zz"]);
     expect(backend.translate_to_english).toBe(false);

@@ -141,6 +141,7 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-picked button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 .ob-langs { position: relative; padding: 8px; }
 #lang-hint { max-width: 100%; margin-top: 10px; }
+#lang-hint:empty { display: none; }
 .ob-search { display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid var(--field-line); border-radius: var(--radius); background: var(--field); transition: border-color .15s; }
 .ob-search .glyph { color: var(--muted); width: 19px; height: 19px; flex-shrink: 0; }
 .ob-search input { border: 0 !important; background: transparent !important; box-shadow: none !important; flex: 1; min-height: 38px; min-width: 0; padding: 0 !important; outline: none !important; font-size: 14px; }

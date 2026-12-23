@@ -683,7 +683,7 @@ async function wireLanguages(): Promise<void> {
     picked.innerHTML = choices.map((lang, i) => `<button type="button" data-code="${lang.code}" tabindex="${i ? -1 : 0}"
       aria-label="Remove ${lang.name}" data-hover="Takes ${lang.name} off your list">${lang.name}<span aria-hidden="true">×</span></button>`).join("");
     $("lang-hint").textContent = !choices.length ? "Select at least one language to continue."
-      : unknown || "You can change these languages later in Settings.";
+      : unknown;
   }
   list.addEventListener("change", event => {
     const input = event.target as HTMLInputElement;
