@@ -15,7 +15,7 @@
 //!
 //! Nothing here has a clock. Every time is in milliseconds on one steady clock.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ask::{Ending, Limiter, Refusal};
 use crate::run_state::{Report, RunKind, RunState, Why};
@@ -28,6 +28,17 @@ const AFTER_HOLD: u64 = 1_000;
 const READY_MS: u64 = 8_000;
 /// How long the card says that it will be quiet now.
 const QUIET_MS: u64 = 4_000;
+
+/// Which notices the person wants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    #[default]
+    Everything,
+    /// Nothing about what is ready.
+    NeedsMe,
+    Off,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +123,7 @@ pub struct Queue {
     /// The time of the open card has run since then.
     counts: bool,
     limiter: Limiter,
+    level: Level,
 }
 
 fn kind(state: RunState) -> Option<Kind> {
@@ -154,7 +166,7 @@ impl Queue {
                 if let Some(at) = known {
                     self.news.remove(at);
                 }
-                if wanted.is_some() {
+                if wanted.is_some_and(|kind| self.wants(kind)) {
                     self.news.push(report);
                     if let Some(open) = self.open.as_mut().filter(|open| Some(open.kind) == wanted)
                     {
@@ -171,6 +183,21 @@ impl Queue {
     pub fn remove(&mut self, id: &str) {
         self.news.retain(|news| news.id != id);
         self.settle();
+    }
+
+    /// The person chose this in Settings. That also ends a silence.
+    pub fn set_level(&mut self, level: Level) {
+        if level != self.level {
+            self.level = level;
+            self.limiter.reset();
+            let wanted = |news: &Report| kind(news.state).is_some_and(|kind| wants(level, kind));
+            self.news.retain(wanted);
+            self.settle();
+        }
+    }
+
+    fn wants(&self, kind: Kind) -> bool {
+        wants(self.level, kind)
     }
 
     /// Takes off the list what the person knows now.
@@ -329,6 +356,14 @@ impl Queue {
             runs: all.iter().take(NAMED).map(named).collect(),
             more: all.len().saturating_sub(NAMED),
         })
+    }
+}
+
+fn wants(level: Level, kind: Kind) -> bool {
+    match level {
+        Level::Everything => true,
+        Level::NeedsMe => kind != Kind::Ready,
+        Level::Off => false,
     }
 }
 
@@ -653,5 +688,42 @@ mod tests {
             }
             assert_eq!(desk.after(0), None);
         }
+    }
+
+    #[test]
+    fn the_person_chooses_what_they_are_told() {
+        let mut desk = Desk::default();
+        desk.queue.set_level(Level::NeedsMe);
+        desk.news(ready("a"));
+        assert_eq!(desk.shown(), None);
+        desk.news(asks("b"));
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["b"]));
+        desk.queue.set_level(Level::Off);
+        assert_eq!(desk.shown(), None);
+        desk.news(asks("c"));
+        // What happened while it was off is no news later.
+        desk.queue.set_level(Level::Everything);
+        assert_eq!(desk.after(60), None);
+        desk.news(ready("d"));
+        assert_eq!(desk.shown(), card(Kind::Ready, &["d"]));
+    }
+
+    #[test]
+    fn choosing_again_ends_the_silence() {
+        let mut desk = muted();
+        desk.after(60);
+        desk.queue.set_level(Level::NeedsMe);
+        desk.news(asks("c"));
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["c"]));
+    }
+
+    #[test]
+    fn a_level_has_the_name_that_settings_keep() {
+        let names = [Level::Everything, Level::NeedsMe, Level::Off].map(|level| {
+            let name = serde_json::to_string(&level).unwrap();
+            assert_eq!(serde_json::from_str::<Level>(&name).unwrap(), level);
+            name
+        });
+        assert_eq!(names, [r#""everything""#, r#""needs_me""#, r#""off""#]);
     }
 }
