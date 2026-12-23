@@ -41,11 +41,11 @@
   <img alt="Any app with a text field" src="https://img.shields.io/badge/%2B%20any%20app%20with%20a%20text%20field-555555">
 </p>
 
-![Keebye presentation: terminal mode turns spoken commands into real syntax, then setup in a minute with languages, hotkey and on-device models](docs/readme/presentation.gif)
+![Home in Keebye: the dictation key, the speech model that runs on this computer, and the dictations of today](docs/readme/home.png)
 
 ## Watch the 2-minute demo
 
-A walkthrough of setup, the dashboard, local AI polish and starting an agent by voice.
+A walkthrough of setup, the dashboard, local AI polish and starting an agent by voice. It was recorded with an earlier version, so some pages look different today.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=M7VKhFTTMXw">
@@ -79,7 +79,7 @@ With the right-side keys, hold **Right Option** then **Right Command** on Mac, o
 
 | Terminal mode on Mac | Supported editors and agents |
 | --- | --- |
-| ![Spoken words become a command to review before pressing Enter](docs/readme/terminal-mode-small.gif) | ![Terminal applications and coding agents](docs/readme/works-with.gif) |
+| ![Spoken words become a command to review before pressing Enter](docs/readme/terminal-mode-small.gif) | ![The terminals and coding agents that terminal mode knows](docs/readme/works-with.png) |
 
 ## What it does
 
