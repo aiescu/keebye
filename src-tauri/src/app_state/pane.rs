@@ -60,6 +60,13 @@ impl Terminals for AppHandle {
     }
 }
 
+/// Whether the pane with the keyboard is at a password prompt, where a press
+/// is refused.
+pub(super) fn at_password(terminals: &impl Terminals) -> bool {
+    let pane = terminals.focused();
+    pane.is_some_and(|pane| terminals.secret(&pane))
+}
+
 /// The pane one recording belongs to.
 pub(super) struct Pinned {
     pub(super) pane: Pane,

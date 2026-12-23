@@ -1489,6 +1489,8 @@ pub struct AppState {
     pub(crate) admission: Arc<Admission>,
     auth_ok: Arc<AtomicBool>,
     microphone_ok: AtomicBool,
+    /// [`pane::at_password`] at the last look.
+    password_prompt: AtomicBool,
     phase: Arc<Mutex<PipelineSnapshot>>,
     /// The microphone gate the capture pipe accumulates under. The session
     /// worker opens it at a recording's start; the hotkey tap marks the
@@ -2905,6 +2907,7 @@ pub fn launch(app: &AppHandle, auth_ok: Arc<AtomicBool>) -> AppState {
         admission,
         auth_ok,
         microphone_ok: AtomicBool::new(false),
+        password_prompt: AtomicBool::new(false),
         phase,
         mic_gate,
         capture_generation: AtomicU64::new(0),
@@ -4713,12 +4716,12 @@ mod premerge_state_tests {
 
     #[test]
     fn a_live_listener_can_lack_permission_to_post_keys() {
-        let ready = availability_for(true, true, true, true, true, false);
+        let ready = availability_for(true, true, true, true, true, false, false);
         assert_eq!(ready.clone().check_insertion(|| true), ready);
         let blocked = ready.check_insertion(|| false);
         assert_eq!(blocked.reason, AvailabilityReason::Insertion);
         assert!(!blocked.available);
-        let busy = availability_for(true, true, true, true, false, false);
+        let busy = availability_for(true, true, true, true, false, false, false);
         assert_eq!(busy.clone().check_insertion(|| panic!("unneeded")), busy);
     }
 
@@ -4736,10 +4739,32 @@ mod premerge_state_tests {
             (true, true, true, true, false, true, SecureInput),
             (true, true, true, true, true, false, Ready),
         ] {
-            let dto = availability_for(auth, enabled, permissions, shortcut, idle, secure);
+            let dto = availability_for(auth, enabled, permissions, shortcut, idle, secure, false);
             assert_eq!(dto.available, reason == AvailabilityReason::Ready);
             assert_eq!(dto.reason, reason);
         }
+    }
+
+    #[test]
+    fn a_password_prompt_in_a_terminal_pauses_dictation_until_it_ends() {
+        use super::pane::tests::{pane, Fake};
+        use AvailabilityReason::*;
+        let to = Fake::at(pane("a", "zsh"));
+        let reason = |idle| {
+            let prompt = super::pane::at_password(&to);
+            availability_for(true, true, true, true, idle, false, prompt).reason
+        };
+        assert_eq!(reason(true), Ready);
+        to.secret.borrow_mut().push("a");
+        assert_eq!(reason(true), SecureInput);
+        // A recording goes on, and its words are not typed into the prompt.
+        assert_eq!(reason(false), Busy);
+        to.focused.replace(Some(pane("b", "zsh")));
+        assert_eq!(reason(true), Ready);
+        to.focused.replace(Some(pane("a", "zsh")));
+        assert_eq!(reason(true), SecureInput);
+        to.secret.borrow_mut().clear();
+        assert_eq!(reason(true), Ready);
     }
 
     #[test]
@@ -5159,6 +5184,7 @@ impl AppState {
             self.permissions_ok(),
             self.admission.state() == "idle",
             focus::secure_input_active(),
+            self.password_prompt.load(Ordering::Acquire),
         );
         #[cfg(target_os = "macos")]
         let status = status.check_insertion(crate::paste_key::posting_allowed);
@@ -5173,6 +5199,7 @@ fn availability_for(
     shortcut: bool,
     idle: bool,
     secure: bool,
+    prompt: bool,
 ) -> DictationAvailability {
     let reason = if !auth {
         AvailabilityReason::SignedOut
@@ -5180,7 +5207,9 @@ fn availability_for(
         AvailabilityReason::Disabled
     } else if !permissions {
         AvailabilityReason::Permissions
-    } else if secure {
+    } else if secure || (prompt && idle) {
+        // A recording that a prompt in a terminal interrupts goes on: the
+        // shortcut still works there, and no words are typed into the prompt.
         AvailabilityReason::SecureInput
     } else if !shortcut {
         AvailabilityReason::Shortcut
@@ -5203,6 +5232,8 @@ pub async fn dictation_availability(app: AppHandle) -> DictationAvailability {
         permissions.microphone && permissions.accessibility,
         Ordering::Release,
     );
+    let prompt = pane::at_password(&app);
+    state.password_prompt.store(prompt, Ordering::Release);
     state.availability()
 }
 
