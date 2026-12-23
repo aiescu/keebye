@@ -1106,6 +1106,8 @@ struct Row {
     /// `>`, `❯`, `›` or `»` in front: the prompt, a sent prompt or a chosen
     /// option.
     pointer: bool,
+    /// Not at the left edge.
+    indented: bool,
     /// Something the agent said or did starts here.
     entry: bool,
     /// Another mark in front, such as the corner before a result.
@@ -1149,6 +1151,7 @@ fn rows_of(screen: &str) -> Vec<Row> {
         rows.push(Row {
             text: plain(text),
             pointer,
+            indented: line.starts_with(char::is_whitespace),
             entry: alone && indent <= 2 && matches!(first, '●' | '⏺' | '•'),
             marked: !pointer && text.len() < inside.len(),
             apart,
@@ -1252,10 +1255,36 @@ fn last_part(rows: &[Row]) -> usize {
 /// The prompt to write into, if the last one on the screen is that and not
 /// one that was sent. It may hold a grey suggestion.
 fn prompt_at(agent: Agent, rows: &[Row]) -> Option<usize> {
-    let at = rows.iter().rposition(|row| row.pointer)?;
+    // Codex draws it at the left edge, and indents a further row of the text.
+    let inside = |row: &Row| agent == Agent::Codex && row.indented;
+    let at = rows.iter().rposition(|row| row.pointer && !inside(row))?;
     // Codex draws no line around it, but only its status stands below.
-    let last = agent == Agent::Codex && rows.len() - at <= 3;
+    let last = agent == Agent::Codex && ends_with_status(&rows[at + 1..]);
     (rows[at].text.is_empty() || rows[at].framed || last).then_some(at)
+}
+
+/// Whether `screen` starts with the input line of Codex, and not with a sent
+/// prompt or the chosen option of a menu.
+pub fn starts_with_codex_input(screen: &str) -> bool {
+    let rows = rows_of(screen);
+    rows.first().is_some_and(|row| row.pointer) && ends_with_status(&rows[1..])
+}
+
+/// Whether nothing but the rest of the text, a gap and the status of Codex
+/// stands below the first row of its input line. A narrow pane breaks the
+/// status into several rows, and its parts stay apart by a dot. A panel that
+/// takes the keys can look much the same, so in doubt it is no status.
+fn ends_with_status(below: &[Row]) -> bool {
+    let Some(gap) = below.iter().position(|row| row.apart) else {
+        return below.is_empty();
+    };
+    let (text, status) = below.split_at(gap);
+    let whole = !status[1..].iter().any(|row| row.apart);
+    let said = |row: &Row| row.entry || row.marked;
+    let said = text.iter().any(said) || said(&status[0]);
+    let words = joined(status, " ");
+    let menu = MENU_HINTS.iter().any(|hint| words.contains(hint));
+    whole && !said && !menu && (status.len() <= 2 || words.contains(" · "))
 }
 
 /// Whether something is asked in the last rows an agent wrote. Options or a
@@ -3134,6 +3163,16 @@ mod tests {
         )
     }
 
+    /// In a narrow pane of a terminal that tells its colours.
+    fn narrow(said: &str) -> String {
+        format!(
+            "  >_ OpenAI Codex (v0.179.0)\n     ~/notes\n\n{said}\n\n\n\
+             » Ask Codex to do anything\n\n\u{20} GPT-6.3-Astra ultra fast · ~/a-long-name/\n\
+             \u{20} another-long-name/notes ·\n  Fix the login\n\
+             \u{20} ← for agents    ⚠ 5 warnings · f2 to view\n"
+        )
+    }
+
     /// The acts of the time after `screen` stands still, with the seconds.
     fn acts(autonomy: &mut Autonomy, screen: &str, from: i64, seconds: i64) -> Vec<(i64, Act)> {
         let look = |second: i64| {
@@ -3153,19 +3192,47 @@ mod tests {
 
     #[test]
     fn codex_at_its_highest_effort_goes_on_as_well() {
+        codex_goes_on(ultra);
+    }
+
+    #[test]
+    fn codex_goes_on_in_a_narrow_pane() {
+        codex_goes_on(narrow);
+        // Without its input line it is not ready for a prompt.
+        let sent = "› fix the login\n\n• Done.\n\n  Worked for 30s • 11:20\n";
+        assert!(!looks_ready(sent));
+        assert!(looks_ready(&narrow(sent)));
+        // A row of the text of the person can start like the input line.
+        let quotes = narrow(sent).replace("Ask Codex to do anything", "one\n\n  > two");
+        assert!(!looks_ready(&quotes));
+    }
+
+    fn looks_ready(screen: &str) -> bool {
+        let seen = Seen {
+            now: NOW,
+            utc_offset: EET,
+            screen,
+            quiet_ms: 60_000,
+            drafting: false,
+            sent: false,
+        };
+        View::read(Agent::Codex, &seen).prompt
+    }
+
+    fn codex_goes_on(screen: fn(&str) -> String) {
         let prompt = "› fix the login";
-        let working = ultra(&format!("{prompt}\n\n• Working (3s • esc to interrupt)"));
+        let working = screen(&format!("{prompt}\n\n• Working (3s • esc to interrupt)"));
         let mut autonomy = Autonomy::new(Agent::Codex, repeating(1));
         for second in 0..30 {
             acts(&mut autonomy, &working, NOW + second, 1);
         }
-        let done = ultra(&format!("{prompt}\n\n• Done.\n\n  Worked for 30s • 11:20"));
+        let done = screen(&format!("{prompt}\n\n• Done.\n\n  Worked for 30s • 11:20"));
         let sent = acts(&mut autonomy, &done, NOW + 30, 60);
         assert_eq!(sent, [(10, say("Check it again."))]);
 
         let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
         let limit = "■ You’ve hit your usage limit. Try again at 3:14 PM.";
-        let limit = ultra(&format!("{prompt}\n\n{limit}"));
+        let limit = screen(&format!("{prompt}\n\n{limit}"));
         let sent = acts(&mut autonomy, &limit, NOW, 6 * HOUR);
         let after = local(2026, 12, 22, 15, 15) - NOW;
         assert_eq!(sent, [(after, say(CONTINUE))]);

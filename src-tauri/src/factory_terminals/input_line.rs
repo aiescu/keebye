@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use keebye_core::autonomy::Agent;
+use keebye_core::autonomy::{starts_with_codex_input, Agent};
 use keebye_core::screen::Screen;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,39 +17,48 @@ pub(super) enum Line {
 /// The rows an input line takes up. A long text needs more than one.
 struct Input {
     rows: Range<usize>,
-    /// Both agents draw a line above and below it.
-    lined: bool,
+    /// Whether its end is known: by a line, or by the status of Codex.
+    whole: bool,
 }
 
 fn find(agent: Agent, rows: &[&str]) -> Option<Input> {
-    let last = rows
-        .iter()
-        .rposition(|row| after_pointer(row).is_some())
-        .map(|at| at..at + 1)?;
+    let start = last_pointer(agent, rows)?;
     let lines: Vec<usize> = (0..rows.len()).filter(|at| is_line(rows[*at])).collect();
     let pairs = lines.windows(2).rev().map(|pair| pair[0] + 1..pair[1]);
     // A menu below it takes the keys. A row of the text itself can start like
     // the chosen option of a menu.
     let lined = pairs
-        .take_while(|between| last.start < between.end)
+        .take_while(|between| start < between.end)
         .find(|between| {
             rows[between.clone()]
                 .first()
                 .is_some_and(|row| after_pointer(row).is_some())
         });
     if let Some(rows) = lined {
-        return Some(Input { rows, lined: true });
+        return Some(Input { rows, whole: true });
     }
-    // An older Codex draws no lines, only a status below.
-    let text = after_pointer(rows[last.start])?;
-    let below = rows[last.end..].iter();
-    let below = below.filter(|row| !content(row).is_empty() && !is_line(row));
-    let codex = agent == Agent::Codex && below.count() <= 2;
-    let open = !is_option(text) && (text.is_empty() || codex);
-    open.then_some(Input {
-        rows: last,
-        lined: false,
+    // Codex draws no lines when it knows the colours of the terminal.
+    let text = after_pointer(rows[start]).filter(|text| !is_option(text))?;
+    if agent == Agent::Codex && starts_with_codex_input(&rows[start..].join("\n")) {
+        let below = &rows[start..];
+        let gap = below.iter().position(|row| content(row).is_empty());
+        let end = start + gap.unwrap_or(below.len());
+        return Some(Input {
+            rows: start..end,
+            whole: true,
+        });
+    }
+    text.is_empty().then_some(Input {
+        rows: start..start + 1,
+        whole: false,
     })
+}
+
+/// Codex draws at the left edge, and a further row of a text is indented.
+fn last_pointer(agent: Agent, rows: &[&str]) -> Option<usize> {
+    let indented = |row: &str| agent == Agent::Codex && row.starts_with(' ');
+    rows.iter()
+        .rposition(|row| after_pointer(row).is_some() && !indented(row))
 }
 
 /// A row that starts like an input line. A sent prompt and the chosen option of
@@ -109,7 +118,7 @@ pub(super) fn line(agent: Agent, screen: &Screen) -> Line {
         });
     if written && !known {
         Line::Written
-    } else if input.lined || !first.is_empty() {
+    } else if input.whole || !first.is_empty() {
         Line::Free
     } else {
         Line::Unseen
@@ -125,7 +134,7 @@ pub(super) fn shows(agent: Agent, screen: &str, prompt: &str) -> bool {
         .map(|input| input.rows.start)
         .or_else(|| {
             // The text can be longer than the rest of the screen.
-            let at = rows.iter().rposition(|row| after_pointer(row).is_some())?;
+            let at = last_pointer(agent, &rows)?;
             let lined = at > 0 && is_line(rows[at - 1]);
             let codex = agent == Agent::Codex && !is_option(after_pointer(rows[at])?);
             (lined || codex).then_some(at)
@@ -151,6 +160,19 @@ pub(super) mod drawn {
         ────────────────\n» Ask Codex to do anything\n────────────────\n\
         \x20 GPT-6.3-Astra ultra fast · ~/a-long-name/\n  notes · Fix it\n\
         \x20 ← for agents · ? for shortcuts";
+    /// It draws no lines when it knows the colours of the terminal, and in a
+    /// narrow pane its status takes several rows.
+    pub const CODEX_NARROW: &str = "› fix it\n\n\n• Done.\n\n  Worked for 2s • 04:00\n\n\n\
+        » Ask Codex to do anything\n\n\
+        \x20 GPT-6.3-Astra ultra fast · ~/a-long-name/\n\
+        \x20 another-long-name/notes ·\n  Fix it\n\
+        \x20 ← for agents    ⚠ 5 warnings · f2 to view";
+    pub const CODEX_RECAP: &str = "  Your 2026 Codex Recap\n\n\
+        › Watch now\n  Don’t ask again for 2026\n\n\
+        \x20 ↑↓ choose · enter select · esc dismiss ·\n  type to continue";
+    pub const CODEX_STATUS: &str = "› fix it\n\n■ You’ve hit your usage limit.\n\n\n\
+        \x20 >_ Session status      v0.179.0\n\n   Overview   Configuration   Session\n\n\
+        \x20 Weekly limit:  0% left\n\n  ←→  ↑/↓/j/k  c all  u usage  esc";
     pub const CODEX_OLDER: &str =
         "  >_ OpenAI Codex (v0.159.3)\n\n› Ask Codex to do anything\n\n\n  ? for shortcuts";
     pub const CODEX_UPDATE: &str = "  Update available · 0.159.3 → 0.172.0\n\n\
@@ -177,7 +199,8 @@ mod tests {
 
     #[test]
     fn the_input_line_of_each_agent_is_told_from_a_menu() {
-        for screen in [CODEX, CODEX_ULTRA, CODEX_OLDER, "› \n\n  ? for shortcuts"] {
+        let empty = "› \n\n  ? for shortcuts";
+        for screen in [CODEX, CODEX_ULTRA, CODEX_NARROW, CODEX_OLDER, empty] {
             assert!(takes_prompt(Agent::Codex, screen), "{screen}");
         }
         let boxed = "╭────────╮\n│ > Try something │\n╰────────╯\n  ? for shortcuts";
@@ -211,6 +234,7 @@ mod tests {
             (Agent::Claude, CLAUDE, TRY),
             (Agent::Codex, CODEX, ASK),
             (Agent::Codex, CODEX_ULTRA, ASK),
+            (Agent::Codex, CODEX_NARROW, ASK),
             (Agent::Codex, CODEX_OLDER, ASK),
         ] {
             let shows = |text: &str| read(agent, &screen.replace(suggestion, text));
@@ -250,11 +274,29 @@ mod tests {
             let faint = screen.replace(suggestion, &format!("\x1b[2m{long}\x1b[22m"));
             assert_eq!(read(agent, &faint), Line::Free);
         }
-        assert!(shows(
-            Agent::Claude,
-            &CLAUDE.replace(TRY, "this\n  > is quoted"),
-            "this\n> is quoted"
-        ));
+        for (agent, screen, suggestion) in [
+            (Agent::Claude, CLAUDE, TRY),
+            (Agent::Codex, CODEX, ASK),
+            (Agent::Codex, CODEX_NARROW, ASK),
+            (Agent::Codex, CODEX_OLDER, ASK),
+        ] {
+            let screen = screen.replace(suggestion, "this\n  > is quoted");
+            assert!(shows(agent, &screen, "this\n> is quoted"), "{screen}");
+            assert_eq!(first_row(agent, &screen), Some("this"));
+        }
+    }
+
+    #[test]
+    fn a_text_without_lines_around_it_is_never_taken_for_none() {
+        let shows = |text: &str| read(Agent::Codex, &CODEX_NARROW.replace(ASK, text));
+        let long = "Use Postgres because we already run one for the other service, please";
+        for text in [long, "\n  two", "this\n  > is quoted\n  here"] {
+            assert_eq!(shows(text), Line::Written, "{text}");
+        }
+        // These look like a menu, or like a prompt that was answered.
+        for text in ["one\n\n  three", "1. the login\n  2. the logout"] {
+            assert_eq!(shows(text), Line::Unseen, "{text}");
+        }
     }
 
     #[test]
@@ -263,6 +305,12 @@ mod tests {
         for (agent, screen) in [
             (Agent::Codex, CODEX_UPDATE.to_owned()),
             (Agent::Codex, CODEX_HOOKS.to_owned()),
+            (Agent::Codex, CODEX_RECAP.to_owned()),
+            (Agent::Codex, CODEX_STATUS.to_owned()),
+            (
+                Agent::Codex,
+                "› fix it\n\n\n• Done.\n\n  Worked for 2s".to_owned(),
+            ),
             (Agent::Claude, CLAUDE_TRUST.to_owned()),
             (Agent::Claude, above("❯ 1. Yes\n  2. No")),
             (Agent::Claude, above("❯ Yes\n  No")),
