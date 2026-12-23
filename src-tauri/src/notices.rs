@@ -7,6 +7,7 @@
 //! holds the card back during a dictation, and sleeps in between.
 
 mod place;
+mod voice;
 mod window;
 
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -43,6 +44,7 @@ pub struct Notices {
 struct Desk {
     board: Board,
     queue: Queue,
+    voice: voice::Voice,
     /// Which card the page has drawn, and where in its window.
     drawn: Option<(u64, Area)>,
     /// What "Open" leads to, until the page there has taken it.
@@ -87,13 +89,16 @@ impl Notices {
     }
 
     /// What stands on the card now, and when to look again. `came`: the person
-    /// has just come to the Factory.
+    /// has just come to the Factory. Also says the next line, if it is time.
     fn look(&self, came: bool, around: &Around) -> (Option<Card>, Option<Instant>) {
         let mut desk = self.desk();
         if came {
             desk.queue.came();
         }
-        let again = desk.queue.look(self.now(), around);
+        let now = self.now();
+        let card = desk.queue.look(now, around);
+        let line = desk.voice.look(now, around.held, crate::speak::start);
+        let again = card.into_iter().chain(line).min();
         let again = again.map(|at| self.started + Duration::from_millis(at));
         (desk.queue.card(), again)
     }
@@ -108,6 +113,7 @@ impl Desk {
             self.owner = owner;
             self.board = Board::default();
             self.queue.clear();
+            self.voice.clear();
             self.target = None;
         }
         other
@@ -173,7 +179,10 @@ fn run(app: &AppHandle) {
         };
         let (card, again) = notices.look(came, &around);
         // The app says that it writes no more a moment before that is so.
-        let again = again.or(held.then(|| Instant::now() + HELD));
+        let again = again
+            .into_iter()
+            .chain(held.then(|| Instant::now() + HELD))
+            .min();
         if card != shown {
             let another = id(&card) != id(&shown);
             if another && std::mem::take(&mut pointed) {
@@ -266,6 +275,12 @@ pub(crate) fn report(app: &AppHandle, report: Report) {
     if on_desk(app, |desk, now| desk.take(app, report, now)) == Some(true) {
         look(app);
     }
+}
+
+/// Says `line` out loud, as soon as no microphone listens.
+pub(crate) fn say(app: &AppHandle, line: String) {
+    on_desk(app, |desk, _| desk.voice.add(line));
+    look(app);
 }
 
 /// A terminal is no longer on the list.

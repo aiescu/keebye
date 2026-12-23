@@ -89,6 +89,7 @@ pub fn ai_factory_pro(app: &AppHandle) -> bool {
 fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::Context {
     let access = app.clone();
     let events = app.clone();
+    let speaker = app.clone();
     let awake = Mutex::new(None);
     local_agents::Context {
         scope,
@@ -96,7 +97,7 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
         changed: Box::new(move || {
             let _ = events.emit("tasks-changed", ());
         }),
-        alert: crate::speak::say,
+        alert: Box::new(move |line| crate::notices::say(&speaker, line)),
         now: Box::new(local_agents::unix_now),
         pause: Box::new(std::thread::park_timeout),
         keep_awake: Box::new(move |on| {

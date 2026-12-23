@@ -370,7 +370,7 @@ impl Sandbox {
             scope: self.scope,
             permitted: Box::new(|| true),
             changed: Box::new(|| {}),
-            alert: |_| {},
+            alert: Box::new(|_| {}),
             now: Box::new(unix_now),
             pause: Box::new(std::thread::park_timeout),
             keep_awake: Box::new(|_| {}),
@@ -1147,7 +1147,7 @@ fn a_review_that_breaks_off_leaves_the_finished_task_done_and_says_so() {
         request.verify = true;
         request.retry_failed_checks = retries;
         let mut context = sandbox.context();
-        context.alert = |line| SPOKEN.lock().unwrap().push(line);
+        context.alert = Box::new(|line| SPOKEN.lock().unwrap().push(line));
         let (id, _) = start(context, request).unwrap();
         let job = sandbox.settled(&id);
         let visits = sandbox.read("visits").lines().count();
@@ -1334,7 +1334,7 @@ fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
         request.verify = true;
         request.retry_failed_checks = retries;
         let mut context = sandbox.context();
-        context.alert = |line| SPOKEN.lock().unwrap().push(line);
+        context.alert = Box::new(|line| SPOKEN.lock().unwrap().push(line));
         let (id, _) = start(context, request).unwrap();
         let job = sandbox.settled(&id);
         assert_eq!(sandbox.read("visits").lines().count(), visits, "{scenario}");

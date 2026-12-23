@@ -92,7 +92,7 @@ pub struct Context {
     pub scope: Scope,
     pub permitted: Box<dyn Fn() -> bool + Send + Sync>,
     pub changed: Box<dyn Fn() + Send + Sync>,
-    pub alert: fn(String),
+    pub alert: Box<dyn Fn(String) + Send + Sync>,
     /// Seconds since 1970.
     pub now: Box<dyn Fn() -> i64 + Send + Sync>,
     /// Sleep for this long, or until the thread is unparked.
