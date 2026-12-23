@@ -10,7 +10,8 @@
 //!
 //! How often it may appear follows the rules for questions by voice, see
 //! [`Limiter`]: quiet for a while after "Later",
-//! and six cards in ten minutes.
+//! six cards in ten minutes, and silence after two in a row were put away. That
+//! silence ends when the person comes to the Factory.
 //!
 //! Nothing here has a clock. Every time is in milliseconds on one steady clock.
 
@@ -25,12 +26,16 @@ const NAMED: usize = 3;
 const AFTER_HOLD: u64 = 1_000;
 /// How long a card stays that only says that something is ready.
 const READY_MS: u64 = 8_000;
+/// How long the card says that it will be quiet now.
+const QUIET_MS: u64 = 4_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     NeedsYou,
     Ready,
+    /// Two cards in a row were put away. It says so and leaves.
+    Quiet,
 }
 
 /// A terminal or task on the card.
@@ -117,6 +122,14 @@ fn kind(state: RunState) -> Option<Kind> {
     }
 }
 
+/// How long a card stays that nobody has to answer.
+fn stays(kind: Kind) -> u64 {
+    match kind {
+        Kind::Quiet => QUIET_MS,
+        Kind::NeedsYou | Kind::Ready => READY_MS,
+    }
+}
+
 /// What the card says after the name.
 fn says(report: &Report) -> &'static str {
     match (report.state, report.why) {
@@ -173,7 +186,8 @@ impl Queue {
 
     /// A card with nothing left on it closes.
     fn settle(&mut self) {
-        self.open = self.open.filter(|open| self.count(open.kind) > 0);
+        let open = self.open;
+        self.open = open.filter(|open| open.kind == Kind::Quiet || self.count(open.kind) > 0);
     }
 
     /// Opens the next card and closes one whose time is over. Returns when to
@@ -198,7 +212,7 @@ impl Queue {
             let left = match open.left {
                 Some(left) if self.counts => left.saturating_sub(passed),
                 Some(left) => left,
-                None => READY_MS,
+                None => stays(open.kind),
             };
             open.left = Some(left);
             if left == 0 {
@@ -243,9 +257,20 @@ impl Queue {
         let Some(open) = self.open.filter(|open| open.id == card) else {
             return;
         };
+        if open.kind == Kind::Quiet {
+            self.open = None;
+            return;
+        }
         self.open = None;
         self.tell(|news| kind(news.state) == Some(open.kind));
-        self.limiter.ended(Ending::Dismissed, now);
+        if self.limiter.ended(Ending::Dismissed, now) {
+            self.cards += 1;
+            self.open = Some(Open {
+                id: self.cards,
+                kind: Kind::Quiet,
+                left: None,
+            });
+        }
     }
 
     /// "Open" on this card, for one that it names. Returns where to lead the
@@ -261,9 +286,27 @@ impl Queue {
         Some(found)
     }
 
+    /// The person came to the Factory, where all of it is on the list.
+    pub fn came(&mut self) {
+        self.open = None;
+        self.tell(|_| true);
+        if self.limiter.muted() {
+            self.limiter.reset();
+        }
+    }
+
     /// The card to show right now.
     pub fn card(&self) -> Option<Card> {
         let open = self.open.filter(|_| !self.hold.back)?;
+        if open.kind == Kind::Quiet {
+            return Some(Card {
+                id: open.id,
+                kind: open.kind,
+                title: "Quiet until you open the Factory".into(),
+                runs: Vec::new(),
+                more: 0,
+            });
+        }
         let news = self.news.iter();
         let all: Vec<&Report> = news
             .filter(|news| kind(news.state) == Some(open.kind))
@@ -271,7 +314,7 @@ impl Queue {
         let title = match (&all[..], open.kind) {
             ([one], _) => format!("{} {}", one.name, says(one)),
             (_, Kind::Ready) => format!("{} agents are ready", all.len()),
-            (_, Kind::NeedsYou) => format!("{} agents need you", all.len()),
+            _ => format!("{} agents need you", all.len()),
         };
         let named = |news: &&Report| Named {
             id: news.id.clone(),
@@ -555,5 +598,60 @@ mod tests {
         desk.news(asks("a"));
         assert_eq!(desk.after(479), None);
         assert!(desk.after(1).is_some());
+    }
+
+    /// Two cards in a row that the person does not want.
+    fn muted() -> Desk {
+        let mut desk = Desk::default();
+        for id in ["a", "b"] {
+            desk.news(asks(id));
+            let open = desk.after(30).unwrap();
+            desk.queue.later(open.id, desk.now);
+        }
+        desk
+    }
+
+    #[test]
+    fn two_in_a_row_put_away_mean_silence() {
+        let mut desk = muted();
+        // It says so once.
+        let last = desk.after(3).unwrap();
+        assert_eq!((last.kind, last.runs.len()), (Kind::Quiet, 0));
+        assert_eq!(last.title, "Quiet until you open the Factory");
+        assert_eq!(desk.after(1), None);
+        desk.news(asks("c"));
+        assert_eq!(desk.after(3_600), None);
+    }
+
+    #[test]
+    fn coming_to_the_factory_ends_the_silence_and_tells_everything() {
+        let mut desk = muted();
+        desk.news(asks("c"));
+        desk.after(60);
+        desk.queue.came();
+        assert_eq!(desk.after(60), None);
+        desk.news(asks("d"));
+        assert_eq!(desk.shown(), card(Kind::NeedsYou, &["d"]));
+        // The limit for ten minutes is not the person's silence, so it stays.
+        for id in ["e", "f", "g"] {
+            desk.queue.came();
+            desk.news(asks(id));
+            assert!(desk.after(1).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn one_that_was_opened_in_between_starts_the_count_again() {
+        let mut desk = Desk::default();
+        for id in ["a", "b", "c"] {
+            desk.news(asks(id));
+            let open = desk.after(30).unwrap();
+            if id == "b" {
+                desk.queue.open(open.id, id, desk.now);
+            } else {
+                desk.queue.later(open.id, desk.now);
+            }
+            assert_eq!(desk.after(0), None);
+        }
     }
 }
