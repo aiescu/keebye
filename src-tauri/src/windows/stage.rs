@@ -156,7 +156,9 @@ fn take(app: &AppHandle, step: Step) -> tauri::Result<()> {
 /// The terminals window over the dashboard, or in the middle of the first
 /// display. Hidden: its page has to draw the place it opens from first.
 fn build_terminals(app: &AppHandle, dashboard: Option<WebviewWindow>) -> tauri::Result<()> {
-    content(app, false);
+    if is_instead() {
+        content(app, false);
+    }
     let from = dashboard
         .filter(on_screen)
         .and_then(|win| frame_of(&win))

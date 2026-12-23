@@ -102,7 +102,8 @@ impl Stage {
     }
 
     /// Terminals was pressed. `dashboard`: one is on the screen. While a
-    /// movement runs, this does nothing.
+    /// movement runs, no other one begins, but that dashboard has put its
+    /// content away, so the terminals stand for it from now on.
     pub fn open(&mut self, dashboard: bool) -> Vec<Step> {
         match self.phase {
             Phase::Closed => self.enter(dashboard),
@@ -116,7 +117,10 @@ impl Stage {
                 self.again = Some(Again::Open);
                 self.close(closing)
             }
-            Phase::Entering { .. } | Phase::Leaving => vec![],
+            Phase::Entering { .. } | Phase::Leaving => {
+                self.instead |= dashboard;
+                vec![]
+            }
         }
     }
 
@@ -197,7 +201,8 @@ impl Stage {
         let can = matches!(self.phase, Phase::Entering { shown: true } | Phase::Open);
         if can {
             self.phase = Phase::Leaving;
-            self.instead = !dashboard;
+            // One that still waits to be hidden stays the one they stand for.
+            self.instead |= !dashboard;
             self.turn = self.turn.wrapping_add(1);
         }
         can
@@ -260,7 +265,14 @@ impl Stage {
         let instead = std::mem::take(&mut self.instead);
         match (was, self.again.take()) {
             (Phase::Left { .. }, Some(Again::Open)) => self.enter(instead),
-            (Phase::Left { .. }, Some(Again::Ask)) => self.ask(),
+            (Phase::Left { .. }, Some(Again::Ask)) => {
+                self.instead = instead;
+                let mut steps = self.ask();
+                if instead {
+                    steps.push(Step::HideDashboard);
+                }
+                steps
+            }
             (Phase::Entering { .. } | Phase::Open, _) if instead => vec![Step::CloseDashboard],
             (Phase::Leaving, _) => vec![Step::ShowDashboard],
             _ => vec![],
@@ -405,6 +417,18 @@ mod tests {
         stage.left();
         assert_eq!(stage.ask(), [ShowTerminals, Shadow]);
         assert_eq!(stage.dashboard_ready(), (false, vec![]));
+    }
+
+    #[test]
+    fn a_question_after_a_quick_way_back_leaves_no_empty_dashboard() {
+        // The dashboard is still on the screen, without its content.
+        let mut stage = Stage::default();
+        stage.open(true);
+        stage.entrance();
+        stage.show();
+        assert!(stage.leave(true));
+        assert_eq!(stage.ask(), [ShowTerminals, Shadow, HideDashboard]);
+        assert!(stage.is_instead());
     }
 
     #[test]
@@ -576,6 +600,8 @@ mod tests {
         stage: Stage,
         terminals: Window,
         dashboard: Window,
+        /// The dashboard shows more than its plain ground.
+        content: bool,
         /// The system has been told to close the terminals window.
         closing: bool,
     }
@@ -586,6 +612,7 @@ mod tests {
                 stage: Stage::default(),
                 terminals: Window::None,
                 dashboard: Window::Shown,
+                content: true,
                 closing: false,
             }
         }
@@ -595,6 +622,7 @@ mod tests {
                 match step {
                     BuildTerminals | OpenTerminals => {
                         assert_eq!(self.terminals, Window::None, "two windows with one name");
+                        self.content &= step == OpenTerminals || !self.stage.is_instead();
                         self.terminals = if step == OpenTerminals {
                             Window::Shown
                         } else {
@@ -610,8 +638,9 @@ mod tests {
                         assert!(!self.closing);
                         self.closing = true;
                     }
-                    ShowDashboard => self.dashboard = Window::Shown,
+                    ShowDashboard => (self.dashboard, self.content) = (Window::Shown, true),
                     HideDashboard => {
+                        self.content = false;
                         if self.dashboard == Window::Shown {
                             self.dashboard = Window::Hidden;
                         }
@@ -629,7 +658,10 @@ mod tests {
             let visible = self.dashboard == Window::Shown;
             let there = self.terminals != Window::None;
             let steps = match event {
-                Press if visible => self.stage.open(true),
+                Press if visible => {
+                    self.content = false;
+                    self.stage.open(true)
+                }
                 Tray => self.stage.open(visible),
                 Quit => self.stage.ask(),
                 PageAsks if there => {
@@ -647,7 +679,7 @@ mod tests {
                 PageLeft if there => self.stage.left(),
                 DashboardReady if self.dashboard != Window::None => self.stage.dashboard_ready().1,
                 Draft => {
-                    self.dashboard = Window::Shown;
+                    (self.dashboard, self.content) = (Window::Shown, true);
                     self.stage.dashboard_shown();
                     vec![]
                 }
@@ -702,12 +734,17 @@ mod tests {
                         stage,
                         terminals,
                         dashboard,
+                        content,
                         closing,
                     } = &desktop;
                     let shown = [terminals, dashboard].contains(&&Window::Shown);
                     let hidden = [terminals, dashboard].contains(&&Window::Hidden);
                     assert!(shown || !hidden, "nothing to be seen after {before:?}");
                     assert!(!closing);
+                    assert!(
+                        *content || *dashboard != Window::Shown,
+                        "an empty dashboard after {before:?}"
+                    );
                     assert_ne!(*terminals, Window::Hidden, "{before:?}");
                     assert_eq!(
                         stage.is_instead(),
