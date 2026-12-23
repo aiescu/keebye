@@ -642,6 +642,16 @@ test.each(["free", "pro"] as const)("Windows offers the terminal switches for Ke
   expect(backend).toMatchObject({ agents_can_ask: true, terminal_mode: true, voice_commands: true, recognition_hints: false });
 });
 
+test("permissions and app updates are found by name, on the Settings page", async () => {
+  await boot();
+  for (const [query, group] of [["Accessibility", "permissions-title"], ["Permissions", "permissions-title"], ["App updates", "updates-title"]]) {
+    el("tab-home").click();
+    findSetting(query); await settle();
+    expect(el("panel-settings").hidden, query).toBe(false);
+    expect(el(group).closest(".group")!.contains(document.activeElement), query).toBe(true);
+  }
+});
+
 test("Windows never names a place or a key that only a Mac has", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   await boot();
@@ -749,7 +759,7 @@ test("Developer gives the exact keebye mcp setup commands to copy", async () => 
 test("Settings keeps General, Speech and Factory as grouped lists", async () => {
   await boot(); el("tab-settings").click();
   const groups = [...document.querySelectorAll("#panel-settings .group-title")].map(node => node.textContent);
-  expect(groups).toEqual(["Dictation", "Permissions", "Speech", "Factory", "History", "Setup"]);
+  expect(groups).toEqual(["Dictation", "Permissions", "Speech", "Factory", "History", "Setup", "App updates"]);
   for (const id of ["dictation-mode", "insert-mode", "stt-engine", "polish-mode", "task-agent", "history-enabled", "autostart"]) {
     expect(el(id).closest("[role='tabpanel']")?.id).toBe("panel-settings");
   }

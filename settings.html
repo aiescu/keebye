@@ -23,7 +23,7 @@
             <button type="button" id="tab-factory" role="tab" aria-label="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge" data-hover="Turn speech into drafts and coding tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
             <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
             <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect Factory, your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
-            <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and setup"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
+            <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
           </nav>
           <button type="button" id="open-terminals" class="refer-open" aria-label="Terminals" data-hover="Opens the window for your terminals" data-open-terminals><span class="glyph g-terminal" aria-hidden="true"></span><span class="nav-label">Terminals</span></button>
           <div class="sidebar-foot">
@@ -33,7 +33,7 @@
               <button type="button" id="upgrade-plans" class="primary" data-hover="Opens the Keebye price list in your browser">See plans</button>
             </section>
             <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden data-hover="Shows your personal invite link to copy"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
-            <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and app updates"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
+            <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and your sign-in"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
           </div>
         </aside>
         <header class="context-bar" data-tauri-drag-region>
@@ -500,11 +500,17 @@
               <div class="set-row"><div class="set-copy"><label for="rerun-setup">Re-run setup</label><p class="hint" id="rerun-setup-hint">Walks through permissions, your key and a test dictation again.</p></div><button type="button" id="rerun-setup" class="pill-button" aria-describedby="rerun-setup-hint">Re-run setup</button></div>
             </div>
           </section>
+          <section class="group" aria-labelledby="updates-title">
+            <h2 id="updates-title" class="group-title">App updates</h2>
+            <div class="group-list">
+              <div class="set-row"><div class="set-copy"><p id="update-state" class="set-label" role="status">Checking update status…</p><p id="update-notes" class="hint"></p></div><div class="set-control"><button id="update-check" type="button" class="pill-button" data-hover="Asks now whether there is a newer version">Check for updates</button><button id="update-install" type="button" class="primary" hidden data-hover="Installs it now. It takes effect the next time Keebye starts.">Install update</button><button id="update-download" type="button" class="primary" hidden data-hover="Opens keebye.com in your browser">Open download page</button></div></div>
+            </div>
+          </section>
         </div>
 
         <!-- Account -->
         <div id="panel-account" role="tabpanel" aria-labelledby="tab-account" tabindex="0" hidden>
-          <header class="page-head"><h1 class="display">Account</h1><p class="lede">Your plan and app updates.</p></header>
+          <header class="page-head"><h1 class="display">Account</h1><p class="lede">Your plan and your sign-in.</p></header>
           <section class="group" aria-labelledby="account-title">
             <h2 id="account-title" class="group-title">Plan</h2>
             <div class="group-list">
@@ -517,12 +523,6 @@
                 <div><dt id="plan-extra">Pro adds</dt><dd>Coding tasks with Claude Code or Codex, terminals side by side, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
                 <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
               </dl>
-            </div>
-          </section>
-          <section class="group" aria-labelledby="updates-title">
-            <h2 id="updates-title" class="group-title">App updates</h2>
-            <div class="group-list">
-              <div class="set-row"><div class="set-copy"><p id="update-state" class="set-label" role="status">Checking update status…</p><p id="update-notes" class="hint"></p></div><div class="set-control"><button id="update-check" type="button" class="pill-button" data-hover="Asks now whether there is a newer version">Check for updates</button><button id="update-install" type="button" class="primary" hidden data-hover="Installs it now. It takes effect the next time Keebye starts.">Install update</button><button id="update-download" type="button" class="primary" hidden data-hover="Opens keebye.com in your browser">Open download page</button></div></div>
             </div>
           </section>
         </div>
