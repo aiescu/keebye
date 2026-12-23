@@ -114,6 +114,9 @@ projects. For one project, omit `--scope user` and run the command in that
 project. Other MCP clients can start the same executable with `mcp` as its
 only argument.
 
+To take the entry out again, for example before you remove Keebye, run
+`claude mcp remove keebye` or `codex mcp remove keebye`.
+
 Give the tool long enough for a reply. For example, to allow a ten-minute
 question and 20 seconds of overhead, add `tool_timeout_sec = 620` to the
 existing `[mcp_servers.keebye]` section of `~/.codex/config.toml`. Leave the
