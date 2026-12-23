@@ -4,7 +4,9 @@
 // or closes down to it. src-tauri/src/windows/stage.rs moves the windows.
 //
 // In between, both pages show the same plain ground in the same frame. That is
-// the moment in which one window takes the place of the other.
+// the moment in which one window takes the place of the other. Until then the
+// terminals page draws nothing (`body[data-unseen]`, from terminals.html): WebKit
+// shows the last picture of a hidden page first, before it draws a new one.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -14,8 +16,8 @@ import { supernova } from "./supernova";
 interface Rect { left: number; top: number; width: number; height: number }
 
 const EASE = "cubic-bezier(.3, 0, .1, 1)";
-// The star of supernova.ts begins with the first frame and bursts after a third
-// of a second. The frame arrives just then, and all of the content is there.
+// The star of supernova.ts begins together with this and bursts after a third of
+// a second. The frame arrives just then, and all of the content is there.
 const OPEN = { duration: 420, delay: 60, easing: EASE };
 const CLOSE = { duration: 340, delay: 60, easing: EASE };
 /** The content over the plain ground. */
@@ -31,8 +33,8 @@ const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 const shell = () => document.querySelector<HTMLElement>(".dashboard-shell")!;
 
 const frame = () => new Promise<void>(done => { requestAnimationFrame(() => done()); });
-/** The page has been on the screen for a frame. A hidden window gets none, so this does not wait long. */
-const painted = (first = frame()) => Promise.race([first.then(frame), wait(250)]);
+/** A hidden window gets no frames, so this does not wait long for them. */
+const soon = (frames: Promise<void>) => Promise.race([frames, wait(250)]);
 
 /** `rect` as a clip, `edge` pixels further in than the frame. */
 function clip(rect: Rect, edge = 0): string {
@@ -46,7 +48,7 @@ const whole = (edge = 0) => clip({ left: 0, top: 0, width: window.innerWidth, he
 /** Counts the movements. One that was interrupted does nothing more. */
 let run = 0;
 let playing: Animation[] = [];
-let burst: { end(): void } | null = null;
+let burst: { start(): void; end(): void } | null = null;
 
 /** The plain ground over the content, with the frame of the dashboard. */
 function cover(): { frame: HTMLElement; ground: HTMLElement } {
@@ -93,30 +95,37 @@ function rest(): void {
   document.querySelector(".stage-cover")?.remove();
   shell().style.clipPath = "";
   delete document.body.dataset.stage;
+  delete document.body.dataset.unseen;
 }
 
 /** The terminals page comes in. Called once, when it starts. */
 export async function enter(): Promise<void> {
   const mine = ++run;
   const entrance = await invoke<{ from: Rect; nova: boolean } | null>("terminals_entrance").catch(() => null);
+  if (mine !== run) return;
   // Without one the window is on the screen, or the app shows it by itself.
-  if (!entrance || mine !== run) return;
+  if (!entrance) return rest();
   const moves = prefersMotion();
   if (moves) show(edge => clip(entrance.from, edge), true);
   // The first star holds the page up for a moment, so it is made while the
-  // dashboard still stands there. Its time begins with the next frame.
+  // dashboard still stands there.
   if (moves && entrance.nova) {
     try { burst = supernova(shell()); } catch { /* The page opens without it. */ }
   }
-  const first = frame();
   await invoke("terminals_show").catch(() => {});
-  await (moves ? Promise.race([first, wait(250)]) : painted(first));
+  await soon(frame());
+  if (mine !== run) return;
+  // The window is on the screen, still empty. With this frame the page is there,
+  // and with the next one it begins to move.
+  delete document.body.dataset.unseen;
+  await soon(frame());
   if (mine !== run) return;
   if (moves) {
+    burst?.start();
     await move(whole, false, OPEN, COME);
     if (mine !== run) return;
-    rest();
   }
+  rest();
   await invoke("terminals_settled").catch(() => {});
 }
 
@@ -178,7 +187,7 @@ export function wireDashboardStage(): void {
   void listen<boolean>("dashboard-content", async ({ payload }) => {
     told = true;
     if (!payload) return away(true);
-    await painted();
+    await soon(frame().then(frame));
     void ready().catch(() => {});
     away(false);
   }).then(ready).then(plain => { if (plain && !told) away(true); }).catch(() => {});

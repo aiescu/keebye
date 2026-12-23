@@ -6,6 +6,8 @@ import { prefersMotion } from "./motion";
 import "./supernova.css";
 
 export interface Supernova {
+  /** Play it from the next frame of the screen on. */
+  start(): void;
   /** Resolves when nothing of it is left on the page. */
   done: Promise<void>;
   /** Fade out now. */
@@ -233,10 +235,10 @@ function prepare(gl: WebGLRenderingContext, canvas: HTMLCanvasElement, host: HTM
 
 let playing: Supernova | null = null;
 
-/** Play it once over `host`, which must be positioned. It starts with the next frame of the screen. */
+/** Get it ready over `host`, which must be positioned. That takes a moment. It plays once. */
 export function supernova(host: HTMLElement): Supernova {
   if (playing) return playing;
-  const nothing: Supernova = { done: Promise.resolve(), end() {} };
+  const nothing: Supernova = { start() {}, done: Promise.resolve(), end() {} };
   if (!prefersMotion()) return nothing;
 
   const canvas = document.createElement("canvas");
@@ -254,7 +256,8 @@ export function supernova(host: HTMLElement): Supernova {
   let resolve = () => {};
   const done = new Promise<void>(settle => { resolve = settle; });
   const listeners = new AbortController();
-  const end = () => { fading = true; };
+  // A key may have ended it before.
+  const start = () => { if (playing) request ||= requestAnimationFrame(frame); };
   const finish = () => {
     playing = null;
     listeners.abort();
@@ -263,6 +266,7 @@ export function supernova(host: HTMLElement): Supernova {
     remove();
     resolve();
   };
+  const end = () => { if (request) fading = true; else finish(); };
   const frame = (now: number) => {
     const passed = now - (last ?? now);
     last = now;
@@ -282,8 +286,7 @@ export function supernova(host: HTMLElement): Supernova {
   window.addEventListener("keydown", event => { if (!event.repeat) end(); }, { capture: true, signal });
   window.addEventListener("pointerdown", end, { capture: true, signal });
   canvas.addEventListener("webglcontextlost", finish, { signal });
-  request = requestAnimationFrame(frame);
 
-  playing = { done, end };
+  playing = { start, done, end };
   return playing;
 }

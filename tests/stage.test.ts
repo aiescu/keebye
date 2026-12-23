@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 // The movement between the dashboard and the terminals, seen from both pages.
 // What the windows do meanwhile is tested in src-tauri/src/windows/steps.rs.
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   called: [] as string[],
   answers: {} as Record<string, unknown>,
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
-  burst: { ended: 0, playing: 0, breaks: false, done: () => {} },
+  burst: { ended: 0, playing: 0, started: 0, breaks: false, done: () => {} },
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string) => {
@@ -24,7 +25,7 @@ vi.mock("../src/supernova", () => ({
     app.called.push("supernova");
     app.burst.playing++;
     if (app.burst.breaks) throw new Error("no graphics");
-    return { done: new Promise<void>(done => { app.burst.done = done; }), end: () => { app.burst.ended++; app.burst.done(); } };
+    return { done: new Promise<void>(done => { app.burst.done = done; }), start: () => { app.burst.started++; }, end: () => { app.burst.ended++; app.burst.done(); } };
   },
 }));
 
@@ -37,11 +38,14 @@ const clips = () => moved.filter(each => each.node === shell()).map(each => each
 const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); await vi.advanceTimersByTimeAsync(0); };
 const tell = (name: string, payload: unknown) => app.listeners.get(name)!({ payload });
 const plain = () => document.body.hasAttribute("data-away");
+/** The page of the terminals draws nothing yet. */
+const unseen = () => document.body.hasAttribute("data-unseen");
 /** Nothing of a movement is left on the page. */
 const still = () => {
   expect(shell().style.clipPath).toBe("");
   expect(document.querySelector(".stage-cover")).toBeNull();
   expect(document.body.hasAttribute("data-stage")).toBe(false);
+  expect(unseen()).toBe(false);
 };
 const load = async () => { vi.resetModules(); return import("../src/stage"); };
 
@@ -51,10 +55,12 @@ beforeEach(() => {
   document.body.innerHTML = '<div class="dashboard-shell"><main>Terminals</main></div>';
   document.body.removeAttribute("data-away");
   document.body.removeAttribute("data-stage");
+  // As in terminals.html.
+  document.body.dataset.unseen = "";
   app.called.length = 0;
   app.answers = { terminals_entrance: { from: FROM, nova: false }, terminals_leave: { to: FROM }, dashboard_ready: false };
   app.listeners.clear();
-  Object.assign(app.burst, { ended: 0, playing: 0, breaks: false });
+  Object.assign(app.burst, { ended: 0, playing: 0, started: 0, breaks: false });
   moved = [];
   motion = true;
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: motion && query.includes("no-preference"), addEventListener() {} }));
@@ -90,22 +96,31 @@ test("the terminals open from the place of the dashboard", async () => {
   expect(app.burst.playing).toBe(0);
 });
 
-test("the first time a star bursts over it: made before the window is shown, and the page opens in its time", async () => {
+test("the page draws nothing until its window is on the screen, and only then it opens and the star begins", async () => {
   app.answers.terminals_entrance = { from: FROM, nova: true };
-  // A window that takes long to come: the star waits for its first frame, and so does the page.
   const frames: FrameRequestCallback[] = [];
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => frames.push(fn));
+  const draw = async () => { for (const frame of frames.splice(0)) frame(0); await settle(); };
   let shown = () => {};
   app.answers.terminals_show = () => new Promise<void>(done => { shown = done; });
   const { enter } = await load();
   void enter();
+  // A window that takes long to come. The star is made before, because that takes a moment.
   await settle(900);
   expect(app.called).toEqual(["terminals_entrance", "supernova", "terminals_show"]);
-  expect(moved).toHaveLength(0);
+  expect(unseen()).toBe(true);
   shown();
   await settle(10);
-  for (const frame of frames.splice(0)) frame(0);
-  await settle();
+  // WebKit shows the last picture of the hidden page until it draws again.
+  expect(unseen()).toBe(true);
+  await draw();
+  // The first picture is the place of the dashboard. Nothing moves before it is on the screen.
+  expect(unseen()).toBe(false);
+  expect(shell().style.clipPath).toBe("inset(30px 140px 30px 140px round 16px)");
+  expect(moved).toHaveLength(0);
+  expect(app.burst.started).toBe(0);
+  await draw();
+  expect(app.burst.started).toBe(1);
   const time = (node: string) => moved.filter(each => each.node.matches(node)).map(({ options }) => [options.delay, Number(options.delay) + Number(options.duration)])[0];
   expect(time(".dashboard-shell")).toEqual([60, 480]);
   // All of the content is there when the star has burst.
@@ -115,6 +130,31 @@ test("the first time a star bursts over it: made before the window is shown, and
   expect(app.called.at(-1)).toBe("terminals_settled");
   expect(app.burst.ended).toBe(0);
   still();
+});
+
+test("whatever fails or never answers, the page can be seen in the end", async () => {
+  // The app cannot show the window. Its timer does.
+  app.answers.terminals_show = new Error("no window");
+  const { enter } = await load();
+  void enter();
+  await settle(1500);
+  expect(app.called.at(-1)).toBe("terminals_settled");
+  still();
+  // Nobody sees the window, so it draws no frames.
+  document.body.dataset.unseen = "";
+  app.answers.terminals_show = undefined;
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  void enter();
+  await settle(2000);
+  still();
+});
+
+test("the first picture is empty before any script runs, and without one it does not stay so", () => {
+  expect(readFileSync("terminals.html", "utf8")).toContain("<body data-unseen>");
+  const css = readFileSync("src/stage.css", "utf8");
+  // Not hidden: the terminals need their size and the keyboard.
+  expect(css).toContain("body[data-unseen] .dashboard-shell { opacity: 0; animation: seen 0s 3s forwards; }");
+  expect(css).toContain("@keyframes seen { to { opacity: 1; } }");
 });
 
 test("without its star the page opens all the same", async () => {
@@ -208,6 +248,7 @@ test("a refused way back leaves the entrance alone", async () => {
 
 test("a way back that fails says so and keeps the page", async () => {
   app.answers.terminals_leave = new Error("no window");
+  document.body.removeAttribute("data-unseen");
   const { leave } = await load();
   await expect(leave()).rejects.toThrow("no window");
   still();

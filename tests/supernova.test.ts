@@ -33,6 +33,7 @@ function play(ms: number, each = 1000 / 60): void {
     for (const callback of due) callback(now);
   }
 }
+const begin = () => { const star = supernova(host); star.start(); return star; };
 async function finished(done: Promise<void>): Promise<boolean> {
   let over = false;
   void done.then(() => { over = true; });
@@ -67,7 +68,7 @@ afterEach(() => {
 });
 
 test("it plays once over the page, then nothing of it is left", async () => {
-  const { done } = supernova(host);
+  const { done } = begin();
   expect(canvas()!.getAttribute("aria-hidden")).toBe("true");
   play(1000);
   expect(card!.draws).toBeGreaterThan(50);
@@ -80,8 +81,32 @@ test("it plays once over the page, then nothing of it is left", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("it is made before anyone can see it, and does not begin until it is told", async () => {
+  const star = supernova(host);
+  const { draws } = card!;
+  expect(frames.size).toBe(0);
+  now += 900;
+  star.start();
+  star.start();
+  play(1000);
+  expect(card!.draws).toBeGreaterThan(draws + 50);
+  // None of its time was lost while it waited.
+  expect(await finished(star.done)).toBe(false);
+  play(400);
+  expect(await finished(star.done)).toBe(true);
+});
+
+test("ended before it began, it is gone at once and does not begin any more", async () => {
+  const star = supernova(host);
+  star.end();
+  expect(await finished(star.done)).toBe(true);
+  expect(canvas()).toBeNull();
+  star.start();
+  expect(frames.size).toBe(0);
+});
+
 test("a key ends it with a short fade and still reaches the page", async () => {
-  const { done } = supernova(host);
+  const { done } = begin();
   play(300);
   const heard = vi.fn();
   document.body.addEventListener("keydown", heard, { once: true });
@@ -96,12 +121,12 @@ test("a key ends it with a short fade and still reaches the page", async () => {
 });
 
 test("a click ends it too, and so does the page", async () => {
-  const clicked = supernova(host);
+  const clicked = begin();
   play(300);
   document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   play(150);
   expect(await finished(clicked.done)).toBe(true);
-  const ended = supernova(host);
+  const ended = begin();
   play(300);
   ended.end();
   ended.end();
@@ -111,7 +136,7 @@ test("a click ends it too, and so does the page", async () => {
 });
 
 test("the key that opened the window, still held, does not end it", async () => {
-  const { done } = supernova(host);
+  const { done } = begin();
   press("Enter", { repeat: true });
   play(300);
   expect(await finished(done)).toBe(false);
@@ -126,7 +151,7 @@ test.each([
   ["the card is far too slow", () => { card!.cost = () => 90; }],
 ])("the page appears without it when %s", async (_, break_) => {
   break_();
-  const { done, end } = supernova(host);
+  const { done, end } = begin();
   expect(await finished(done)).toBe(true);
   expect(canvas()).toBeNull();
   expect(frames.size).toBe(0);
@@ -135,24 +160,24 @@ test.each([
 });
 
 test("a slow card draws a quarter of the pixels, and a fast one all of them", () => {
-  const fast = supernova(host);
+  const fast = begin();
   expect(canvas()!.width).toBe(1280);
   fast.end();
   play(200);
   card!.cost = width => width > 640 ? 22 : 6;
-  supernova(host);
+  begin();
   expect([canvas()!.width, canvas()!.height]).toEqual([640, 400]);
 });
 
 test("a card that is far too slow is never asked for the whole picture", () => {
   const widths: number[] = [];
   card!.cost = width => { widths.push(width); return 90; };
-  supernova(host);
+  begin();
   expect(widths).toEqual([640, 640]);
 });
 
 test("one long frame does not skip the burst, and many end it", async () => {
-  const { done } = supernova(host);
+  const { done } = begin();
   play(200);
   play(900, 900);
   expect(await finished(done)).toBe(false);
@@ -164,7 +189,7 @@ test("one long frame does not skip the burst, and many end it", async () => {
 });
 
 test("a lost graphics card ends it at once", async () => {
-  const { done } = supernova(host);
+  const { done } = begin();
   play(300);
   canvas()!.dispatchEvent(new Event("webglcontextlost"));
   expect(await finished(done)).toBe(true);
@@ -173,7 +198,7 @@ test("a lost graphics card ends it at once", async () => {
 });
 
 test("a window nobody sees draws no frames, and the show still ends", async () => {
-  const { done } = supernova(host);
+  const { done } = begin();
   vi.advanceTimersByTime(4000);
   expect(await finished(done)).toBe(true);
   expect(canvas()).toBeNull();
@@ -181,14 +206,14 @@ test("a window nobody sees draws no frames, and the show still ends", async () =
 
 test("with reduced motion it draws nothing", async () => {
   motion = false;
-  const { done } = supernova(host);
+  const { done } = begin();
   expect(await finished(done)).toBe(true);
   expect(canvas()).toBeNull();
   expect(HTMLCanvasElement.prototype.getContext).not.toHaveBeenCalled();
 });
 
 test("asked for twice it plays once", async () => {
-  const first = supernova(host), second = supernova(host);
+  const first = begin(), second = begin();
   expect(host.querySelectorAll("canvas")).toHaveLength(1);
   expect(second.done).toBe(first.done);
   play(1500);
