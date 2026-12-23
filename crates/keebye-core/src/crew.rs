@@ -13,6 +13,7 @@ use crate::autonomy::Agent;
 pub enum CrewId {
     Lookout,
     Reader,
+    Planner,
 }
 
 /// What an agent may do in a terminal. None of them switches its own safety
@@ -65,6 +66,15 @@ pub const CREW: &[Member] = &[
         checked: "Every problem names its place and a way to see it yourself.",
         instructions: include_str!("crew/reader.md"),
     },
+    Member {
+        id: CrewId::Planner,
+        name: "Planner",
+        line: "Turns a spoken idea into one page and asks first.",
+        agents: BOTH,
+        only_reads: true,
+        checked: "Every step says how we know that it is done, and you agreed.",
+        instructions: include_str!("crew/planner.md"),
+    },
 ];
 
 pub fn member(id: CrewId) -> &'static Member {
@@ -99,7 +109,7 @@ mod tests {
             .iter()
             .map(|member| serde_json::to_value(member.id).unwrap())
             .collect();
-        assert_eq!(ids, ["lookout", "reader"]);
+        assert_eq!(ids, ["lookout", "reader", "planner"]);
     }
 
     #[test]
@@ -113,7 +123,7 @@ mod tests {
     #[test]
     fn a_member_that_only_reads_never_gets_more() {
         for wanted in [Access::Read, Access::Ask, Access::Auto] {
-            for id in [CrewId::Lookout, CrewId::Reader] {
+            for id in [CrewId::Lookout, CrewId::Reader, CrewId::Planner] {
                 assert_eq!(member(id).access(wanted), Access::Read);
             }
         }
