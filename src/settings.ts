@@ -7,7 +7,8 @@ import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { checkPermissions } from "./permissions";
-import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
+import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount } from "./dashboard";
+import { isPro, mayRunTasks } from "./pro";
 import { wireDictationCheck } from "./dictation-check";
 import { historyProblem } from "./history-problem";
 import { FormError, createSnippetEditor } from "./voice-snippets";
@@ -287,7 +288,7 @@ function renderAccount(auth: AuthState): void {
   renderHomeAccount(auth, account.paymentDue(auth));
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
-  const coding = (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required;
+  const coding = mayRunTasks(auth);
   factory.setAccount(owner, coding);
   invite.setAccount(owner);
   tasks.setAccount(owner, coding);

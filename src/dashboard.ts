@@ -3,6 +3,7 @@ import { afterPress, released } from "./press";
 import { canaryLabel, isCanary } from "./canary";
 import { correctionButton, syncCorrectionSession } from "./correction";
 import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
+import { isPro } from "./pro";
 import { appName } from "./app-name";
 import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAltGr, shortcutOrder, tapStopHint } from "./factory-route";
 import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
@@ -220,7 +221,7 @@ async function refreshSavedSummary(): Promise<void> {
 export interface HomeAuth {
   authenticated: boolean;
   session_revision?: number;
-  capabilities?: { canary: boolean; cloudStt?: boolean };
+  capabilities?: { canary: boolean; cloudStt?: boolean; aiFactory?: boolean };
   user: { name: string | null } | null;
   entitlement: { status: string } | null;
   premium_verification_required?: boolean;
@@ -228,14 +229,6 @@ export interface HomeAuth {
   /** The backend's own wording for the plan, e.g. "Pro (dev)". */
   plan_label?: string | null;
 }
-
-/** Whether the account has Pro, verified or not. The backend's plan label
- * decides when it sends one ("Pro (dev)" has no Pro entitlement). */
-export const isPro = (auth: HomeAuth): boolean => {
-  if (!auth.authenticated) return false;
-  const label = auth.plan_label?.trim();
-  return label ? /^pro\b/i.test(label) : auth.entitlement?.status === "pro";
-};
 
 /** Many accounts store the name in lower case. Any other spelling is the user's own. */
 const displayName = (name: string): string => name !== name.toLocaleLowerCase() ? name
