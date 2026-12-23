@@ -44,7 +44,6 @@ beforeEach(() => {
     get_settings: () => structuredClone(backend),
     set_settings: ({ new: next }) => { backend = structuredClone(next); },
     auth_get_state: () => auth("free", FREE),
-    referral_info: () => ({ link: "https://keebye.com/r/ada42", invited: 3, poc: true }),
     supported_targets: () => ({ terminals: ["Terminal", "iTerm2"], agents: ["claude", "codex"] }),
     tasks_agents: () => ({ claude: true, codex: false, chosen: "auto", using: "claude" }),
     dictation_availability: () => ({ available: true, reason: "ready" }),
@@ -539,49 +538,21 @@ test("Free users see the upgrade card; See plans opens pricing; Pro users see a 
   expect(el("upgrade-card").hidden).toBe(false); expect(el("sidebar-plan").textContent).toBe("Free");
 });
 
-// --- Refer -------------------------------------------------------------------
+// --- Invite friends ------------------------------------------------------------
 
-test("the invite preview is labelled, allows copying and locks the page behind it", async () => {
+test("Invite friends is a page of its own, found in the sidebar and by search, and asks the server nothing", async () => {
   await boot();
-  expect(el("refer-open").hidden).toBe(false);
-  expect(el("refer-open").getAttribute("aria-labelledby")).toBe("refer-label");
-  expect(el("refer-label").textContent).toBe("Invite friends · Preview");
-  expect(el("refer-dialog").hidden).toBe(true);
-  el("refer-open").click(); await settle();
-  expect(el("refer-dialog").hidden).toBe(false);
-  expect(document.querySelector<HTMLElement>("main.page")!.inert).toBe(true);
-  expect(el("refer-title").textContent).toBe("Invite friends");
-  expect(el("refer-link").value).toBe("https://keebye.com/r/ada42");
-  expect(el("refer-terms").hidden).toBe(true);
-  expect(document.querySelector<HTMLElement>(".refer-steps")!.hidden).toBe(true);
-  expect(el("refer-dialog").hasAttribute("aria-describedby")).toBe(false);
-  expect(el("refer-preview").hidden).toBe(false);
-  el("refer-copy").click(); await settle();
-  expect(clipboard).toHaveBeenCalledWith("https://keebye.com/r/ada42");
-  expect(el("refer-copy").textContent).toBe("Copied");
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-  expect(el("refer-dialog").hidden).toBe(true);
-  expect(document.querySelector<HTMLElement>("main.page")!.inert).toBe(false);
-  expect(document.activeElement?.id).toBe("refer-open");
-});
-
-test("a live referral programme shows its terms and steps, and the entry hides quietly without the command", async () => {
-  replies.referral_info = () => ({ link: "https://keebye.com/r/x", invited: 0, poc: false });
-  await boot();
-  expect(el("refer-open").getAttribute("aria-labelledby")).toBe("refer-label");
-  expect(el("refer-label").textContent).toBe("Get a free month");
-  el("refer-open").click(); await settle();
-  expect(el("refer-preview").hidden).toBe(true);
-  expect(el("refer-title").textContent).toBe("Refer and earn");
-  expect(el("refer-terms").hidden).toBe(false);
-  expect(el("refer-dialog").textContent).toContain("They get a free month of Pro, you get a free month when they dictate 2,000 words");
-  expect(el("refer-dialog").getAttribute("aria-describedby")).toBe("refer-terms");
-  vi.resetModules(); document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
-  delete replies.referral_info;
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  await boot();
-  expect(el("refer-open").hidden).toBe(true);
-  expect(error.mock.calls.flat().join(" ")).not.toContain("referral_info");
+  el("tab-invite").click(); await settle();
+  expect(el("panel-invite").hidden).toBe(false); expect(el("context-title").textContent).toBe("Invite friends");
+  expect(el("invite-hint").textContent).toMatch(/^Click into the text, hold .+ and say it in your own words\.$/);
+  expect(ipc.invoke.mock.calls.map(([command]) => command)).not.toContain("referral_info");
+  el("tab-home").click(); findSetting("invite"); await settle();
+  expect(el("panel-invite").hidden).toBe(false); expect(document.activeElement).toBe(el("invite-text"));
+  const words = el<HTMLTextAreaElement>("invite-text");
+  const first = words.value;
+  words.value = "Only from Ada"; words.dispatchEvent(new Event("input", { bubbles: true }));
+  events["auth-state-changed"]({ payload: { authenticated: false, user: null, entitlement: null } }); await settle();
+  expect(words.value).toBe(first);
 });
 
 // --- Integrations --------------------------------------------------------------

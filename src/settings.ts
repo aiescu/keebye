@@ -14,7 +14,7 @@ import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
 import { createAccount } from "./account";
-import { wireRefer } from "./refer";
+import { createInvite } from "./refer";
 import { wireSearch } from "./search";
 import { LANGUAGES, speechLanguage } from "./onboarding-data";
 import { isCanary, type CanaryEngine } from "./canary";
@@ -251,6 +251,7 @@ interface AuthState {
 let capabilities: { canary: boolean; localLlm: boolean; cloudStt?: boolean } = { canary: false, localLlm: false };
 const cloudOption = document.querySelector('#stt-engine option[value="cloud"]') as HTMLOptionElement;
 let premiumVerificationRequired = false;
+const invite = createInvite(() => pending ? formatHotkey(pending) : "your key");
 const account = createAccount(message => flash(message, true), () => void loadAccount());
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
@@ -282,6 +283,7 @@ function renderAccount(auth: AuthState): void {
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
   factory.setAccount(owner);
+  invite.setAccount(owner);
   tasks.setAccount(owner, (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required);
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
   account.render(auth, isPro(auth));
@@ -1905,6 +1907,7 @@ async function boot(): Promise<void> {
       if (id === "tab-dictionary") refreshDictionary();
       if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }
       if (id === "tab-account") account.opened();
+      if (id === "tab-invite") invite.opened();
     })],
     ["updates", wireUpdates],
     ["voice", wireVoice],
@@ -1926,7 +1929,6 @@ async function boot(): Promise<void> {
     ["integrations", integrations.wire],
     ["languages", wireLanguages],
     ["setup", wireSetup],
-    ["refer", wireRefer],
     ["search", wireSearch],
   ];
   const broken: string[] = [];

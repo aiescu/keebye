@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/src/factory.css" />
     <link rel="stylesheet" href="/src/stage.css" />
     <link rel="stylesheet" href="/src/account.css" />
+    <link rel="stylesheet" href="/src/refer.css" />
     <title>Keebye</title>
     <script type="module" src="/src/settings.ts" defer></script>
   </head>
@@ -18,7 +19,7 @@
             <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close dashboard" data-hover="Close this window. Keebye keeps running in the menu bar." data-hover-windows="Close this window. Keebye keeps running in the tray."><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize dashboard" data-hover="Put this window in the Dock" data-hover-windows="Minimize this window to the taskbar"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize dashboard" data-hover="Make this window fill the screen"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
             <button type="button" id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar" data-hover="Show only icons in the sidebar" aria-expanded="true" aria-controls="dashboard-sidebar"><span class="glyph g-sidebar" aria-hidden="true"></span></button>
           </header>
-          <nav class="tabs" role="tablist" aria-label="Dashboard" aria-orientation="vertical" aria-owns="tab-account">
+          <nav class="tabs" role="tablist" aria-label="Dashboard" aria-orientation="vertical" aria-owns="tab-invite tab-account">
             <button type="button" id="tab-home" role="tab" aria-label="Home" aria-controls="panel-home" aria-selected="true" tabindex="0" data-hover="Your shortcut, speech status and today’s dictations"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
             <button type="button" id="tab-insights" role="tab" aria-label="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1" data-hover="Your words, pace and streak from the last 30 days"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
             <button type="button" id="tab-factory" role="tab" aria-label="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge" data-hover="Turn speech into drafts and coding tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
@@ -33,7 +34,7 @@
               <p id="upgrade-text" class="upgrade-text"></p>
               <button type="button" id="upgrade-plans" class="pill-button" data-hover="Opens the Keebye price list in your browser">See plans</button>
             </section>
-            <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden data-hover="Shows your personal invite link to copy"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
+            <button type="button" id="tab-invite" class="refer-open" role="tab" aria-label="Invite friends" aria-controls="panel-invite" aria-selected="false" tabindex="-1" data-hover="A message about Keebye that you send yourself"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label">Invite friends</span></button>
             <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and your sign-in"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
           </div>
         </aside>
@@ -509,6 +510,25 @@
           </section>
         </div>
 
+        <!-- Invite friends -->
+        <div id="panel-invite" role="tabpanel" aria-labelledby="tab-invite" tabindex="0" hidden>
+          <header class="invite-head"><h1 class="display">Who might like it too?</h1><p>Send them a few words of your own. Keebye sends nothing by itself.</p></header>
+          <section class="invite" aria-label="Your invitation">
+            <div class="invite-sky">
+              <div id="invite-wave"></div>
+              <p>Your message, one bar for every word</p>
+              <div class="invite-link"><strong>keebye.com</strong><button id="invite-link" type="button" class="pill-button" data-hover="Copies https://keebye.com">Copy link</button></div>
+            </div>
+            <div class="invite-paper">
+              <label for="invite-text" class="visually-hidden">Your message</label>
+              <textarea id="invite-text" dir="auto" maxlength="1500" aria-describedby="invite-hint"></textarea>
+              <p id="invite-hint" class="hint"></p>
+              <div class="invite-actions"><button id="invite-copy" type="button" class="primary" data-hover="Copies the message with the link">Copy message</button><button id="invite-mail" type="button" class="pill-button" data-hover="Opens your mail app with this message">Mail</button><button id="invite-messages" type="button" class="pill-button" data-mac-only data-hover="Opens Messages and copies this message">Messages</button><button id="invite-reset" type="button" class="quiet" hidden data-hover="Brings back the message you started with">Use the first message</button></div>
+              <p id="invite-status" class="hint" role="status"></p>
+            </div>
+          </section>
+        </div>
+
         <!-- Account -->
         <div id="panel-account" role="tabpanel" aria-labelledby="tab-account" tabindex="0" hidden>
           <div id="account-storage-error" class="account-notice" role="alert" hidden><p id="account-storage-message"></p><button id="storage-sign-out" type="button" class="pill-button" data-hover="Removes the sign-in from this computer">Sign out</button></div>
@@ -578,21 +598,6 @@
           </footer>
         </div>
       </dialog>
-
-      <div id="refer-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="refer-title" hidden>
-        <div class="modal-backdrop" data-close></div>
-        <div class="modal-card">
-          <button type="button" id="refer-close" class="icon-button modal-close" aria-label="Close" data-close data-hover="Closes this window without copying"><span class="glyph g-close" aria-hidden="true"></span></button>
-          <span id="refer-preview" class="preview-badge" hidden>Preview</span>
-          <h2 id="refer-title" class="display">Invite friends</h2>
-          <p id="refer-terms" class="refer-terms" hidden>They get a free month of Pro, you get a free month when they dictate 2,000 words.</p>
-          <ol class="refer-steps" aria-label="How it works" hidden><li>Share your link</li><li>They get a month of Pro</li><li>You get a month once they dictate 2,000 words</li></ol>
-          <label for="refer-link" class="set-label">Your invite link</label>
-          <div class="copy-field"><input id="refer-link" readonly /><button type="button" id="refer-copy" class="primary" data-hover="Copies the link. Keebye does not send it to anyone.">Copy</button></div>
-          <p id="refer-invited" class="hint"></p>
-          <p id="refer-status" class="status" role="status" aria-live="polite"></p>
-        </div>
-      </div>
     </div>
   </body>
 </html>

@@ -87,7 +87,7 @@ test('without the names in the sidebar the hover text says which page it is', as
   expect(el('sidebar-toggle').dataset.hover).toBe('Show only icons in the sidebar');
   el('sidebar-toggle').click();
   expect(el('tab-insights').dataset.hover).toBe('Insights. Your words, pace and streak from the last 30 days');
-  expect(el('refer-open').dataset.hover).toBe('Invite friends. Shows your personal invite link to copy');
+  expect(el('tab-invite').dataset.hover).toBe('Invite friends. A message about Keebye that you send yourself');
   expect(el('sidebar-toggle').dataset.hover).toBe('Show the page names');
   el('sidebar-toggle').click();
   expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
@@ -395,7 +395,7 @@ test('the window bar owns the collapse control and the profile is the only Accou
   expect(el('sidebar-toggle').closest('.window-bar')).not.toBeNull();
   expect(document.querySelector('.context-bar #sidebar-toggle')).toBeNull();
   expect(document.querySelector('.tabs #tab-account')).toBeNull();
-  expect(document.querySelector('.tabs')?.getAttribute('aria-owns')).toBe('tab-account');
+  expect(document.querySelector('.tabs')?.getAttribute('aria-owns')).toBe('tab-invite tab-account');
   expect(el('tab-account').classList.contains('sidebar-account')).toBe(true);
   expect(document.querySelectorAll('[aria-controls="panel-account"]')).toHaveLength(1);
   el('tab-account').click();

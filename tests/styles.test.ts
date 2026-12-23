@@ -32,8 +32,7 @@ test("setup has the same switches as the app", () => {
 });
 test("every scrim covers the window's own border and has its corners", () => {
   const css = read("settings.css");
-  expect(rule(css, ".modal-backdrop { position")).toContain("position: fixed");
-  expect(rule(css, 'body:not([data-maximized="true"]) :is(.correction-backdrop')).toContain(".modal-backdrop");
+  expect(rule(css, 'body:not([data-maximized="true"]) .correction-backdrop {')).toContain("border-radius: 16px");
 });
 test("a dictated app's hidden name leaves no speck beside its icon", () => {
   expect(rule(read("settings.css"), ".recent-app {")).toMatch(/gap: [1-9]/);
@@ -146,11 +145,11 @@ test("the notes of an update keep their lines", () => {
 test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
   const css = read("settings.css"), correction = read("correction.css");
   const scrim = /background: #\w+;/.exec(rule(correction, ".correction::backdrop"))![0];
-  for (const name of ["#dictation-check::backdrop {", ".modal-backdrop { position"]) expect(rule(css, name)).toContain(scrim);
+  expect(rule(css, "#dictation-check::backdrop {")).toContain(scrim);
   expect(rule(css, "#dictation-check::backdrop {")).toContain("backdrop-filter: none");
   for (const look of ["border-radius: var(--radius-lg)", "box-shadow: var(--shadow-pop)"]) {
     expect(correction).toContain(look);
-    for (const name of ["#dictation-check {", ".modal-card {"]) expect(rule(css, name)).toContain(look);
+    expect(rule(css, "#dictation-check {")).toContain(look);
   }
 });
 test("small texts on a coloured ground stay readable", () => {

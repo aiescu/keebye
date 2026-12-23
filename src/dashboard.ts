@@ -629,8 +629,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   byId("home-status-action").addEventListener("keydown", preventHeldActivation);
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
-  const railTexts = [...tabs, byId("refer-open")].map(button =>
-    [button, button.getAttribute("aria-label") ?? "Invite friends", button.dataset.hover ?? ""] as const);
+  const railTexts = tabs.map(button => [button, button.getAttribute("aria-label") ?? "", button.dataset.hover ?? ""] as const);
   let collapsed = false;
   try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
   const renderCollapse = (animate = false) => {
