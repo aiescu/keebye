@@ -175,6 +175,28 @@ test("the first picture is empty before any script runs, and without one it does
   expect(css).toContain("@keyframes seen { to { opacity: 1; } }");
 });
 
+test("what cannot be seen cannot be pressed", async () => {
+  const { enter, leave } = await load();
+  const ground = () => document.querySelector<HTMLElement>(".stage-cover")!;
+  const pressed = () => getComputedStyle(ground()).pointerEvents !== "none";
+  void enter();
+  await settle(150);
+  expect(pressed()).toBe(true);
+  // The terminal keeps the keyboard.
+  const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  ground().dispatchEvent(press);
+  expect(press.defaultPrevented).toBe(true);
+  // The content fades in now, the arrow back too.
+  await settle(150);
+  expect(pressed()).toBe(false);
+  await settle(1000);
+  still();
+  void leave();
+  await settle(10);
+  expect(pressed()).toBe(true);
+  expect(readFileSync("src/stage.css", "utf8")).not.toMatch(/\.stage-cover \{[^}]*pointer-events/);
+});
+
 test("the ground keeps its line around it in forced colors, which have no gradients", () => {
   expect(readFileSync("src/stage.css", "utf8")).toContain("@media (forced-colors: active) { .stage-cover { background: CanvasText; } }");
 });

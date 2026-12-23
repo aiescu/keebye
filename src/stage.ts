@@ -59,6 +59,8 @@ function cover(): { frame: HTMLElement; ground: HTMLElement } {
     frame = document.createElement("div");
     frame.className = "stage-cover";
     frame.append(document.createElement("div"));
+    // It takes the clicks for what nobody can see, but not the keyboard.
+    frame.addEventListener("mousedown", event => event.preventDefault());
     shell().append(frame);
   }
   return { frame, ground: frame.firstElementChild as HTMLElement };
@@ -127,6 +129,8 @@ export async function enter(styled?: Promise<unknown>): Promise<void> {
   if (mine !== run) return;
   if (moves) {
     burst?.start();
+    const over = cover().frame;
+    setTimeout(() => { over.style.pointerEvents = "none"; }, COME.delay);
     await move(whole, false, OPEN, COME);
     if (mine !== run) return;
   }
