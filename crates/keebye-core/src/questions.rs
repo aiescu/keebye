@@ -243,7 +243,14 @@ fn offers(words: &[Word]) -> bool {
             && empty(words[..i].last())
             && empty(words.get(i + 1));
         let here = words_at(words, i) + " ";
-        title || OFFERS.iter().any(|offer| here.starts_with(offer))
+        // "There are two options", "Here are a few ways"
+        let several = SHOWN.iter().any(|shown| {
+            here.strip_prefix(shown).is_some_and(|what| {
+                let mut what = what.split(' ').take(3);
+                what.any(|word| matches!(word, "ways" | "options" | "approaches"))
+            })
+        });
+        title || several || OFFERS.iter().any(|offer| here.starts_with(offer))
     })
 }
 
@@ -265,6 +272,9 @@ const SIGN_OFFS: &[&str] = &[
     "whether you need anything",
 ];
 
+/// Before the ways or options that an answer offers.
+const SHOWN: &[&str] = &["there are ", "here are ", "i see ", "i found ", "i have "];
+
 const OFFERS: &[&str] = &[
     "i suggest ",
     "i'd suggest ",
@@ -279,10 +289,6 @@ const OFFERS: &[&str] = &[
     "the plan is ",
     "of the plan ",
     "about the plan ",
-    "i see two ways ",
-    "i see two options ",
-    "i found two ways ",
-    "there are two ways ",
     "option 1 ",
     "option a ",
 ];
@@ -534,6 +540,10 @@ mod tests {
             "Here's the plan:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
             "## Plan\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
             "I see two ways: refresh early, or retry once. Let me know what you think.",
+            "There are two options:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "Here are the options:\n\n1. Refresh early.\n2. Retry once.\n\nLet me know what you think.",
+            "There are a few ways to fix this. Refresh early, or retry once. Let me know your thoughts.",
+            "I found three possible approaches. Let me know what you think.",
             "I'd suggest to drop the old table. Let me know what you think.",
             "I recommend option B. Let me know your thoughts.",
             "The old table is still there. Let me know what you think and I'll go on.",
