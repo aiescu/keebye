@@ -341,7 +341,7 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
 @media (max-width: 1279px) { .term-summary { display: none; } }
 @media (max-width: 959px) {
   .term-bar { --voice: 128px; }
-  button.term-action.primary { width: 34px; padding: 0; justify-content: center; }
+  button.term-action.primary { width: 30px; padding: 0; justify-content: center; }
   .term-action .term-action-text { display: none; }
 }
 @media (max-width: 560px) {
