@@ -428,7 +428,7 @@ function renderMicrophone(): void {
   write($("perm-mic-ok"), reading?.state === "heard" ? "Works" : isWindows() && !reading ? "On first use" : "Allowed");
 }
 
-/** The drawn voice line follows the real voice while the page listens. */
+/** The drawn voice line and the tile follow the real voice while the page listens. */
 const drawnBars = [...document.querySelectorAll<SVGPathElement>("#ob-sky .ob-sound path")]
   .map(bar => ({ bar, shape: bar.getAttribute("d")!, x: /^M([\d.]+)/.exec(bar.getAttribute("d")!)![1] }));
 let voice: number[] = [];
@@ -444,6 +444,7 @@ function drawVoice(level?: number): void {
     });
   }
   $("ob-sky").classList.toggle("is-live", voice.length > 0);
+  $("perm-mic").style.setProperty("--level", (voice[voice.length - 1] ?? 0).toFixed(2));
 }
 
 /** Listen while the page shows and the window has the focus: the app lets go

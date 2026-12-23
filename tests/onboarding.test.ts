@@ -691,6 +691,7 @@ describe("the microphone", () => {
       const drawn = last();
       hear({ name: "USB Audio", level: 0.2, state: "heard" });
       expect(last() === drawn).toBe(reduce);
+      expect(Number($("#perm-mic").style.getPropertyValue("--level")) > 0.5).toBe(!reduce);
       await clickNext();
       expect(last()).toBe(drawn);
     }
