@@ -33,6 +33,7 @@ mod terminal;
 mod tree;
 
 pub use keebye_core::crew::Access;
+pub use keebye_core::run_record::{Entry as LogEntry, Event};
 
 use clock::{Clock, Moment};
 use launch::{Launch, Place};
@@ -55,31 +56,6 @@ const MAX_INPUT: usize = 1024 * 1024;
 const MAX_REPEATS: u32 = 50;
 /// Until the next look at a terminal where one has failed.
 const AFTER_A_PANIC: Duration = Duration::from_secs(10);
-
-/// What autonomous mode did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Event {
-    Limit,
-    Continued,
-    Repeated,
-    /// The terminal did not take what it wanted to send.
-    NotSent,
-    /// It may have taken it, or a part of it.
-    Uncertain,
-    NeedsYou,
-    Finished,
-    Stopped,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct LogEntry {
-    /// Unix milliseconds.
-    pub at: i64,
-    pub what: Event,
-    /// When the limit resets, in Unix seconds.
-    pub until: Option<i64>,
-}
 
 /// A prompt that has not arrived, or perhaps not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

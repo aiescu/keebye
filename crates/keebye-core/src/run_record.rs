@@ -24,6 +24,10 @@ pub enum Event {
     Limit,
     Continued,
     Repeated,
+    /// The terminal did not take what it wanted to send.
+    NotSent,
+    /// It may have taken it, or a part of it.
+    Uncertain,
     NeedsYou,
     Finished,
     CheckPassed,
