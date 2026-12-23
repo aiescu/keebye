@@ -74,7 +74,7 @@ function renderHeatmap(all: InsightsDay[]): void {
     cell.dataset.level = String(heatLevel(day.words, max));
     if (day.date === today) cell.dataset.today = "true";
     const when = dayFormat.format(date);
-    cell.title = `${when}: ${day.words.toLocaleString()} words, ${day.dictations.toLocaleString()} ${day.dictations === 1 ? "dictation" : "dictations"}`;
+    cell.title = `${when}: ${day.words.toLocaleString()} ${day.words === 1 ? "word" : "words"}, ${day.dictations.toLocaleString()} ${day.dictations === 1 ? "dictation" : "dictations"}`;
     cell.setAttribute("role", "listitem");
     cell.setAttribute("aria-label", cell.title);
     cells.push(cell);

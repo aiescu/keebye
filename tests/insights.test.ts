@@ -106,6 +106,12 @@ test("a day with no words, an unknown speed and a one-day streak read naturally"
   expect([...document.querySelectorAll<HTMLElement>(".heat-cell")].every(cell => cell.dataset.level === "0")).toBe(true);
 });
 
+test("a day with a single word says so", async () => {
+  reply = () => stats({ days: days(() => 1) });
+  await openInsights();
+  expect(document.querySelector(".heat-cell")!.getAttribute("aria-label")).toMatch(/: 1 word, /);
+});
+
 test.each([
   ["an older backend without the command", () => { throw "Command insights_stats not found"; }],
   ["an unreadable reply", () => ({ words_total: "many" })],
