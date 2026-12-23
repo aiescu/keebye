@@ -45,7 +45,7 @@
 
 ## Watch the 2-minute demo
 
-A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by voice.
+A walkthrough of setup, the dashboard, local AI polish and starting an agent by voice.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=M7VKhFTTMXw">
@@ -76,7 +76,7 @@ With the Factory preset, hold **Right Option** then **Right Command** on Mac, or
 - **Give a coding agent instructions.** Dictate directly into its terminal, start an approved task with Claude Code or Codex, or [answer an agent’s questions by voice](docs/ask-by-voice.md).
 - **Translate into English.** Choose the language you speak in Canary. Switch between a translation and a transcript from the menu bar or Windows tray.
 - **Your vocabulary.** In Home or History, choose **Correct** on a recent dictation. Preview every match, copy the corrected text once or save the spelling to Dictionary. The original entry stays intact.
-- **A choice of local models.** In **Settings → Speech**, choose between three Parakeet builds on Free, or two Canary builds as well on Pro. The December 2026 versions install separately. You can switch back at any time. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
+- **A choice of local models.** In **Settings → Speech**, choose between three Parakeet builds on Free, or two Canary builds as well on Pro. The two versions from December 2026 install separately. You can switch back at any time. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
 - **Keep an encrypted local history.** Review up to 30 days of dictation text. You can turn off saving in Settings.
 
 See the [terminal and agent compatibility notes](docs/compatibility.md) for platform differences.
@@ -89,7 +89,7 @@ If you’re switching tools, start with the terms you dictate most often. Try th
 | --- | --- |
 | [Wispr Flow’s dictionary and corrections](https://docs.wisprflow.ai/articles/4052411709-Teach-Flow-your-words-with-the-dictionary) | Select **Correct** in a recent dictation. Save an unusual spelling after checking its preview. |
 | [Superwhisper’s vocabulary and replacements](https://superwhisper.com/docs/get-started/interface-vocabulary) or [OpenWhispr’s dictionary and snippets](https://docs.openwhispr.com/guides/custom-dictionary) | Add the words you say and the exact replacement you want in **Dictionary**. Use a snippet for a longer passage. |
-| [Handy’s local Parakeet models](https://github.com/cjpais/Handy) | Compare Standard and December on your own recordings, then try dictating a task with its project and permissions visible. |
+| [Handy’s local Parakeet models](https://github.com/cjpais/Handy) | Compare **Parakeet Standard** and **Parakeet · Dec 2026** on your own recordings, then try dictating a task with its project and permissions visible. |
 
 [Recognition tests](docs/dictation-quality.md) compare specific speech models on shared audio. A desktop app may apply further corrections or formatting.
 
@@ -112,7 +112,7 @@ Open Keebye, sign in and choose your languages. Allow the microphone and grant A
 | Custom dictionary, snippets, encrypted history | Yes | Yes |
 | Paste reviewed drafts in ChatGPT or Claude | Yes | Yes |
 | Canary engine: 25 European languages, translation to English | | Yes |
-| Local AI cleanup | | Yes |
+| Local AI polish | | Yes |
 | Terminal mode and voice commands (on Windows, in terminals you open in Keebye) | | Yes |
 | Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
@@ -127,8 +127,8 @@ On public read speech, the three local models produced the following word error 
 | Model | English · 1,089 recordings | Romanian · 387 recordings |
 | --- | ---: | ---: |
 | Parakeet Standard | 2.54% | 20.88% |
-| Parakeet December | 2.33% | 13.40% |
-| Canary with the spoken language selected | 2.69% | 9.23% |
+| Parakeet · Dec 2026 | 2.33% | 13.40% |
+| Canary Multilingual with the spoken language selected | 2.69% | 9.23% |
 
 The [full results](docs/dictation-quality.md) include technical dictation, quiet speech and the effect of text cleanup. Read speech and spontaneous prompts differ. Check the words you care about before choosing a model.
 
