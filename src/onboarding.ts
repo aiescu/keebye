@@ -1,8 +1,9 @@
 // First-run onboarding: one focused step per screen.
 //
-//   languages → microphone → typing (Mac only) → shortcut
-//   → setup (machine + recommended models) → downloads → first dictation → done
+//   languages → microphone → typing (Mac only) → shortcut → first dictation → done
+//   beside it, for another speech model: setup (machine + models) → downloads
 //
+// The standard speech model downloads from the first Continue on.
 // Every step can be left and found again: a missing permission is asked for
 // where it is needed next. Returning users can get back to Settings during a
 // repair without enabling capture or changing any grants.
@@ -37,9 +38,11 @@ import { uiError } from "./ui-error";
 // A saved step number outlives a version, so the steps keep their places.
 const STEPS = ["languages", "microphone", "typing", "shortcut", "setup", "download", "try", "done"] as const;
 type StepId = (typeof STEPS)[number];
+/** Pages beside the path: only who wants another speech model sees them. */
+const BESIDE: readonly StepId[] = ["setup", "download"];
 /** The numbers of the steps a new user goes through, in order. Windows lets
  * an app type without asking. */
-const PATH = STEPS.flatMap((id, i) => id === "typing" && isWindows() ? [] : [i]);
+const PATH = STEPS.flatMap((id, i) => BESIDE.includes(id) || (id === "typing" && isWindows()) ? [] : [i]);
 const after = (index: number) => PATH.find(i => i > index) ?? PATH[PATH.length - 1];
 const before = (index: number) => PATH.filter(i => i < index).pop() ?? PATH[0];
 const STEP_NAMES: Record<StepId, string> = {
@@ -159,14 +162,27 @@ function showScrollHint(): void {
   if (more.textContent !== label) more.textContent = label;
 }
 
+/** Whether the page before was Downloads, which is beside the path. */
+let fromDownloads = false;
+/** Where Back leads. */
+function previous(): number {
+  if (STEPS[step] === "download") return STEPS.indexOf("setup");
+  if (STEPS[step] === "setup") return setupFrom ?? before(step);
+  return fromDownloads && STEPS[step] === "try" ? STEPS.indexOf("download") : before(step);
+}
+
 function show(index: number): void {
-  const to = PATH.includes(index) ? index : after(index);
+  const to = PATH.includes(index) || BESIDE.includes(STEPS[index]) ? index : after(index);
   // Which way the step slides in: CSS reads it from the stage.
   $("ob-stage").dataset.dir = to < step ? "back" : "forward";
-  if (to !== step) specs[STEPS[step]]?.leave?.();
+  if (to !== step) {
+    specs[STEPS[step]]?.leave?.();
+    fromDownloads = STEPS[step] === "download";
+  }
   step = to;
   const id = STEPS[step];
-  $("ob-progress").textContent = repairOnly ? "Restore access" : `${STEP_NAMES[id]} · ${PATH.indexOf(step) + 1} of ${PATH.length}`;
+  $("ob-progress").textContent = repairOnly ? "Restore access"
+    : BESIDE.includes(id) ? STEP_NAMES[id] : `${STEP_NAMES[id]}, ${PATH.indexOf(step) + 1} of ${PATH.length}`;
   $("ob-dots").hidden = repairOnly;
   $("ob-stage").scrollTop = 0;
   showRibbon(step >= STEPS.indexOf("shortcut") ? practiceExample(current) : undefined);
@@ -201,7 +217,7 @@ function wireNav(): void {
         show(STEPS.indexOf("shortcut"));
         return;
       }
-      if (button.dataset.action !== "permissions") { go(STEPS.indexOf("setup")); return; }
+      if (button.dataset.action !== "permissions") { openSetup(); return; }
       // Keep the saved step intact if granting access restarts the app.
       permissionReturn = step;
       checkAgain();
@@ -250,7 +266,9 @@ function wireNav(): void {
   $("ob-discard").addEventListener("click", () => {
     if (!$("ob-discard").hidden && !profileBusy) go(after(step));
   });
-  backBtn.addEventListener("click", () => { if (step > 0) go(before(step)); });
+  backBtn.addEventListener("click", () => {
+    if (step > 0) go(previous());
+  });
 }
 
 // --- 2. Microphone and typing ---------------------------------------------------------
@@ -1311,6 +1329,13 @@ function needsDownload(): { dictation: boolean; cleanup: boolean } {
   };
 }
 
+/** Where the page for another speech model was opened from. Back returns there. */
+let setupFrom: number | undefined;
+function openSetup(): void {
+  setupFrom = step;
+  go(STEPS.indexOf("setup"));
+}
+
 function wireSetup(): void {
   $("setup-cleanup").addEventListener("change", () => { pickedCleanup = true; renderNav(); });
   for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="setup-where"]')) {
@@ -1414,7 +1439,7 @@ function wireSetup(): void {
           ? [{ id: "cleanup" as const, model: "local_llm", title: "Cleanup", name: "Local AI polish", size: LLM_SIZE_MB * MB, state: (need.cleanup ? "waiting" : "ready") as DownloadState }]
           : []),
       ], setup.account, current);
-      go(after(step));
+      go(STEPS.indexOf("download"));
     },
   };
 }
@@ -1876,7 +1901,7 @@ function renderModel(entered = false): void {
 }
 
 function wireModel(): void {
-  $("try-choose").addEventListener("click", () => go(STEPS.indexOf("setup")));
+  $("try-choose").addEventListener("click", openSetup);
   document.querySelectorAll<HTMLElement>('[data-model-view] [data-part="act"]').forEach(button => button.addEventListener("click", () => {
     const item = speechRow();
     if (!item) return;

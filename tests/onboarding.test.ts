@@ -104,10 +104,10 @@ async function grantAndContinue() {
 }
 
 describe("step navigation", () => {
-  it("starts on the languages with eight progress dots and no Back", async () => {
+  it("starts on the languages with six progress dots and no Back", async () => {
     await boot();
     expect(visibleStep()).toBe("languages");
-    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(6);
     expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
     expect($("#ob-back").hidden).toBe(true);
     // No permission is needed to answer the first question.
@@ -201,10 +201,10 @@ describe("step navigation", () => {
   it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
     await boot();
     expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
-    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 8/);
+    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 6/);
     $("#ob-stage").scrollTop = 265;
     await clickNext();
-    expect($("#ob-progress").textContent).toMatch(/Microphone.*2 of 8/);
+    expect($("#ob-progress").textContent).toMatch(/Microphone.*2 of 6/);
     expect($("#ob-stage").scrollTop).toBe(0);
     expect(document.activeElement).toBe($("#t-microphone"));
     $("#ob-stage").scrollTop = 89;
@@ -1351,7 +1351,7 @@ describe("platform shortcuts and setup", () => {
 
   it("explains the Windows microphone prompt without offering macOS permissions", async () => {
     await windows(STEP.microphone);
-    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(7);
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(5);
     expect($("#perm-mic-btn").hidden).toBe(true);
     expect($("#perm-mic-ok").textContent).toMatch(/first use/i);
     expect(next().disabled).toBe(false);
@@ -2256,19 +2256,32 @@ describe("setup and downloads", () => {
     expect(calls.filter(name => name === "start_llm_download")).toHaveLength(1);
   });
 
-  it("Back from a resumed practice page shows the current engine and waits for explicit consent", async () => {
+  it("shows the current engine behind Choose another model and waits for explicit consent", async () => {
     await resume(december, 6);
     backend.stt_engine = "parakeet_fp32";
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_fp32" });
-    $("#ob-back").click(); await settle();
-    expect(visibleStep()).toBe("download");
-    const button = $<HTMLButtonElement>('[data-model="dictation"] .dl-retry');
-    expect(button.hidden).toBe(false);
-    expect(button.textContent).toMatch(/Download.*Parakeet Max/);
+    $("#try-choose").click(); await settle();
+    expect(visibleStep()).toBe("setup");
+    expect($("#setup-dictation-label").textContent).toContain("full precision");
+    expect(next().textContent).toBe("Download model");
     expect(calls).not.toContain("start_effective_model_download");
     expect(calls).not.toContain("start_llm_download");
-    button.click(); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("download");
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: "parakeet_fp32" });
+  });
+
+  it("keeps the pages for another model beside the path", async () => {
+    await resume(december, 3);
+    await clickNext();
+    // Nobody has to choose a model to reach the practice.
+    expect(visibleStep()).toBe("try");
+    $("#try-choose").click(); await settle();
+    expect($("#ob-progress").textContent).toBe("Speech");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("try");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
   });
 
   it("reconciles an older download plan on Back without reusing its consent", async () => {
