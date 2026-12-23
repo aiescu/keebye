@@ -103,7 +103,9 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   const member = () => offer().crew.find(one => one.id === picked("agent"));
   const agent = () => (member() ? doer.value : picked("agent") ?? "shell") as Agent;
   const access = () => (member()?.onlyReads ? "read" : picked("access") ?? "ask") as Wish["access"];
-  const background = () => !member() && agent() !== "shell" && owner.tasks() && picked("how") === "background";
+  /** Set for a hand-over: the agent that waited stops once another one is at its work. */
+  let whenOpened: (() => void) | undefined;
+  const background = () => !whenOpened && !member() && agent() !== "shell" && owner.tasks() && picked("how") === "background";
   const chosen = () => offer().projects.find(p => p.id === project.value);
   const many = () => member() ? 1 : Math.min(room(), Math.max(1, Math.round(Number(count.value)) || 1));
 
@@ -178,7 +180,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       input.disabled = busy || !here;
       write(input.parentElement!.querySelector("small")!, here ? "" : "Not installed");
     }
-    el("new-how").hidden = shell || !!one || !owner.tasks();
+    el("new-how").hidden = shell || !!one || !!whenOpened || !owner.tasks();
     write(el("new-how-hint"), task ? "You read its steps and its answer." : "You see its screen and can type.");
     el("new-with").hidden = !one;
     if (one) write(el("new-reads"), `${one.job}. ${one.onlyReads ? "Only reads" : "Edits files"}.`);
@@ -224,7 +226,6 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     } catch (error) { write(el("new-error"), uiError(error)); }
   }
 
-  let whenOpened: (() => void) | undefined;
   async function start(): Promise<void> {
     if (busy || submit.disabled) return;
     write(el("new-error"), "");

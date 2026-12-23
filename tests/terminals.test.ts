@@ -941,6 +941,9 @@ test("once the other agent has taken over, the one that waited does not go on wi
   await click(button($("#new-dialog"), "Cancel"));
   expect(calls("terminals_plan")).toHaveLength(0);
   await handOver();
+  // A task in the background would leave the one that waited at its work.
+  expect($("#new-how").hidden).toBe(true);
+  $<HTMLInputElement>('input[name="how"][value="background"]').checked = true;
   await click($("#new-submit"));
   await settle();
   expect(calls("terminals_open")).toHaveLength(1);
