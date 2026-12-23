@@ -11,6 +11,7 @@ pub mod auth;
 pub mod db;
 pub mod db_key;
 pub mod entitlements;
+pub mod factory_runs;
 pub mod factory_tasks;
 pub mod factory_terminals;
 pub mod focus;
@@ -253,6 +254,8 @@ pub fn run() {
             factory_tasks::tasks_pending_draft,
             factory_tasks::tasks_activity,
             factory_tasks::tasks_agents,
+            factory_runs::crew_list,
+            factory_runs::crew_save,
             factory_terminals::terminals_list,
             factory_terminals::terminals_open,
             factory_terminals::terminals_attach,

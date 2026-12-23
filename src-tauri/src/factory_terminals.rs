@@ -499,7 +499,7 @@ pub(crate) fn end_all() {
     }
 }
 
-fn admit(webview: &tauri::Webview) -> Result<(), String> {
+pub(crate) fn admit(webview: &tauri::Webview) -> Result<(), String> {
     crate::windows::only_from(webview.label(), WINDOW, WRONG_WINDOW)
 }
 
