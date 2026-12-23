@@ -282,6 +282,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 .ob-reply textarea:focus { border-color: var(--accent); }
 .ob-cheer { margin: 0; min-height: 21px; font-size: 14px; font-weight: 550; color: var(--success); }
 .ob-cheer[data-waiting] { color: var(--accent); }
+.ob-cheer[data-trouble] { color: var(--amber); }
+#try-mic { justify-self: start; }
 .is-celebrating .ob-cheer { animation: ob-cheer .7s var(--ease-spring) both; }
 @keyframes ob-cheer { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(.96); } }
 .is-celebrating .ob-reply textarea { border-color: var(--accent); }

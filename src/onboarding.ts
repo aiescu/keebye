@@ -1114,7 +1114,7 @@ function showExample(): void {
   showRibbon(item);
   if (example.lang === item.lang && example.textContent === item.text) return;
   if (practicePanel.classList.contains("is-celebrating")) showPracticeResult(false);
-  $("try-label").textContent = `Try saying · ${speechLanguage(item.lang)?.name}`;
+  $("try-label").textContent = `Try saying in ${speechLanguage(item.lang)?.name}`;
   example.lang = item.lang;
   example.textContent = item.text;
   if (prefersMotion()) example.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 220 });
@@ -1129,6 +1129,10 @@ function wireTry(): void {
   let received = false;
   let leaving = false;
   let timer: number;
+  /** Why the last try brought no words. It stays until the next one. */
+  let trouble = "";
+  const tell = () => { if (trouble) { showPracticeResult(false); status.dataset.trouble = ""; practiceStatus(trouble); } };
+  function forget(): void { trouble = ""; delete status.dataset.trouble; $("try-mic").hidden = true; }
   const hasText = () => Boolean(field.value.trim());
   const label = () => hasText() ? "Continue" : "Skip for now";
   another.addEventListener("click", () => {
@@ -1145,6 +1149,7 @@ function wireTry(): void {
     delete status.dataset.waiting;
     another.disabled = backBtn.disabled = false;
     showPracticeResult(completed && received && hasText());
+    tell();
     renderNav();
   }
   // Only protect a paste that began in this field. Never redirect a user's
@@ -1157,6 +1162,7 @@ function wireTry(): void {
       if (STEPS[step] !== "try" || field.disabled || document.activeElement !== field || !document.hasFocus()
           || (payload.destination && payload.destination !== "english")) return;
       received = false;
+      forget();
     } else if (!phase) return;
     else if (state !== "transcribing" && state !== "injecting") { release(state === "idle"); return; }
     phase = state;
@@ -1182,6 +1188,22 @@ function wireTry(): void {
       practiceStatus("Press Tab again to leave before the text arrives.");
     }
   });
+  for (const name of ["session-error", "inject-refused", "inject-fallback"]) {
+    void listen<{ message?: string; reason?: string; rest?: boolean } | null>(name, ({ payload }) => {
+      if (STEPS[step] !== "try" || field.disabled) return;
+      trouble = name === "inject-fallback"
+        ? `${payload?.rest ? "The rest of your words is" : "Your words are"} on the clipboard. Press ${isWindows() ? "Ctrl+V" : "⌘V"} to paste ${payload?.rest ? "it" : "them"} here.`
+        : payload?.message || payload?.reason || "Your words did not arrive. Try once more.";
+      $("try-mic").hidden = !/microphone/i.test(trouble);
+      if (!phase) tell();
+    }).catch(() => { /* The pill shows the message too. */ });
+  }
+  $("try-mic").addEventListener("click", () => {
+    if (phase) return;
+    permissionReturn = step;
+    checkAgain();
+    show(MICROPHONE);
+  });
   field.addEventListener("input", event => {
     if (field.disabled) return;
     if (phase) {
@@ -1198,6 +1220,8 @@ function wireTry(): void {
     ready: () => !phase,
     passes: () => !hasText(),
     enter: () => {
+      forget();
+      showPracticeResult(false);
       void showSpeechReadiness(true);
       void planModel().then(() => showSpeechReadiness());
     },

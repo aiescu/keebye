@@ -2989,6 +2989,41 @@ describe("dictation availability during practice", () => {
 
   const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
 
+  it("keeps the reason of a dictation that failed on the page, with the way to the microphone", async () => {
+    await practice();
+    const said = $("#try-cheer"), mic = $("#try-mic");
+    phase("recording"); phase("transcribing");
+    events["session-error"]({ payload: { message: "No sound from the microphone. Check that it is connected and not muted." } });
+    phase("idle");
+    expect(said.textContent).toBe("No sound from the microphone. Check that it is connected and not muted.");
+    expect(mic.hidden).toBe(false);
+    // The next try starts clean.
+    phase("recording");
+    expect(said.textContent).toContain("Listening…");
+    expect(mic.hidden).toBe(true);
+    events["session-error"]({ payload: { message: "No words recognised. Try again, closer to the microphone." } });
+    phase("idle");
+    mic.click(); await settle();
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Return to practice");
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect(said.textContent).toBe("");
+  });
+
+  it.each([
+    ["inject-refused", { reason: "Could not insert text. Check clipboard access and try again." }, "Could not insert text. Check clipboard access and try again."],
+    ["inject-fallback", { rest: false }, "Your words are on the clipboard. Press ⌘V to paste them here."],
+    ["inject-fallback", { rest: true }, "The rest of your words is on the clipboard. Press ⌘V to paste it here."],
+  ])("says what to do when the practice words did not arrive (%s)", async (name, payload, text) => {
+    await practice();
+    phase("recording"); phase("injecting");
+    events[name]({ payload }); phase("idle");
+    expect($("#try-cheer").textContent).toBe(text);
+    expect($("#try-mic").hidden).toBe(true);
+    expect(document.activeElement).toBe($("#try-field"));
+  });
+
   it.each(["Finish", "revoked access"])("keeps the phrase without replaying success after %s", async reason => {
     await practice();
     const field = $<HTMLTextAreaElement>("#try-field");
