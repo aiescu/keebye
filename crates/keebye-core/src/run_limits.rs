@@ -163,6 +163,11 @@ impl Work {
         &self.limits
     }
 
+    /// Whether a check follows every round.
+    pub fn checks(&self) -> bool {
+        self.limits.check.is_some()
+    }
+
     /// Finished rounds so far.
     pub fn rounds(&self) -> u32 {
         self.rounds

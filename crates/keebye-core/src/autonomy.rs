@@ -56,6 +56,18 @@ pub enum Stop {
     TimeUp,
     /// So are the prompts.
     RoundsDone,
+    /// The same check failed again and again.
+    CheckFailed,
+}
+
+/// How the latest work ended.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Verdict {
+    /// The agent rests at its prompt and asks nothing.
+    Finished,
+    /// The check of the person passed after that.
+    Checked,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -99,6 +111,15 @@ pub enum Act {
     Say(String),
     /// Write these characters as they are: a key press.
     Press(&'static str),
+    /// Run the check of the person and tell [`Autonomy::checked`].
+    Check,
+}
+
+/// What follows a check, once the input line is free.
+#[derive(Clone, Debug)]
+enum Follow {
+    Repeat,
+    Repair(String),
 }
 
 /// What Keebye tells the agent when its limit has reset.
@@ -160,7 +181,8 @@ enum Acting {
     Key,
     Continue,
     Repeat,
-    /// Repeats what is no longer in the plan.
+    /// Tells the agent that a check failed, or repeats what is no longer in the
+    /// plan.
     Prompt,
 }
 
@@ -227,6 +249,11 @@ pub struct Autonomy {
     limits: u32,
     /// How far the person lets it go.
     work: Option<Work>,
+    /// The check runs. What the agent does next makes it worthless.
+    checking: bool,
+    follow: Option<Follow>,
+    /// The check passed, and nothing was sent since.
+    checked: bool,
 }
 
 impl Autonomy {
@@ -264,6 +291,9 @@ impl Autonomy {
             continues: 0,
             limits: 0,
             work: None,
+            checking: false,
+            follow: None,
+            checked: false,
         };
         autonomy.set_plan(plan);
         autonomy
@@ -298,12 +328,19 @@ impl Autonomy {
         self.phase = self.phase_at_rest();
     }
 
-    /// Takes new limits, or none.
+    /// Takes new limits, or none. Work that has already finished is checked at
+    /// once.
     pub fn set_limits(&mut self, work: Option<Work>) {
         if let Some(before) = &mut self.before {
             before.set_limits(work.clone());
         }
         self.begin_again();
+        self.checking = false;
+        self.follow = None;
+        let checks = work.as_ref().is_some_and(Work::checks);
+        if checks && self.finished && !self.checked {
+            self.worked = Some(self.time);
+        }
         self.work = work;
         self.phase = self.phase_at_rest();
     }
@@ -329,6 +366,38 @@ impl Autonomy {
 
     pub fn work(&self) -> Option<&Work> {
         self.work.as_ref()
+    }
+
+    /// Whether the check that [`Act::Check`] asked for is still wanted.
+    pub fn checking(&self) -> bool {
+        self.checking
+    }
+
+    pub fn verdict(&self) -> Option<Verdict> {
+        if self.checked {
+            Some(Verdict::Checked)
+        } else {
+            self.finished.then_some(Verdict::Finished)
+        }
+    }
+
+    /// The check has ended. `repair` is what the agent gets to hear when it
+    /// failed. A check that nobody waits for any more changes nothing.
+    pub fn checked(&mut self, passed: bool, repair: String, now: i64) {
+        if !std::mem::take(&mut self.checking) {
+            return;
+        }
+        let more = self.repeats_left();
+        let Some(work) = &mut self.work else {
+            return;
+        };
+        self.checked = passed;
+        match work.checked(passed, now, more) {
+            After::GoOn => self.follow = Some(Follow::Repeat),
+            After::Repair => self.follow = Some(Follow::Repair(repair)),
+            After::Stop(end) => self.end(end),
+            After::Check | After::Rest => {}
+        }
     }
 
     pub fn phase(&self) -> &Phase {
@@ -491,7 +560,7 @@ impl Autonomy {
         } else if view.working && whole_seconds(seen.quiet_ms) >= NO_REACTION {
             // Both agents count the seconds while they work, so an answer names
             // the sign, or the agent hangs.
-            if self.repeats_left() || view.limit.is_some() {
+            if self.has_more_to_do() || view.limit.is_some() {
                 self.phase = Phase::NeedsYou;
             }
         }
@@ -566,6 +635,9 @@ impl Autonomy {
             let open =
                 worked && self.unanswered || self.asked.is_some() || self.left_open.is_some();
             self.start_turn();
+            if let Some(work) = &mut self.work {
+                work.person();
+            }
             self.sent_after_work = (worked && !open).then_some(self.time);
             self.left_open = open.then_some(self.time);
             self.asked = None;
@@ -595,6 +667,7 @@ impl Autonomy {
             if self.prompted {
                 let began = *self.worked.get_or_insert(self.time);
                 self.finished = false;
+                self.forget_check();
                 self.progress |= self.time - began >= REAL_WORK;
             }
             self.sent_after_work = None;
@@ -650,12 +723,15 @@ impl Autonomy {
             self.phase = Phase::NeedsYou;
             return Act::Nothing;
         }
+        if self.follow.is_some() {
+            return self.follow_check(seen, view);
+        }
         let stopped_early = view.limit.is_some() || view.wrapping_up;
         let done = self.worked.is_some() && seen.quiet_ms >= DONE_MS && !stopped_early;
-        if done && seen.drafting && self.repeats_left() {
+        if done && seen.drafting && self.has_more_to_do() {
             self.hold();
         } else if done && self.may_send(seen) {
-            if (self.asks || !view.prompt) && self.repeats_left() {
+            if (self.asks || !view.prompt) && self.has_more_to_do() {
                 // The next prompt would be read as the answer, or go into a
                 // panel that was left open.
                 self.phase = Phase::NeedsYou;
@@ -707,6 +783,25 @@ impl Autonomy {
             now: false,
         });
         true
+    }
+
+    /// Sends what a check has led to.
+    fn follow_check(&mut self, seen: &Seen, view: &View) -> Act {
+        if seen.drafting {
+            self.hold();
+        } else if self.is_time_up(seen.now) {
+            self.end(End::TimeUp);
+        } else if self.may_send(seen) {
+            if self.asks || !view.prompt {
+                self.phase = Phase::NeedsYou;
+                return Act::Nothing;
+            }
+            return match self.follow.take() {
+                Some(Follow::Repair(prompt)) => self.say(Acting::Prompt, prompt),
+                _ => self.repeat(),
+            };
+        }
+        Act::Nothing
     }
 
     /// Continues when the limit has reset.
@@ -784,6 +879,11 @@ impl Autonomy {
         repeat.is_some_and(|repeat| gone < repeat.times.min(MOST_REPEATS))
     }
 
+    /// Whether something of the plan follows once the agent has finished.
+    fn has_more_to_do(&self) -> bool {
+        self.repeats_left() || self.work.as_ref().is_some_and(Work::checks)
+    }
+
     fn is_time_up(&self, now: i64) -> bool {
         self.work.as_ref().is_some_and(|work| work.time_up(now))
     }
@@ -795,6 +895,10 @@ impl Autonomy {
         let more = self.repeats_left();
         let after = self.work.as_mut().map(|work| work.round(now, more));
         match after {
+            Some(After::Check) => {
+                self.checking = true;
+                Act::Check
+            }
             Some(After::Stop(end)) => {
                 self.end(end);
                 Act::Nothing
@@ -822,14 +926,26 @@ impl Autonomy {
     /// Nothing more is sent, until the person gets the agent to work again.
     fn end(&mut self, end: End) {
         let reason = match end {
+            End::Checked => {
+                // The repeats are over, as they are without a check.
+                self.plan.repeat = None;
+                return;
+            }
             End::TimeUp => Stop::TimeUp,
             End::RoundsDone => Stop::RoundsDone,
-            End::Checked | End::CheckFailed => return,
+            End::CheckFailed => Stop::CheckFailed,
         };
-        let finished = self.finished;
+        let (finished, checked) = (self.finished, self.checked);
         let place = self.wait.take().map(|wait| wait.place);
         self.stop_at(place, reason);
-        self.finished = finished;
+        (self.finished, self.checked) = (finished, checked);
+    }
+
+    /// What was checked is no longer what is there.
+    fn forget_check(&mut self) {
+        self.checking = false;
+        self.checked = false;
+        self.follow = None;
     }
 
     fn say(&mut self, act: Acting, text: String) -> Act {
@@ -851,6 +967,7 @@ impl Autonomy {
         self.sent_after_work = None;
         self.left_open = None;
         self.progress = false;
+        self.forget_check();
     }
 
     /// Until the person gets the agent to work again.
@@ -860,6 +977,7 @@ impl Autonomy {
         self.finished = false;
         self.sent_after_work = None;
         self.left_open = None;
+        self.forget_check();
         // The message may stay on the screen, above what comes next.
         self.answered = limit.or(self.answered.take());
         self.phase = Phase::Stopped { reason };
@@ -4560,11 +4678,14 @@ mod tests {
                             truth.limit = None;
                         }
                     }
+                    Act::Check => unreachable!("nobody has set one"),
                 }
             }
         }
         assert!(acts.iter().all(|count| *count > 10), "{acts:?}");
     }
+
+    const REPAIR: &str = "The check failed. Repair it.";
 
     fn limits(hours: Option<u32>, rounds: Option<u32>, check: bool) -> Limits {
         Limits {
@@ -4582,6 +4703,111 @@ mod tests {
             terminal.autonomy.set_limits(Some(work));
             terminal
         }
+
+        /// The agent finishes, and the check that follows takes a minute.
+        fn finish_and_check(&mut self, passed: bool) {
+            self.answer();
+            assert_eq!(self.next_act(), (10, Act::Check));
+            assert!(self.autonomy.checking());
+            self.pass(60);
+            let now = self.now;
+            self.autonomy.checked(passed, REPAIR.into(), now);
+            assert!(!self.autonomy.checking());
+        }
+    }
+
+    #[test]
+    fn work_that_was_checked_is_more_than_finished() {
+        let mut terminal = Terminal::within(Plan::default(), limits(None, None, true));
+        assert_eq!(terminal.autonomy.verdict(), None);
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, Act::Check));
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Finished));
+        terminal.pass(600);
+        let now = terminal.now;
+        terminal.autonomy.checked(true, REPAIR.into(), now);
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Checked));
+        // Nothing follows, and the next work is not checked yet.
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Checked));
+        terminal.person("and the logout", 60);
+        assert_eq!(terminal.autonomy.verdict(), None);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, Act::Check));
+    }
+
+    #[test]
+    fn a_failed_check_is_repaired_until_it_failed_three_times() {
+        let mut terminal = Terminal::within(Plan::default(), limits(None, None, true));
+        terminal.person("fix the login", 60);
+        for _ in 0..2 {
+            terminal.finish_and_check(false);
+            assert_eq!(terminal.next_act(), (1, say(REPAIR)));
+            terminal.work(REPAIR, 60);
+        }
+        terminal.finish_and_check(false);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::CheckFailed));
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Finished));
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.phase(), &stopped(Stop::CheckFailed));
+        // The person takes a hand in it, and the count begins again.
+        terminal.person("try the other way", 60);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Watching);
+        terminal.finish_and_check(false);
+        assert_eq!(terminal.next_act(), (1, say(REPAIR)));
+    }
+
+    #[test]
+    fn repeats_go_on_only_after_a_check_that_passed() {
+        let mut terminal = Terminal::within(repeating(1), limits(None, None, true));
+        terminal.person("fix the login", 60);
+        terminal.finish_and_check(false);
+        assert_eq!(terminal.next_act(), (1, say(REPAIR)));
+        assert_eq!(terminal.autonomy.repeats(), 0);
+        terminal.work(REPAIR, 60);
+        terminal.finish_and_check(true);
+        assert_eq!(terminal.next_act(), (1, say("Check it again.")));
+        assert_eq!(terminal.autonomy.repeats(), 1);
+        terminal.work("Check it again.", 60);
+        terminal.finish_and_check(true);
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Checked));
+        assert_eq!(terminal.autonomy.plan().repeat, None);
+        terminal.pass(DAY);
+    }
+
+    #[test]
+    fn a_question_stops_before_the_check() {
+        let mut terminal = Terminal::within(Plan::default(), limits(None, None, true));
+        terminal.person("fix the login", 60);
+        terminal.print("● Should I delete the old table?");
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        terminal.person("yes", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, Act::Check));
+    }
+
+    #[test]
+    fn whatever_the_person_does_makes_a_running_check_worthless() {
+        let mut terminal = Terminal::within(Plan::default(), limits(None, None, true));
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, Act::Check));
+        terminal.person("and the logout", 60);
+        assert!(!terminal.autonomy.checking());
+        let now = terminal.now;
+        terminal.autonomy.checked(false, REPAIR.into(), now);
+        assert_eq!(terminal.autonomy.verdict(), None);
+        // A draft holds the repair back, and sending it replaces it.
+        terminal.finish_and_check(false);
+        terminal.drafting = true;
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+        terminal.send_draft("leave it as it is", 60);
+        terminal.answer();
+        assert_eq!(terminal.next_act(), (10, Act::Check));
     }
 
     #[test]
@@ -4596,6 +4822,7 @@ mod tests {
         terminal.answer();
         terminal.pass(60);
         assert_eq!(terminal.autonomy.phase(), &stopped(Stop::TimeUp));
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Finished));
         terminal.pass(DAY);
         // At a limit that resets later than that.
         let mut terminal = Terminal::within(keep_going(), limits(Some(1), None, false));
@@ -4630,6 +4857,64 @@ mod tests {
     }
 
     #[test]
+    fn a_check_set_after_the_work_runs_at_once() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.answer();
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.verdict(), Some(Verdict::Finished));
+        let work = Work::new(limits(None, None, true), terminal.now);
+        terminal.autonomy.set_limits(Some(work));
+        assert_eq!(terminal.next_act(), (1, Act::Check));
+        // Switched off, it asks for nothing and keeps nothing.
+        terminal.autonomy.set_plan(Plan::default());
+        assert!(terminal.autonomy.work().is_none() && !terminal.autonomy.checking());
+        terminal.person("and the logout", 60);
+        terminal.answer();
+        terminal.pass(HOUR);
+        assert_eq!(terminal.autonomy.phase(), &Phase::Off);
+    }
+
+    #[test]
+    fn a_repair_that_did_not_arrive_waits_for_the_person() {
+        for outcome in FAILED {
+            let mut terminal = Terminal::within(Plan::default(), limits(None, Some(1), true));
+            terminal.person("fix the login", 60);
+            terminal.finish_and_check(false);
+            terminal.outcome = outcome;
+            assert_eq!(terminal.next_act(), (1, say(REPAIR)));
+            assert_eq!(terminal.autonomy.phase(), &stopped(Stop::NotSent));
+            terminal.outcome = Outcome::Written;
+            terminal.pass(DAY);
+            assert_eq!(terminal.autonomy.sent(), 0);
+            // One that may have arrived is a round of the person's limit.
+            terminal.person("go on", 60);
+            terminal.finish_and_check(false);
+            if outcome == Outcome::Unsent {
+                assert_eq!(terminal.next_act(), (1, say(REPAIR)));
+            } else {
+                assert_eq!(terminal.autonomy.phase(), &stopped(Stop::RoundsDone));
+            }
+        }
+    }
+
+    #[test]
+    fn a_repair_that_was_held_back_is_tried_again() {
+        let mut terminal = Terminal::within(Plan::default(), limits(None, Some(1), true));
+        terminal.person("fix the login", 60);
+        terminal.finish_and_check(false);
+        terminal.outcome = Outcome::HeldBack;
+        for _ in 0..3 {
+            assert_eq!(terminal.next_act().1, say(REPAIR));
+            assert_eq!(terminal.autonomy.work().unwrap().used(terminal.now).1, 0);
+        }
+        terminal.outcome = Outcome::Written;
+        assert_eq!(terminal.next_act().1, say(REPAIR));
+        assert_eq!(terminal.autonomy.work().unwrap().used(terminal.now).1, 1);
+        terminal.pass(DAY);
+    }
+
+    #[test]
     fn limits_that_change_while_an_act_is_on_its_way_are_kept() {
         for outcome in [Outcome::HeldBack, Outcome::Unsent, Outcome::Written] {
             let mut terminal = Terminal::within(repeating(3), limits(Some(1), None, false));
@@ -4658,5 +4943,76 @@ mod tests {
             terminal.autonomy.told(outcome);
             assert_eq!(terminal.autonomy.work().unwrap().limits(), &other);
         }
+    }
+
+    #[test]
+    fn whatever_happens_the_limits_hold() {
+        let (mut checks, mut repairs, mut repeats) = (0, 0, 0);
+        for seed in 0..2000 {
+            let mut dice = Dice(seed);
+            let checked = dice.roll(4) > 0;
+            let within = limits(Some(12), Some(3), checked);
+            let mut terminal = Terminal::within(random_plan(&mut dice), within);
+            let end = terminal.autonomy.work().unwrap().ends_at().unwrap();
+            terminal.person("fix the login", 5);
+            let mut truth = Truth::default();
+            let mut verdict = None;
+            let mut sent = 0;
+            for _ in 0..30 {
+                event(&mut terminal, &mut truth, &mut dice, false);
+                if terminal.autonomy.checking() && dice.roll(3) > 0 {
+                    let passed = dice.roll(2) == 0;
+                    let now = terminal.now;
+                    terminal.autonomy.checked(passed, REPAIR.into(), now);
+                    verdict = Some(passed);
+                }
+                let act = terminal.wait(dice.pick(&[1, 3, 11, 11, 61, 240]));
+                if act == Act::Nothing {
+                    continue;
+                }
+                let screen = terminal.screen();
+                assert!(!terminal.drafting && !terminal.working, "{screen}");
+                match act {
+                    Act::Check => {
+                        assert!(checked && terminal.menu.is_none(), "{screen}");
+                        assert!(terminal.autonomy.work().is_some());
+                        checks += 1;
+                        verdict = None;
+                    }
+                    Act::Say(text) if text == CONTINUE => {}
+                    Act::Say(text) => {
+                        // Switched off, the plan can be set without limits.
+                        if terminal.autonomy.work().is_none() {
+                            break;
+                        }
+                        assert!(terminal.now < end, "{screen}");
+                        sent += 1;
+                        assert!(sent <= 3, "{screen}");
+                        if text == REPAIR {
+                            assert_eq!(verdict.take(), Some(false));
+                            repairs += 1;
+                        } else {
+                            assert!(!checked || verdict.take() == Some(true));
+                            repeats += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let counts = [checks, repairs, repeats];
+        assert!(counts.iter().all(|count| *count > 10), "{counts:?}");
+    }
+
+    #[test]
+    fn a_repair_is_not_sent_into_a_new_conversation() {
+        let mut terminal = Terminal::within(Plan::default(), limits(None, None, true));
+        terminal.person("fix the login", 60);
+        terminal.finish_and_check(false);
+        terminal.lines = vec!["Welcome back!".into(), String::new()];
+        terminal.print("❯ /clear\n  ⎿  (no content)\n");
+        terminal.sent = true;
+        terminal.pass(DAY);
+        assert_eq!(terminal.autonomy.sent(), 0);
     }
 }

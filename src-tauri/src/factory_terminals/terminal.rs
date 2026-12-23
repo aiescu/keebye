@@ -278,7 +278,7 @@ impl State {
 
     fn carry_out(&mut self, live: &Arc<Live>, act: Act, now: &Moment) {
         let (bytes, then_return) = match &act {
-            Act::Nothing => return,
+            Act::Nothing | Act::Check => return,
             Act::Say(text) => (keys::paste(text, self.bracketed), true),
             Act::Press(keys) => (keys.as_bytes().to_vec(), false),
         };
