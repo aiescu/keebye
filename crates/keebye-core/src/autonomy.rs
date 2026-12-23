@@ -428,6 +428,10 @@ impl Autonomy {
             self.left_open = open.then_some(self.time);
             self.asked = None;
             self.forget_limits();
+            if let Some(wait) = &mut self.wait {
+                // It may run into the next limit, with a menu of its own.
+                wait.escaped = false;
+            }
         }
     }
 
@@ -2382,6 +2386,28 @@ mod tests {
             terminal.autonomy.set_plan(keep_going());
             terminal.pass(DAY);
         }
+    }
+
+    #[test]
+    fn the_menu_of_the_next_limit_is_closed_as_well() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.menu = Some(LIMIT_MENU);
+        assert_eq!(terminal.next_act().1, Act::Press(ESCAPE));
+        terminal.menu = None;
+        terminal.quiet_ms = 0;
+        terminal.pass(2);
+        // The person is quicker than Keebye, and the limit still stands.
+        terminal.drafting = true;
+        terminal.pass(60);
+        terminal.drafting = false;
+        terminal.sent = true;
+        terminal.print("❯ and the logout\n");
+        terminal.limit("You've hit your limit · resets 5pm");
+        terminal.menu = Some(LIMIT_MENU);
+        terminal.pass(60);
+        assert_eq!(terminal.next_act().1, Act::Press(ESCAPE));
     }
 
     #[test]
