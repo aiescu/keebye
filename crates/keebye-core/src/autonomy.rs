@@ -357,6 +357,12 @@ impl Autonomy {
             self.phase = Phase::NeedsYou;
         } else if !view.working && seen.quiet_ms >= REST_MS {
             return self.at_rest(seen, &view);
+        } else if view.working && whole_seconds(seen.quiet_ms) >= NO_REACTION {
+            // Both agents count the seconds while they work, so an answer names
+            // the sign, or the agent hangs.
+            if self.repeats_left() || view.limit.is_some() {
+                self.phase = Phase::NeedsYou;
+            }
         }
         Act::Nothing
     }
@@ -3415,6 +3421,27 @@ mod tests {
             assert_eq!(acts(&mut autonomy, &menu, NOW + 60, 6 * HOUR), []);
             assert_eq!(autonomy.phase(), &Phase::NeedsYou);
         }
+    }
+
+    /// A text on the screen can look like the sign of work. Then nothing moves.
+    #[test]
+    fn a_sign_of_work_that_stands_still_needs_the_person() {
+        let working = ultra("› fix the footer\n\n• Working (3s • esc to interrupt)");
+        let named = "• The footer now says “esc to interrupt”.\n\n  Worked for 30s • 11:20";
+        let done = ultra(&format!("› fix the footer\n\n{named}"));
+        let mut autonomy = Autonomy::new(Agent::Codex, repeating(1));
+        moves(&mut autonomy, &working, NOW, 30);
+        assert_eq!(acts(&mut autonomy, &done, NOW + 30, 170), []);
+        assert_eq!(autonomy.phase(), &Phase::Watching);
+        assert_eq!(acts(&mut autonomy, &done, NOW + 200, 6 * HOUR), []);
+        assert_eq!(autonomy.phase(), &Phase::NeedsYou);
+        // Work moves, and with nothing left to send there is no need to say it.
+        moves(&mut autonomy, &working, NOW + 200 + 6 * HOUR, 30);
+        assert_eq!(autonomy.phase(), &Phase::Watching);
+        let mut autonomy = Autonomy::new(Agent::Codex, keep_going());
+        moves(&mut autonomy, &working, NOW, 30);
+        acts(&mut autonomy, &done, NOW + 30, HOUR);
+        assert_eq!(autonomy.phase(), &Phase::Watching);
     }
 
     fn claude_says(said: &str) -> String {
