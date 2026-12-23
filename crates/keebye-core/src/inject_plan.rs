@@ -282,12 +282,12 @@ pub fn plan_injection(target: &FocusInfo, text: &str) -> InjectPlan {
 
     if target.secure_input_active || target.secure_field_focused || target.focus_unknown {
         let reason = match &target.culprit {
-            Some(app) => format!("Secure input is active ({app}) — dictation is blocked"),
+            Some(app) => format!("Secure input is active ({app}). Dictation is blocked."),
             None if target.focus_unknown => {
                 "Keebye couldn't tell which field has the cursor. Click into it and dictate again."
                     .to_string()
             }
-            None => "A password field is focused — dictation is blocked".to_string(),
+            None => "A password field is focused. Dictation is blocked.".to_string(),
         };
         return InjectPlan::Refuse { reason };
     }
@@ -664,9 +664,9 @@ mod tests {
             culprit: Some("Terminal".to_string()),
         };
         match plan_injection(&target, "hello") {
-            InjectPlan::Refuse { reason } => assert!(
-                reason.contains("Terminal"),
-                "reason should name culprit, got: {reason}"
+            InjectPlan::Refuse { reason } => assert_eq!(
+                reason,
+                "Secure input is active (Terminal). Dictation is blocked."
             ),
             other => panic!("expected Refuse, got {other:?}"),
         }
@@ -683,7 +683,7 @@ mod tests {
         };
         match plan_injection(&target, "hunter2") {
             InjectPlan::Refuse { reason } => {
-                assert!(reason.contains("password field"), "got: {reason}")
+                assert_eq!(reason, "A password field is focused. Dictation is blocked.")
             }
             other => panic!("expected Refuse, got {other:?}"),
         }
