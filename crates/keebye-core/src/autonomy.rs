@@ -319,6 +319,10 @@ impl Autonomy {
         if !view.limit.as_ref().is_some_and(old) {
             self.answered = None;
         }
+        if view.cleared {
+            // Nothing is left to go on with.
+            self.wait = None;
+        }
         // Something that says "esc to interrupt" and stands still is not at work.
         let settled = if view.working { REST_MS } else { SETTLED_MS };
         let asks = view.question && seen.quiet_ms >= settled;
@@ -1168,6 +1172,8 @@ struct View {
     limit: Option<Limit>,
     /// The agent is ending its work before a limit.
     wrapping_up: bool,
+    /// The last thing the person did was to begin a new conversation.
+    cleared: bool,
 }
 
 impl View {
@@ -1182,7 +1188,9 @@ impl View {
         Self {
             working: WORKING.iter().any(|sign| all.contains(sign)),
             prompt: !question && prompt_at(agent, part).is_some(),
-            sent: !question && has_sent_prompt(agent, &rows),
+            sent: !question && last_sent(agent, &rows).is_some(),
+            cleared: last_sent(agent, &rows)
+                .is_some_and(|text| ["/clear", "/new"].contains(&text.trim())),
             asks: prompt_at(agent, part).is_some_and(|at| ends_with_question(&part[..at])),
             question,
             interrupted: part
@@ -1227,10 +1235,12 @@ fn ends_with_question(said: &[Row]) -> bool {
 
 const QUESTION_ROWS: usize = 8;
 
-fn has_sent_prompt(agent: Agent, rows: &[Row]) -> bool {
+fn last_sent(agent: Agent, rows: &[Row]) -> Option<&str> {
     let open = prompt_at(agent, rows);
     let sent = |i: usize, row: &Row| row.pointer && Some(i) != open && !is_option(&row.text);
-    rows.iter().enumerate().any(|(i, row)| sent(i, row))
+    let mut rows = rows.iter().enumerate().rev();
+    let (_, row) = rows.find(|(i, row)| sent(*i, row))?;
+    Some(&row.text)
 }
 
 fn is_question(part: &[Row]) -> bool {
@@ -2282,6 +2292,21 @@ mod tests {
         terminal.command();
         terminal.pass(HOUR);
         assert_eq!(terminal.autonomy.phase(), &Phase::NeedsYou);
+    }
+
+    #[test]
+    fn a_conversation_that_was_cleared_at_the_limit_is_not_continued() {
+        for command in ["/clear", "/new"] {
+            let mut terminal = Terminal::new(keep_going());
+            terminal.person("fix the login", 60);
+            terminal.limit(THREE);
+            terminal.pass(60);
+            terminal.lines = vec!["Welcome back!".into(), String::new()];
+            terminal.print(&format!("❯ {command}\n  ⎿  (no content)\n"));
+            terminal.sent = true;
+            terminal.pass(2 * HOUR);
+            assert_eq!(terminal.autonomy.phase(), &Phase::Watching, "{command}");
+        }
     }
 
     #[test]
