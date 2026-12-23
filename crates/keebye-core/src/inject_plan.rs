@@ -138,7 +138,7 @@ impl Stop {
         match self {
             Stop::Changed if saved => "The app or clipboard changed. Your words are in History.",
             Stop::Changed => {
-                "Insertion stopped because dictation, the target app, or the clipboard changed."
+                "The app or clipboard changed. Click where the text belongs and dictate again."
             }
             Stop::SecureInput => "Secure input is on. Leave the password field and try again.",
         }
@@ -610,6 +610,14 @@ mod tests {
             assert!(!stop.message(saved).contains("History"));
         }
         assert!(Stop::SecureInput.message(false).contains("password field"));
+    }
+
+    #[test]
+    fn words_that_were_not_saved_get_a_way_to_say_them_again() {
+        assert_eq!(
+            Stop::Changed.message(false),
+            "The app or clipboard changed. Click where the text belongs and dictate again."
+        );
     }
 
     #[test]
