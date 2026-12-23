@@ -237,6 +237,16 @@ impl State {
     /// early to say.
     fn read_line(&mut self, agent: Agent, now: Instant) -> bool {
         let Some(last_key) = self.typing.last_key() else {
+            // A text can also come back by itself. Where suggestions are faint,
+            // a bright one is the person's, or the first prompt before Return.
+            let tells = agent != Agent::Shell && self.screen.knows_faint();
+            if tells && self.unsent.is_none() {
+                match self.line(agent) {
+                    Line::Written => self.typing.shown(),
+                    Line::Free => self.typing.emptied(),
+                    Line::Unseen => {}
+                }
+            }
             return false;
         };
         if agent == Agent::Shell {

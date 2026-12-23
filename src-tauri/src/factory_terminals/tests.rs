@@ -1452,3 +1452,60 @@ fn a_text_that_reads_like_a_suggestion_is_a_draft() {
         assert_eq!(desk.view(&id).phase, Phase::NeedsYou, "{keys:?}");
     }
 }
+
+#[test]
+fn a_text_put_aside_that_comes_back_is_a_draft() {
+    // It returns by itself after the next prompt.
+    let puts_aside = r#"if ($key eq "\x13") { $aside = $text; $text = ""; draw(); next; }"#;
+    let pane = suggesting(puts_aside).replace("0.3); $text = \"\";", "0.3); $text = $aside;");
+    assert!(pane.contains("$text = $aside"));
+    let desk = Desk::new();
+    let id = desk.open_at_work(&pane, Plan::default());
+    desk.key(&id, "fix the login");
+    desk.key(&id, "\x13");
+    desk.look_at(MIDNIGHT + 30, 3);
+    desk.live(&id).set_plan(repeating("again"));
+    for minute in 1..4 {
+        let now = MIDNIGHT + minute * 60;
+        desk.look_at(now, 600);
+        // The agent works for a moment, and the clock looks meanwhile.
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(20));
+            desk.look_at(now, 0);
+        }
+    }
+    assert_eq!(desk.sent(&id), ["again"]);
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+}
+
+#[test]
+fn a_text_from_an_outside_editor_is_a_draft() {
+    let edits = r#"if ($key eq "\a") { draw(); select(undef, undef, undef, 1); $text = "Rewrite it and"; draw(); next; }"#;
+    let desk = Desk::new();
+    let id = desk.open_at_work(&suggesting(edits), keep_going());
+    desk.key(&id, "\x07");
+    for later in 1..15 {
+        desk.look_at(MIDNIGHT + 30 + later, later as u64);
+    }
+    desk.until_text(&id, "Rewrite it and");
+    assert!(!desk.live(&id).say("common"));
+    desk.live(&id).set_plan(repeating("again"));
+    assert_eq!(desk.night(&id, MIDNIGHT + 60), Vec::<String>::new());
+    assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
+}
+
+#[test]
+fn a_first_prompt_that_stands_in_the_line_is_not_the_persons() {
+    let desk = Desk::new();
+    let id = desk
+        .open(Agent::Claude, &suggesting(""), Some("update"))
+        .unwrap();
+    desk.until_text(&id, "drawn0.");
+    let mut later = 0;
+    while !desk.text(&id).contains("SENT[update]") {
+        later += 1;
+        assert!(later < 60, "{:?}", desk.text(&id));
+        desk.look(Duration::from_secs(later));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
