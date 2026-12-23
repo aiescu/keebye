@@ -22,6 +22,7 @@ import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
 import { wireVoiceLine } from "./voice-line";
+import { enter, stay } from "./stage";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
@@ -587,11 +588,12 @@ async function start(): Promise<void> {
   await Promise.all([
     listen<Output>("terminal-output", ({ payload }) => panes.find(pane => pane.terminal?.id === payload.id)?.order.take(payload)),
     listen("terminals-changed", () => void refreshList()),
-    listen("terminals-quit", () => void askToQuit()),
+    listen("terminals-quit", () => { stay(); void askToQuit(); }),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
   void askToQuit();
   // The page before this one may have closed with the keyboard in a terminal.
   tellFocus(null);
+  void enter();
   await Promise.all([refreshList(), loadOffer()]);
   // Someone who closed the window with a key was not told that the terminals go on.
   if (panes.some(pane => pane.terminal?.running) && !recall(TOLD)) {

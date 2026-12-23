@@ -990,3 +990,12 @@ test("the line in the bar names the terminal that has the keyboard, and leads to
   await click(button($("#voice-line"), "Sign in to dictate. Go to the main window"));
   expect(bridge.emitted).toEqual(["open-settings"]);
 });
+
+test("the page opens from the dashboard while it reads its terminals", async () => {
+  app.entrance = { from: { left: 140, top: 30, width: 1000, height: 740 }, nova: false };
+  app.add();
+  await start();
+  await settle(300);
+  expect(app.called.map(call => call.command).filter(command => /entrance|show|settled/.test(command))).toEqual(["terminals_entrance", "terminals_show", "terminals_settled"]);
+  expect(panes()).toHaveLength(1);
+});

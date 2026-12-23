@@ -13,6 +13,7 @@ import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
 import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
 import { wireSpotlight } from "./spotlight";
+import { giveWay, wireDashboardStage } from "./stage";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -590,8 +591,9 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   });
   const openTerminals = [...document.querySelectorAll<HTMLButtonElement>("[data-open-terminals]")];
   for (const button of openTerminals) {
-    button.addEventListener("click", () => { void invoke("open_terminals").catch(() => reportError("Could not open the terminals. Try again.")); });
+    button.addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the terminals. Try again.")); });
   }
+  wireDashboardStage();
   const sayTerminals = (now: TerminalsOverview) => { for (const button of openTerminals) button.dataset.hover = terminalsNow(now); };
   void listen<TerminalsOverview>("terminals-overview", event => sayTerminals(event.payload)).catch(() => {})
     .then(() => invoke<TerminalsOverview>("terminals_overview")).then(sayTerminals).catch(() => {});

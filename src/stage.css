@@ -1,0 +1,14 @@
+/* One window takes the place of the other: see stage.ts. For a moment both show
+   the plain ground of the dashboard in its frame, and nothing else. */
+
+/* --- The dashboard goes --------------------------------------------------------- */
+body[data-away] .dashboard-shell > * { opacity: 0; transition: opacity 120ms ease-out; }
+body[data-away="now"] .dashboard-shell > * { transition: none; }
+
+/* --- The terminals come and go -------------------------------------------------- */
+/* Over the border of the shell too, so that its places are those of the window. */
+.stage-cover { position: absolute; inset: -1px; z-index: 50; pointer-events: none; background: linear-gradient(var(--hairline), var(--hairline)) var(--bg); }
+.stage-cover > div { position: absolute; inset: 0; background: var(--bg); }
+
+/* What a control says belongs to a window that stands still. */
+body:is([data-away], [data-stage]) #hover-text { visibility: hidden; }

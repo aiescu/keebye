@@ -19,6 +19,9 @@ export class FakeTerminals {
   drafting = new Set<string>();
   /** What "Quit Keebye" would end, while the app waits for an answer. */
   quitQuestion: AtWork | null = null;
+  /** Where the page opens from and closes down to. Without one it is simply there. */
+  entrance: { from: { left: number; top: number; width: number; height: number }; nova: boolean } | null = null;
+  wayBack: { to: { left: number; top: number; width: number; height: number } } | null = { to: { left: 140, top: 30, width: 1000, height: 740 } };
   /** Commands that fail, with the sentence the app would answer. */
   refuse: Record<string, string> = {};
   called: Array<{ command: string; args: any }> = [];
@@ -64,6 +67,9 @@ export class FakeTerminals {
         return this.changed();
       case "terminals_input": case "terminals_resize": this.get(args.id); return;
       case "terminals_focus": case "auth_open_site": return;
+      case "terminals_entrance": return answer(this.entrance);
+      case "terminals_leave": return answer(this.wayBack);
+      case "terminals_show": case "terminals_settled": case "terminals_left": return;
       case "terminals_quit_question": return answer(this.quitQuestion);
       case "terminals_quit": this.quitQuestion = null; return;
     }
