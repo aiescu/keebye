@@ -1732,7 +1732,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   const ready = !blocked && !unavailable && model.status === "ready";
   const checking = model.status === "checking";
   const busy = !blocked && model.status === "downloading";
-  const key = formatHotkey(settings ?? hotkeyOf());
+  const name = keyName(settings ?? hotkeyOf());
   const tap = settings?.dictation_mode === "tap";
   const help = blocked ? keyIssue || accessHint(blocked) : issue ? issue : unavailable ? APPLE_UNAVAILABLE
     : checking ? "Checking dictation…"
@@ -1757,7 +1757,7 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
     $("try-model").hidden = ready;
     $("try-model").textContent = ready ? "" : busy ? "Your speech model is downloading. Practice opens by itself when it is here."
       : absentHere && !cloud ? "Dictation needs a speech model on this computer." : help;
-    const how = tap ? `Tap ${key}, speak, then tap it again.` : `Hold ${key}, speak, then let go.`;
+    const how = tap ? `Tap ${name}, speak, then tap it again.` : `Hold ${name}, speak, then let go.`;
     const context = isCanary(engine) && settings?.stt_engine === engine && settings.translate_to_english && canTranslate(settings)
       ? " Canary writes in English." : engine === "native" ? " Use your Mac’s speech language."
       : engine === "cloud" ? " Cloud dictation sends audio for processing." : "";
@@ -1778,7 +1778,6 @@ function renderSpeechReadiness(page: "try" | "done", model: ModelStatus, setting
   $("done-draft").hidden = !ready || !landed;
   $("done-wait").hidden = !fetchable;
   if (ready) drawKeys("done-keys", keycapsFor(settings ?? hotkeyOf()));
-  const name = keyName(settings ?? hotkeyOf());
   const instructions = landed ? `${tap ? `Tap ${name}` : `Hold ${name}`} wherever you write, and speak.`
     : `Open a note, a mail or a chat and click where you write. Then ${tap ? `tap ${name}, speak, and tap it again.` : `hold ${name} and speak.`}`;
   const polishFailed = downloads.some(item => item.id === "cleanup" && item.state === "error");
