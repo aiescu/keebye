@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { crewFrom, doers, type CrewAnswer } from "../src/crew";
 
-const reader: CrewAnswer = { id: "reader", name: "Second Reader", ownName: null, line: "Reads what is done.", agents: ["claude", "codex"], onlyReads: true };
+const reader: CrewAnswer = { id: "reader", name: "Second Reader", ownName: null, line: "Reads what is done.", agents: ["claude", "codex"], onlyReads: true, instructions: "# Second Reader\n", note: "" };
 
 test("without an answer of the app the five are there in their order, and nobody can be started", () => {
   const crew = crewFrom(null);

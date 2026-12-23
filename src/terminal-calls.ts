@@ -58,6 +58,8 @@ export const calls = {
   goOn: (id: string, size: Size) => invoke<Terminal>("runs_continue", { id, ...size }),
   forget: (id: string) => invoke<void>("runs_remove", { id }),
   forgetAll: () => invoke<void>("runs_remove_all"),
+  /** An empty name is its own name again. */
+  saveCrew: (id: FigureId, name: string, note: string) => invoke<CrewAnswer>("crew_save", { id, name, note }),
   quitQuestion: () => invoke<AtWork | null>("terminals_quit_question"),
   quit: (quit: boolean) => invoke<void>("terminals_quit", { quit }),
 };

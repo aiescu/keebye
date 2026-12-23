@@ -28,6 +28,7 @@ const button = (within: ParentNode, name: string) => [...within.querySelectorAll
 const type = async (selector: string, words: string) => { const field = $<HTMLTextAreaElement>(selector); field.focus(); field.value = words; field.dispatchEvent(new Event("input", { bubbles: true })); await settle(400); };
 const press = async (key: string, more: KeyboardEventInit = {}) => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })); await settle(); };
 const choose = async (name: string, value: string) => { $<HTMLInputElement>(`#new-form input[name="${name}"][value="${value}"]`).click(); await settle(); };
+const fill = async (selector: string, value: string) => { const field = $<HTMLInputElement>(selector); field.value = value; for (const kind of ["input", "change"]) field.dispatchEvent(new Event(kind, { bubbles: true })); await settle(); };
 const open = () => $<HTMLDialogElement>("#new-dialog").open;
 const shown = (id: string) => !document.getElementById(id)!.closest("[hidden]");
 
@@ -41,7 +42,7 @@ const CREW: CrewAnswer[] = [
   { id: "planner", name: "Planner", ownName: null, line: "Turns an idea into a plan", agents: [...both], onlyReads: true },
   { id: "designer", name: "Designer", ownName: null, line: "Makes a screen calmer", agents: ["claude"], onlyReads: false },
   { id: "writer", name: "Writer", ownName: null, line: "Drafts posts and pages", agents: [...both], onlyReads: false },
-];
+].map(one => ({ ...one, instructions: `# ${one.name}\n\nYou check work that you did not do.\n\n## Never\n\n- Never change a file.\n`, note: "" }) as CrewAnswer);
 
 /** Loads the page as the app does when the window opens. The app itself goes on. */
 async function start() {
@@ -237,10 +238,44 @@ test("a free account sees the crew and why it cannot start here, and what stays 
   expect(button($("#term-empty"), "See plans")).toBeDefined();
 });
 
+test("one reads how a member works, and gives it a name and notes before it starts", async () => {
+  app.crew = CREW;
+  await start();
+  await click("#new-open");
+  expect(shown("new-about")).toBe(false);
+  await choose("agent", "reader");
+  expect(shown("new-about")).toBe(true);
+  expect([...$("#new-method").children].map(part => [part.tagName, part.textContent])).toEqual([
+    ["H3", "Second Reader"], ["P", "You check work that you did not do."], ["H3", "Never"], ["P", "- Never change a file."]]);
+  await type("#new-prompt", "Read the login");
+  await type("#new-own-note", "Answer in Romanian.");
+  await fill("#new-own-name", "Ada");
+  expect(calls("crew_save")).toEqual([{ id: "reader", name: "Ada", note: "Answer in Romanian." }]);
+  expect($("#new-submit").textContent).toBe("Start Ada");
+  expect(figure("reader", "#empty-crew").textContent).toContain("Ada");
+  // What is typed last counts too, although the field was never left.
+  await type("#new-own-note", "Answer in English.");
+  await press("Enter", { metaKey: true });
+  expect(app.called.map(({ command }) => command).filter(name => name === "crew_save" || name === "terminals_open")).toEqual(["crew_save", "crew_save", "terminals_open"]);
+  expect(calls("crew_save")[1]).toEqual({ id: "reader", name: "Ada", note: "Answer in English." });
+});
+
+test("nobody starts without the notes that could not be saved", async () => {
+  app.crew = CREW;
+  app.refuse.crew_save = "The notes are too long.";
+  await start();
+  await click("#new-open");
+  await choose("agent", "writer");
+  await fill("#new-own-note", "Short sentences.");
+  await click("#new-submit");
+  expect($("#new-error").textContent).toBe("The notes are too long.");
+  expect(calls("terminals_open")).toEqual([]);
+  expect($<HTMLTextAreaElement>("#new-own-note").value).toBe("Short sentences.");
+});
+
 // --- How long it may go on --------------------------------------------------
 
 const until = (within: string) => $<HTMLInputElement>(within + " .plan-until input[role=switch]");
-const fill = async (selector: string, value: string) => { const field = $<HTMLInputElement>(selector); field.value = value; for (const kind of ["input", "change"]) field.dispatchEvent(new Event(kind, { bubbles: true })); await settle(); };
 
 test("without the app's word for it, no one is offered a limit of their own", async () => {
   await start();

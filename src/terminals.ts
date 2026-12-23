@@ -760,6 +760,7 @@ const save = wireAccount({
 const newTask = () => show(addTask(DRAFT));
 const sheet = wireNewSheet({
   offer: offered, room: () => MOST - panes.length, open, tasks: tasks.allowed,
+  own: (id, name, note) => calls.saveCrew(id, name, note).then(loadOffer).then(() => "", uiError),
   draft(text, agent, project, access) {
     const problem = tasks.hand(text, agent, project, access);
     if (!problem) newTask();

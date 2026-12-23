@@ -73,6 +73,8 @@ export interface NewOwner {
   room(): number;
   /** Start them and answer with a sentence when something went wrong. */
   open(wish: Wish, count: number): Promise<string>;
+  /** Keep a name and notes for one of the crew. Answers with a sentence when that did not work. */
+  own(id: FigureId, name: string, note: string): Promise<string>;
   /** Whether tasks in the background can be given. */
   tasks(): boolean;
   /** Draft one. Nothing runs before the person has checked it. Answers with a sentence when there is no room for it. */
@@ -89,6 +91,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   const project = el<HTMLSelectElement>("new-project"), prompt = el<HTMLTextAreaElement>("new-prompt"), doer = el<HTMLSelectElement>("new-doer");
   const count = el<HTMLInputElement>("new-count"), submit = el<HTMLButtonElement>("new-submit");
   const browse = el<HTMLButtonElement>("new-browse"), crewBox = el("new-crew");
+  const ownName = el<HTMLInputElement>("new-own-name"), ownNote = el<HTMLTextAreaElement>("new-own-note");
   const plan = new PlanFields(() => refresh(), () => prompt.value);
   el("new-plan").append(plan.root);
   const inputs = (name: string) => [...form.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)];
@@ -131,6 +134,28 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     doer.value = value ?? "";
   }
 
+  let about = "";
+  /** What its agent is told, for whoever wants to read it, and what the person adds. */
+  function fillAbout(): void {
+    const one = member();
+    el("new-about").hidden = !one?.method;
+    if (!one || about === one.id) return;
+    about = one.id;
+    ownName.value = one.name;
+    ownNote.value = one.note;
+    el("new-method").replaceChildren(...one.method.trim().split(/\n{2,}/).map(part => part.startsWith("#") ? make("h3", "", part.replace(/^#+ */, "")) : make("p", "", part)));
+  }
+
+  let own = Promise.resolve("");
+  /** One after the other, so that a start waits for the words typed last. */
+  function saveOwn(): Promise<string> {
+    const id = member()?.id, name = ownName.value.trim(), note = ownNote.value.trim();
+    return own = own.then(() => {
+      const one = offer().crew.find(each => each.id === id);
+      return !one || name === one.name && note === one.note.trim() ? "" : owner.own(one.id, name, note);
+    });
+  }
+
   /** With `value` null the person has to choose, because the folder in question is not in the list. */
   function fillProjects(value: string | null): void {
     const { projects } = offer(), home = agent() === "shell";
@@ -144,6 +169,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
   function refresh(): void {
     fillCrew();
     fillDoers();
+    fillAbout();
     const { agents } = offer(), shell = agent() === "shell", left = room(), one = member(), task = background();
     for (const input of inputs("agent")) {
       if (crewBox.contains(input)) { input.disabled = busy; continue; }
@@ -211,7 +237,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       const n = many();
       busy = true;
       refresh();
-      const problem = await open(wish, n);
+      const problem = await saveOwn() || await open(wish, n);
       busy = false;
       refresh();
       if (problem) return write(el("new-error"), problem);
@@ -236,6 +262,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     // Return adds a line in a text field. With Cmd or Ctrl it opens.
     if (deliberateReturn(event) && (isWindows() ? event.ctrlKey : event.metaKey)) { event.preventDefault(); void start(); }
   });
+  for (const field of [ownName, ownNote]) field.addEventListener("change", () => void saveOwn().then(problem => { write(el("new-error"), problem); refresh(); }));
   browse.onclick = () => void choose();
   const step = (by: number) => { count.value = String(many() + by); refresh(); };
   el("new-fewer").onclick = () => step(-1);
@@ -261,6 +288,8 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
       plan.write({ ...NO_PLAN, keepGoing: last.keepGoing }, preset ? 0 : last.repeats);
       count.value = "1";
       write(el("new-error"), "");
+      about = "";
+      el<HTMLDetailsElement>("new-about").open = false;
       showDialog(dialog);
       refresh();
       inputs("agent").find(input => input.checked)?.focus();

@@ -277,6 +277,13 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-crew { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
 .new-crew .new-card { flex-direction: column; justify-content: end; gap: 4px; min-height: 84px; padding: 8px 4px; text-align: center; }
 .new-crew .figure { width: 46px; height: 46px; }
+.new-about summary { width: max-content; padding: 2px 0; color: var(--accent); font-size: 13px; font-weight: 600; cursor: pointer; }
+.new-own { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin: 10px 0 14px; }
+.new-own label { font-size: 13px; font-weight: 600; }
+.new-own input { width: 100%; margin-bottom: 8px; }
+.new-method { max-height: 220px; padding: 4px 14px 12px; overflow-y: auto; border-radius: 10px; background: var(--field); font-size: 13px; line-height: 1.55; }
+.new-method h3 { margin: 14px 0 4px; font-size: 13px; font-weight: 650; }
+.new-method p { margin: 0 0 8px; color: var(--muted); white-space: pre-line; }
 .new-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
 .new-two > :only-child, .new-two:not(:has(> :nth-child(n+2):not([hidden]))) { grid-template-columns: minmax(0, 1fr); }
 

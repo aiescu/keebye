@@ -153,6 +153,14 @@
               <p id="new-reads" class="hint"></p>
             </div>
             </div>
+            <details id="new-about" class="new-about" hidden>
+              <summary data-hover="What its agent is told, and what you add">How it works</summary>
+              <div class="new-own">
+                <label for="new-own-name">Your name for it</label><input id="new-own-name" type="text" dir="auto" maxlength="40" />
+                <label for="new-own-note">Your notes, sent along each time</label><textarea id="new-own-note" dir="auto" rows="2" maxlength="2000" placeholder="Answer in short sentences."></textarea>
+              </div>
+              <div id="new-method" class="new-method" tabindex="0" role="region" aria-label="What its agent is told"></div>
+            </details>
             <fieldset id="new-access" class="new-access new-choice">
               <legend>Access</legend>
               <label><input type="radio" name="access" value="ask" /><span class="new-card"><strong>Asks first</strong><small>It asks before it changes a file or runs a command.</small></span></label>

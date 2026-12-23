@@ -16,12 +16,15 @@ export interface Member {
   onlyReads: boolean;
   /** Something one could ask it for. */
   example: string;
+  /** What its agent is told, in Markdown, and the person's own notes that go along. */
+  method: string;
+  note: string;
 }
 
 /** One member, as `crew_list` answers. */
-export interface CrewAnswer extends Omit<Member, "job" | "example"> { ownName: string | null; line: string }
+export interface CrewAnswer extends Omit<Member, "job" | "example" | "method"> { ownName: string | null; line: string; instructions: string }
 
-const CREW: readonly Member[] = [
+const CREW: readonly Omit<Member, "method" | "note">[] = [
   { id: "lookout", name: "Lookout", job: "Says what happened and who needs you", agents: [], onlyReads: true, example: "" },
   { id: "reader", name: "Second Reader", job: "Checks finished work", agents: [], onlyReads: true, example: "Check what changed on this branch." },
   { id: "planner", name: "Planner", job: "Turns an idea into a plan", agents: [], onlyReads: true, example: "Every Monday I want a short report about the week before." },
@@ -33,7 +36,7 @@ const CREW: readonly Member[] = [
 export function crewFrom(answer: CrewAnswer[] | null): Member[] {
   return CREW.map(known => {
     const told = Array.isArray(answer) ? answer.find(one => one?.id === known.id) : undefined;
-    return told ? { ...known, name: told.ownName || told.name, job: told.line.replace(/\.$/, ""), agents: told.agents, onlyReads: told.onlyReads } : known;
+    return told ? { ...known, name: told.ownName || told.name, job: told.line.replace(/\.$/, ""), agents: told.agents, onlyReads: told.onlyReads, method: told.instructions, note: told.note } : { ...known, method: "", note: "" };
   });
 }
 

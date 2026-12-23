@@ -67,6 +67,11 @@ export class FakeTerminals {
       case "terminals_agents": return answer(this.agents);
       case "terminals_projects": return answer(this.projects);
       case "crew_list": if (this.crew) return answer(this.crew); break;
+      case "crew_save": {
+        const member = this.crew!.find(one => one.id === args.id)!;
+        this.crew = this.crew!.map(one => one === member ? { ...one, ownName: args.name && args.name !== one.name ? args.name : null, note: args.note } : one);
+        return answer(this.crew.find(one => one.id === args.id));
+      }
       case "runs_open": if (this.left) return answer(this.left); break;
       case "runs_continue": return answer(this.goOn(args.id));
       case "runs_remove": this.left = this.left!.filter(run => run.id !== args.id); return this.changed();
