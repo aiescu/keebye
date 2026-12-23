@@ -212,6 +212,8 @@ pub fn run() {
             app_state::set_hotkey_capture,
             first_run::microphone_check,
             first_run::open_system_page,
+            #[cfg(target_os = "macos")]
+            first_run::typing_page,
             app_state::set_settings,
             app_state::permissions_ok,
             app_state::permissions_status,

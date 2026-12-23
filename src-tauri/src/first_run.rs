@@ -202,6 +202,18 @@ pub fn open_system_page(window: WebviewWindow, page: String) -> Result<(), Strin
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| by_hand.to_owned())
 }
 
+/// Which page of System Settings gives the access to type: newer versions of
+/// macOS moved it from "Accessibility" to a page with another name.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn typing_page() -> &'static str {
+    if crate::paste_key::typing_moved() {
+        "override"
+    } else {
+        "accessibility"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

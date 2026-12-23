@@ -33,6 +33,7 @@ mod access;
 #[cfg(target_os = "macos")]
 pub(crate) use access::{
     can_post, covers, foreground_pid, posting_allowed, request_posting, scope as insertion_access,
+    typing_moved,
 };
 #[cfg(target_os = "macos")]
 mod macos;
