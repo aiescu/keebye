@@ -15,7 +15,7 @@ const press = (label: string) => buttons().find(button => button.textContent ===
 const calls = (command: string) => ipc.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 async function settle() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
 
-const run = (id: string, name = 'Claude Code', project = 'harbor-web') => ({ id, name, project, crew: null });
+const run = (id: string, name = 'Claude Code', project = 'harbor-web', crew: string | null = null) => ({ id, name, project, crew });
 const card = (over: object = {}) => ({
   id: 1, kind: 'needs_you', title: 'Claude Code needs an answer', runs: [run('a')], more: 0, question: null, ...over,
 });
@@ -137,6 +137,33 @@ test('a plain terminal shows the mark of its agent, the mini form shows none', a
   expect(root().querySelector('.stage')).toBeNull();
   expect(root().querySelector('.title')).not.toBeNull();
   expect(buttons()).toHaveLength(2);
+});
+
+const figure = () => root().querySelector<HTMLElement>('.figure')!;
+
+test('a crew member stands on its card and looks up once', async () => {
+  const planner = [run('a', 'Planner', 'harbor-web', 'planner')];
+  await show(card({ title: 'Planner needs an answer', runs: planner }));
+  expect(figure().dataset).toMatchObject({ figure: 'planner', size: 'notice', state: 'resting' });
+  await vi.advanceTimersByTimeAsync(40);
+  expect(figure().dataset.state).toBe('needs_you');
+  // The title says who and what, so nobody hears it twice.
+  expect(figure().closest('[aria-hidden="true"]')).not.toBeNull();
+  // The same card with news: it is awake already.
+  await show(card({ title: 'Planner needs an answer', runs: planner, question: 'Which way?' }));
+  expect(figure().dataset.state).toBe('needs_you');
+  await show(card({ id: 2, kind: 'ready', title: 'Planner is ready', runs: planner }));
+  await vi.advanceTimersByTimeAsync(40);
+  expect(figure().dataset.state).toBe('ready');
+});
+
+test('on a shared card the crew stands small in its lines, and an unknown one shows a mark', async () => {
+  await show(card({ runs: [run('a', 'Writer', 'notes', 'writer'), run('b', 'Codex', 'notes', 'pilot')] }));
+  expect(root().querySelectorAll('.figure')).toHaveLength(1);
+  expect(figure().dataset).toMatchObject({ figure: 'writer', size: 'row', state: 'needs_you' });
+  expect(root().querySelectorAll('.stage img')).toHaveLength(1);
+  await show(card({ runs: [run('a', 'Writer', 'notes', 'writer')] }), false);
+  expect(figure()).toBeNull();
 });
 
 test('the last word before a silence has nothing to press', async () => {

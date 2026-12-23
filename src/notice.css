@@ -85,6 +85,8 @@ li { list-style: none; }
 }
 .stage { display: grid; flex: none; place-items: center; }
 .stage .app-icon { width: 26px; height: 26px; }
+/* The figure stands on the lower edge and looks over the upper one. */
+.stage .figure[data-size="notice"] { margin: -26px 0 -7px -8px; }
 /* Beside a question the mark stays with the name, and the buttons end with it. */
 #notice:has(.question) { align-items: flex-end; }
 #notice:has(.question) .stage { align-self: flex-start; margin-top: 4px; }
@@ -103,6 +105,7 @@ button { border: 0; background: none; color: inherit; font: inherit; cursor: poi
 .run { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; height: 34px; padding: 0 12px 0 8px; border-radius: 8px; text-align: start; }
 .run:hover { background: var(--hover); }
 .run .stage .app-icon { width: 20px; height: 20px; }
+.run .stage .figure { margin: 0 -4px; }
 .run .name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run .project { flex: 1; min-width: 60px; }
 .run .go { color: var(--accent); font-weight: 600; }

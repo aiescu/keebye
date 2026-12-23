@@ -9,6 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { targetIcon } from "./app-icons";
+import { figure, setFigure, type FigureId } from "./figures";
 import { wireHover } from "./hover";
 
 interface Run { id: string; name: string; project: string; crew: string | null }
@@ -21,6 +22,8 @@ interface Card {
   question: string | null;
 }
 interface View { card: Card | null; figures: boolean }
+
+const CREW: readonly string[] = ["lookout", "reader", "planner", "designer", "writer"] satisfies FigureId[];
 
 const root = document.getElementById("notice") as HTMLElement;
 const status = document.getElementById("notice-status") as HTMLElement;
@@ -56,11 +59,20 @@ function button(name: string, words: string, hover: string, command: string, arg
 const later = () => button("later", "Later", "Put this away. Keebye stays quiet for half a minute.", "notice_later", {});
 
 /** Who it is about, as a picture. Its name always stands beside it. */
-function stage(run: Run): HTMLElement {
+function stage(run: Run, card: Card, size: "notice" | "row"): HTMLElement {
   const node = document.createElement("span");
   node.className = "stage";
   node.setAttribute("aria-hidden", "true");
-  node.append(targetIcon(run.name, "agent"));
+  if (!run.crew || !CREW.includes(run.crew)) {
+    node.append(targetIcon(run.name, "agent"));
+    return node;
+  }
+  const state = card.kind === "ready" ? "ready" : "needs_you";
+  // The figure of a card that arrives was at rest, and looks up.
+  const wakes = size === "notice" && shown !== card.id;
+  const member = figure(run.crew as FigureId, wakes ? "resting" : state, size);
+  if (wakes) requestAnimationFrame(() => requestAnimationFrame(() => setFigure(member, state)));
+  node.append(member);
   return node;
 }
 
@@ -73,7 +85,7 @@ function single(card: Card, figures: boolean): Node[] {
   words.append(text("p", "project", run.project));
   if (card.question) words.append(text("p", "question", card.question));
   const open = button("open", "Open", "Go to it in the Factory.", "notice_open", { run: run.id });
-  return [...(figures ? [stage(run)] : []), words, later(), open];
+  return [...(figures ? [stage(run, card, "notice")] : []), words, later(), open];
 }
 
 function several(card: Card, figures: boolean): Node[] {
@@ -84,7 +96,7 @@ function several(card: Card, figures: boolean): Node[] {
   for (const run of card.runs) {
     const row = button("run", "", "Go to it in the Factory.", "notice_open", { run: run.id });
     row.setAttribute("aria-label", `Open ${run.name}, ${run.project}`);
-    row.append(...(figures ? [stage(run)] : []), text("span", "name", run.name), text("span", "project", run.project), text("span", "go", "Open"));
+    row.append(...(figures ? [stage(run, card, "row")] : []), text("span", "name", run.name), text("span", "project", run.project), text("span", "go", "Open"));
     const item = document.createElement("li");
     item.append(row);
     list.append(item);
