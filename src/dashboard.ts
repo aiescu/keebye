@@ -89,9 +89,11 @@ function renderSpeechRoute(): void {
     ? label.replace(" → ", " to ") + ". " + detail + ". Open Speech settings." : "Speech settings");
 }
 
-interface TerminalsOverview { open: number; needsYou: number; waiting: number }
+interface TerminalsOverview { open: number; waiting: number }
 
-let terminals: TerminalsOverview = { open: 0, needsYou: 0, waiting: 0 };
+let terminals: TerminalsOverview = { open: 0, waiting: 0 };
+/** Terminals and tasks that need the person, as the list in the Factory and the menu count them. */
+let needs = 0;
 let jobs: Pick<Job, "state" | "limit">[] = [];
 let jobsGeneration = 0;
 
@@ -99,7 +101,6 @@ let jobsGeneration = 0;
 function renderFactory(): void {
   const count = (which: (job: (typeof jobs)[number]) => boolean) => jobs.filter(which).length;
   const { open } = terminals, tasks = count(job => ["queued", "running", "needs_you"].includes(job.state));
-  const needs = terminals.needsYou + count(job => job.state === "needs_you");
   const waiting = terminals.waiting + count(job => job.state === "running" && !!job.limit);
   const badge = byId("factory-badge"), need = needs === 1 ? "1 needs you" : `${needs} need you`;
   badge.hidden = !needs;
@@ -608,6 +609,9 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   byId("open-factory").addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the Factory. Try again.")); });
   wireDashboardStage();
   const sayTerminals = (now?: TerminalsOverview) => { if (now) terminals = now; renderFactory(); };
+  const sayNeeds = (now?: number) => { if (typeof now === "number") needs = now; renderFactory(); };
+  void listen<number>("factory-needs-you", event => sayNeeds(event.payload)).catch(() => {})
+    .then(() => invoke<number>("factory_needs_you")).then(sayNeeds).catch(() => {});
   void listen<TerminalsOverview>("terminals-overview", event => sayTerminals(event.payload)).catch(() => {})
     .then(() => invoke<TerminalsOverview>("terminals_overview")).then(sayTerminals).catch(() => {});
   void Promise.all(["tasks-changed", "auth-state-changed"].map(name => listen(name, () => void refreshJobs()).catch(() => {}))).then(refreshJobs);

@@ -305,12 +305,6 @@ pub fn kick_poller(app: &AppHandle) {
     }
 }
 
-fn waiting_for_you(jobs: &[Job]) -> usize {
-    jobs.iter()
-        .filter(|job| job.state == JobState::NeedsYou)
-        .count()
-}
-
 /// Tell the windows about tasks only while one is active.
 fn poll(app: &AppHandle) {
     let Some(state) = app.try_state::<TasksState>() else {
@@ -328,7 +322,6 @@ fn poll(app: &AppHandle) {
             Vec::new()
         };
         if seen.as_ref().is_none_or(|before| *before != jobs) {
-            crate::tray::set_tasks_waiting(app, waiting_for_you(&jobs));
             let _ = app.emit("tasks-changed", ());
         }
         let keep_going = tasks::should_poll(&jobs);
@@ -671,18 +664,6 @@ mod tests {
         assert!(TASKS_NEED_PRO.contains("Keebye Pro"));
         // Reading stays open to Free accounts.
         assert_eq!(admit("settings"), Ok(()));
-    }
-
-    #[test]
-    fn the_menu_counts_only_tasks_that_wait_for_an_answer() {
-        let jobs: Vec<Job> = ["running", "needs_you", "done", "needs_you", "failed"]
-            .iter()
-            .map(|state| {
-                serde_json::from_value(serde_json::json!({ "id": "j", "state": state })).unwrap()
-            })
-            .collect();
-        assert_eq!(waiting_for_you(&jobs), 2);
-        assert_eq!(waiting_for_you(&[]), 0);
     }
 
     #[test]

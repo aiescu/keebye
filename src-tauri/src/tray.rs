@@ -6,8 +6,6 @@
 //! set together on the builder to avoid the double-render flicker you get when
 //! toggling the template flag after the icon is already displayed.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use tauri::{
     image::Image,
     menu::{
@@ -133,39 +131,20 @@ pub(crate) fn set_question_pending(app: &AppHandle, pending: bool) {
 }
 
 /// Terminals and tasks run on without their window, so the menu tells when one
-/// waits. They are counted in two places, and the menu shows the sum.
-struct FactoryEntry {
-    item: MenuItem<Wry>,
-    terminals: AtomicUsize,
-    tasks: AtomicUsize,
-}
+/// needs the person.
+struct FactoryEntry(MenuItem<Wry>);
 
-impl FactoryEntry {
-    fn tell(&self) {
-        let waiting = self.terminals.load(Ordering::Relaxed) + self.tasks.load(Ordering::Relaxed);
-        let _ = self.item.set_text(factory_label(waiting));
-    }
-}
-
-pub(crate) fn set_terminals_waiting(app: &AppHandle, waiting: usize) {
+pub(crate) fn set_needing(app: &AppHandle, needing: usize) {
     if let Some(entry) = app.try_state::<FactoryEntry>() {
-        entry.terminals.store(waiting, Ordering::Relaxed);
-        entry.tell();
+        let _ = entry.0.set_text(factory_label(needing));
     }
 }
 
-pub(crate) fn set_tasks_waiting(app: &AppHandle, waiting: usize) {
-    if let Some(entry) = app.try_state::<FactoryEntry>() {
-        entry.tasks.store(waiting, Ordering::Relaxed);
-        entry.tell();
-    }
-}
-
-fn factory_label(waiting: usize) -> String {
-    match waiting {
+fn factory_label(needing: usize) -> String {
+    match needing {
         0 => "Factory…".into(),
         1 => "Factory… (1 needs you)".into(),
-        _ => format!("Factory… ({waiting} need you)"),
+        _ => format!("Factory… ({needing} need you)"),
     }
 }
 
@@ -203,11 +182,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
     let factory_item = MenuItemBuilder::with_id("factory", factory_label(0)).build(app)?;
-    app.manage(FactoryEntry {
-        item: factory_item.clone(),
-        terminals: AtomicUsize::new(0),
-        tasks: AtomicUsize::new(0),
-    });
+    app.manage(FactoryEntry(factory_item.clone()));
 
     let language = LanguageMenu::build(app)?;
     for event in ["settings-changed", "auth-state-changed"] {

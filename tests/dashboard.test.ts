@@ -51,11 +51,12 @@ test('the sidebar has one entry for the Factory, and a failure to open it is sai
   await settle();
   expect(report).toHaveBeenCalledWith('Could not open the Factory. Try again.');
 });
-test('the entry for the Factory counts terminals and tasks that need the person', async () => {
+test('the entry for the Factory says what is open and how many need the person', async () => {
   let tasks: unknown = [];
   const answer = ipc.invoke.getMockImplementation()!;
   ipc.invoke.mockImplementation(async (cmd, args) => {
-    if (cmd === 'terminals_overview') return { open: 1, needsYou: 0, waiting: 0 };
+    if (cmd === 'terminals_overview') return { open: 1, waiting: 0 };
+    if (cmd === 'factory_needs_you') return 0;
     if (cmd === 'tasks_list') { if (typeof tasks === 'string') throw tasks; return tasks; }
     return answer(cmd, args);
   });
@@ -66,17 +67,21 @@ test('the entry for the Factory counts terminals and tasks that need the person'
   const badge = el('factory-badge'), says = () => [badge.hidden ? '' : badge.textContent, el('open-factory').dataset.hover];
   const tell = async (name: string, payload?: unknown) => { for (const [of, fn] of heard) if (of === name) fn({ payload }); await settle(); };
   expect(says()).toEqual(['', '1 terminal is open.']);
-  await tell('terminals-overview', { open: 4, needsYou: 1, waiting: 2 });
+  await tell('terminals-overview', { open: 4, waiting: 2 });
+  await tell('factory-needs-you', 1);
   expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
   tasks = [{ state: 'needs_you' }, { state: 'running', limit: { resets_at: null, retry_at: null } }, { state: 'done' }];
   await tell('tasks-changed');
+  await tell('factory-needs-you', 2);
   expect(says()).toEqual(['2', '4 terminals are open, 2 tasks are in the background, 2 need you, 3 wait for a usage limit.']);
   expect(badge.getAttribute('aria-label')).toBe('2 need you');
   // Signed out, the tasks of the account are gone.
   tasks = 'Sign in first.';
   await tell('auth-state-changed', { authenticated: false });
+  await tell('factory-needs-you', 1);
   expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
-  await tell('terminals-overview', { open: 0, needsYou: 0, waiting: 0 });
+  await tell('terminals-overview', { open: 0, waiting: 0 });
+  await tell('factory-needs-you', 0);
   expect(says()).toEqual(['', 'Opens your agents, in terminals and in the background']);
 });
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{

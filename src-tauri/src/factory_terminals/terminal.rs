@@ -1067,13 +1067,6 @@ impl Live {
         program.is_some_and(|program| self.about.agent != Agent::Shell || program.busy())
     }
 
-    /// A question is open, or a prompt of `viewer` did not arrive.
-    pub fn needs_person(&self, viewer: Option<&Account>) -> bool {
-        let state = self.state();
-        let unsent = state.drafts_of(viewer).next().is_some();
-        unsent || state.running && state.phase() == Phase::NeedsYou
-    }
-
     /// Whether what is on its way may go in now.
     fn may_send(&self, id: u64, owner: Option<&Account>, needs_pro: bool) -> bool {
         let standing = standing(&*self.accounts, owner);

@@ -116,13 +116,11 @@ pub struct Terminal {
     pub log: Vec<LogEntry>,
 }
 
-/// What goes on in the terminals, in numbers, for the tray and the dashboard.
+/// What goes on in the terminals, in numbers, for the dashboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub open: usize,
-    /// Terminals with a question or a text that was not sent.
-    pub needs_you: usize,
     /// For a usage limit to reset.
     pub waiting: usize,
 }
@@ -274,11 +272,8 @@ impl Terminals {
 
     fn overview(&self) -> Overview {
         let all = self.all();
-        let viewer = self.viewer();
-        let needs = |live: &&Arc<Live>| live.needs_person(viewer.as_ref());
         Overview {
             open: all.len(),
-            needs_you: all.iter().filter(needs).count(),
             waiting: all.iter().filter(|live| live.waits()).count(),
         }
     }
@@ -492,9 +487,7 @@ impl Page for TerminalsWindow {
         // Nobody holds a terminal while telling this, so all can be asked.
         let app = self.0.clone();
         let _ = self.0.run_on_main_thread(move || {
-            let overview = overview();
-            crate::tray::set_terminals_waiting(&app, overview.needs_you);
-            let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview);
+            let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview());
         });
     }
 

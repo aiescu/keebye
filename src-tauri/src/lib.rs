@@ -256,6 +256,7 @@ pub fn run() {
             assistant::factory_discard,
             assistant::factory_paste,
             notices::factory_states,
+            notices::factory_needs_you,
             notices::notice_card,
             notices::notice_area,
             notices::notice_later,

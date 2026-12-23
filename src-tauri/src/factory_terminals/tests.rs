@@ -574,6 +574,13 @@ impl Desk {
         panic!("no {what}: {:?} {:?}", self.text(id), self.view(id));
     }
 
+    /// Whether the person last heard that it needs them.
+    fn needs_person(&self, id: &str) -> bool {
+        let stood = self.notes.stood.lock().unwrap();
+        let last = stood.iter().rev().find(|report| report.id == id);
+        last.is_some_and(|report| report.state == RunState::NeedsYou)
+    }
+
     /// The prompt that needs a look of the person.
     fn draft(&self, id: &str) -> Option<(Delivery, String)> {
         let draft = self.view(id).draft?;
@@ -592,14 +599,14 @@ fn a_first_prompt_that_is_refused_is_kept_and_not_tried_again() {
     desk.until_text(&id, "ready>");
     let waiting = desk.view(&id).draft.unwrap();
     assert_eq!(waiting.state, Delivery::Waiting);
-    assert_eq!(desk.terminals.overview().needs_you, 0);
+    assert!(!desk.needs_person(&id));
     desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
     let draft = Some((Delivery::Unsent, "fix it".to_owned()));
     assert_eq!(desk.draft(&id), draft);
-    assert_eq!(desk.terminals.overview().needs_you, 1);
     for later in 10..30 {
         desk.look(Duration::from_secs(later));
     }
+    assert!(desk.needs_person(&id));
     assert_eq!(tried.lock().unwrap().len(), 1);
     assert_eq!(desk.text(&id), "ready>");
     assert_eq!(desk.draft(&id), draft);
@@ -659,7 +666,8 @@ fn a_prompt_left_by_an_ended_program_is_sent_only_by_the_person() {
     desk.until_ended(&id);
     let draft = Some((Delivery::Unsent, "update".to_owned()));
     assert_eq!(desk.draft(&id), draft);
-    assert_eq!(desk.terminals.overview().needs_you, 1);
+    desk.look(Duration::ZERO);
+    assert!(desk.needs_person(&id));
 
     desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
     desk.until_text(&id, LINE_READY);
@@ -902,7 +910,7 @@ fn a_waiting_prompt_goes_to_nobody_elses_account() {
         let seen = desk.live(&id).view(who.as_ref());
         assert_eq!((seen.draft, seen.prompt), (None, None));
         assert!(seen.running);
-        assert_eq!(desk.terminals.overview().needs_you, 0);
+        assert!(!desk.needs_person(&id));
 
         // Its writer comes back, and still has to say so again.
         desk.sign_in(Some(Account::new("ana@example.com".into(), Some(7))));
@@ -913,7 +921,7 @@ fn a_waiting_prompt_goes_to_nobody_elses_account() {
         assert_eq!(desk.text(&id), "ready>");
         let draft = Some((Delivery::Unsent, "secret plan".to_owned()));
         assert_eq!(desk.draft(&id), draft);
-        assert_eq!(desk.terminals.overview().needs_you, 1);
+        assert!(desk.needs_person(&id));
     }
 }
 
@@ -1817,10 +1825,10 @@ fn a_question_is_the_persons_to_answer() {
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
     let overview = Overview {
         open: 1,
-        needs_you: 1,
         waiting: 0,
     };
     assert_eq!(desk.terminals.overview(), overview);
+    assert!(desk.needs_person(&id));
     let delivery = desk.terminals.send(std::slice::from_ref(&id), "Other");
     assert_eq!(delivery.skipped, std::slice::from_ref(&id));
     std::thread::sleep(Duration::from_millis(100));

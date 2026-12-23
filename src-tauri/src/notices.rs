@@ -26,6 +26,8 @@ use crate::windows::{only_from, NOTICE, SETTINGS, TERMINALS};
 
 /// How one run stands now, sent only when it changed.
 const STATE: &str = "factory-state";
+/// How many terminals and tasks need the person, for the dashboard.
+const NEEDS_YOU: &str = "factory-needs-you";
 /// For the card: ask [`notice_card`] again.
 const CHANGED: &str = "notice-changed";
 /// For the page with what the person opened: ask [`notice_target`].
@@ -182,6 +184,7 @@ pub fn start(app: &AppHandle) {
 fn run(app: &AppHandle) {
     let notices = app.state::<Notices>();
     let mut shown = View::default();
+    let mut counted = 0;
     let mut pointed = false;
     let mut in_front = false;
     loop {
@@ -189,6 +192,12 @@ fn run(app: &AppHandle) {
         read_tasks(app);
         if let Some(state) = app.try_state::<AppState>() {
             notices.desk().obey(&state.current_settings());
+        }
+        let needing = notices.desk().board.needing();
+        if needing != counted {
+            counted = needing;
+            crate::tray::set_needing(app, needing);
+            let _ = app.emit_to(SETTINGS, NEEDS_YOU, needing);
         }
         let held = held(app);
         let came = !std::mem::replace(&mut in_front, factory_in_front(app)) && in_front;
@@ -337,6 +346,17 @@ fn read_tasks(app: &AppHandle) {
             desk.take(app, task, now);
         }
     });
+}
+
+/// The number of [`NEEDS_YOU`], for a dashboard that opens later.
+#[tauri::command(async)]
+pub fn factory_needs_you(app: AppHandle, webview: tauri::Webview) -> Result<usize, String> {
+    only_from(
+        webview.label(),
+        SETTINGS,
+        "Only the dashboard can ask for this",
+    )?;
+    Ok(on_desk(&app, |desk, _| desk.board.needing()).unwrap_or_default())
 }
 
 /// How everything stands, for a page that opens later than [`STATE`] was sent.
