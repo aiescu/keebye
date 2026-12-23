@@ -138,6 +138,13 @@ test("App updates has the same room above its text as below, with and without no
 test("the notes of an update keep their lines", () => {
   expect(rule(read("settings.css"), "#update-notes {")).toContain("white-space: pre-line");
 });
+test("a line of the Lookout breaks instead of being cut off", () => {
+  // The words of every other button stay on one line.
+  const line = rule(read("terminals.css"), ".report-line {");
+  expect(line).toContain("white-space: normal");
+  expect(line).toContain("overflow-wrap: anywhere");
+});
+
 test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
   const css = read("settings.css"), correction = read("correction.css");
   const scrim = /background: #\w+;/.exec(rule(correction, ".correction::backdrop"))![0];
