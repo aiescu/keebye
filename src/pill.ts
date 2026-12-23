@@ -115,7 +115,7 @@ function renderResting(): void {
     label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
   } else if (model === "error") {
     pill.dataset.rest = "error";
-    label.textContent = modelAdvice ?? "Speech model unavailable — open Settings to download or retry";
+    label.textContent = modelAdvice ?? "Speech model unavailable. Open Settings to download or retry.";
   } else {
     // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
     pill.dataset.rest = "mic";
@@ -171,7 +171,7 @@ function render(): void {
     pill.dataset.mode = "status";
     pill.dataset.rest = "error";
     pill.dataset.tone = "error";
-    label.textContent = "Live dictation status unavailable — reopen Keebye";
+    label.textContent = "Live dictation status unavailable. Reopen Keebye.";
   } else if (pipeline === "idle") renderResting();
   else renderPipeline(pipeline);
   if (pipeline !== "recording") {
@@ -391,7 +391,7 @@ void listenWithRecovery<{ message: string }>("factory-sent", (event) => {
 });
 
 void listenWithRecovery<{ rest: boolean }>("inject-fallback", (event) => {
-  showMessage(`${event.payload.rest ? "The rest is" : "Text left"} on clipboard — paste manually`, "warn");
+  showMessage(`${event.payload.rest ? "The rest is" : "Text left"} on clipboard. Paste manually.`, "warn");
 });
 
 void listenWithRecovery<{ culprit: string | null }>("secure-input-active", (event) => {
