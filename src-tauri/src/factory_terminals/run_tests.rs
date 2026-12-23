@@ -283,3 +283,129 @@ fn a_run_stays_in_the_list_when_it_could_not_open() {
     desk.sign_in(Some(ana()));
     assert!(desk.go_on(run(), true, asked(&prompts)).is_ok());
 }
+
+fn rounds(rounds: u32) -> Limits {
+    Limits {
+        rounds: Some(rounds),
+        ..Limits::default()
+    }
+}
+
+/// Takes a line, works and finishes, again and again.
+fn rounds_of_work() -> String {
+    agent("n=0; while :; do prompt; n=$((n+1)); echo \"finished:$n.\"; done")
+}
+
+impl Desk {
+    fn limit(&self, id: &str, limits: Limits) {
+        let work = Work::new(limits, Moment::now().unix);
+        self.live(id).set_limits(Some(work), Some(&ana()));
+    }
+
+    /// Opens an agent that finishes its first round.
+    fn after_a_round(&self, plan: Plan, limits: Limits) -> String {
+        let id = self.open(Agent::Codex, &rounds_of_work(), None).unwrap();
+        self.until_text(&id, "❯");
+        self.live(&id).set_plan(plan, Some(&ana()));
+        self.limit(&id, limits);
+        self.look_at(MIDNIGHT, 2);
+        self.live(&id).input("first\r".into()).unwrap();
+        self.rest_after(&id, 1);
+        id
+    }
+
+    /// Lets the agent end its round `n`, and rest.
+    fn rest_after(&self, id: &str, n: i64) {
+        let now = MIDNIGHT + 60 * n;
+        self.until_seen(id, now, &format!("finished:{n}."));
+        for later in [12, 14, 30] {
+            self.look_at(now + later, 12);
+        }
+    }
+}
+
+#[test]
+fn autonomous_mode_stops_after_the_rounds_of_the_person() {
+    let desk = Desk::new();
+    let id = desk.after_a_round(repeating("one more"), rounds(2));
+    desk.rest_after(&id, 2);
+    desk.rest_after(&id, 3);
+    let view = desk.view(&id);
+    let reason = Stop::RoundsDone;
+    assert_eq!(view.phase, Phase::Stopped { reason });
+    assert_eq!((view.repeats, view.rounds), (2, 3));
+    assert_eq!(view.result, Some(Verdict::Finished));
+    assert_eq!(desk.text(&id).matches("took:one more.").count(), 2);
+    // It is still true after Keebye was closed.
+    let kept = desk.kept(&id).unwrap();
+    assert_eq!((kept.limits, kept.sent), (Some(rounds(2)), 2));
+    assert_eq!(kept.state, State::Stopped);
+}
+
+#[test]
+fn limits_go_with_the_plan_and_with_their_person() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, "sleep 600", None).unwrap();
+    let live = desk.live(&id);
+    desk.limit(&id, rounds(3));
+    assert_eq!(desk.view(&id).limits, Some(rounds(3)));
+    assert_eq!(live.view(Some(&ben())).limits, None);
+    // Autonomous mode is off, and so is everything about it.
+    live.set_plan(Plan::default(), None);
+    assert_eq!(desk.view(&id).limits, None);
+    assert_eq!(desk.kept(&id).unwrap().limits, None);
+
+    live.set_plan(keep_going(), Some(&ana()));
+    desk.limit(&id, rounds(3));
+    live.set_limits(None, None);
+    let view = desk.view(&id);
+    assert_eq!((view.limits, view.plan), (None, keep_going()));
+    desk.limit(&id, rounds(3));
+    // Somebody else begins with nothing of Ana's.
+    live.set_plan(repeating("Mine"), Some(&ben()));
+    let view = live.view(Some(&ben()));
+    assert_eq!((view.limits, view.plan), (None, repeating("Mine")));
+}
+
+#[test]
+fn somebody_else_signing_in_ends_the_limits() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, "sleep 600", None).unwrap();
+    desk.limit(&id, rounds(3));
+    desk.sign_in(None);
+    desk.look(Duration::from_secs(1));
+    assert_eq!(desk.view(&id).limits, Some(rounds(3)));
+    desk.sign_in(Some(ben()));
+    desk.look(Duration::from_secs(2));
+    assert_eq!(desk.view(&id).limits, None);
+    assert_eq!(desk.log(&id), [Event::Stopped]);
+}
+
+#[test]
+fn a_new_start_and_a_new_keebye_keep_the_limits() {
+    let desk = Desk::new();
+    let run = Record {
+        limits: Some(Limits {
+            hours: Some(4),
+            ..rounds(5)
+        }),
+        used: 3 * HOUR,
+        sent: 2,
+        ..earlier(State::Working)
+    };
+    let opened = desk.go_on(run.clone(), true, asked(&Asked::default()));
+    let terminal = opened.unwrap();
+    assert_eq!(terminal.limits, run.limits);
+    // An hour is left of the four.
+    let left = terminal.ends_at.unwrap() / 1000 - Moment::now().unix;
+    assert!((HOUR - 60..=HOUR).contains(&left), "{left}");
+    let kept = desk.kept(&run.id).unwrap();
+    assert_eq!((kept.used, kept.sent), (3 * HOUR, 2));
+
+    let id = desk.open(Agent::Claude, "read line", None).unwrap();
+    desk.limit(&id, rounds(3));
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_ended(&id);
+    desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
+    assert_eq!(desk.view(&id).limits, Some(rounds(3)));
+}

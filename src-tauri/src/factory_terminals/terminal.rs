@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, CONTINUE};
+use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, Verdict, CONTINUE};
 use keebye_core::crew::CrewId;
 use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
+use keebye_core::run_limits::Work;
 use keebye_core::run_record::{codex_farewell, Record};
 use keebye_core::screen::Screen;
 use keebye_core::task_limit::stays_awake;
@@ -165,11 +166,6 @@ enum What {
     Own { act: Act, again: bool, at: Instant },
 }
 
-/// Whether autonomous mode is on.
-fn on(plan: &Plan) -> bool {
-    plan.keep_going || plan.repeat.is_some()
-}
-
 fn unix_ms() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |since| since.as_millis() as i64)
@@ -244,11 +240,15 @@ impl State {
         if self.owner.as_ref().is_some_and(|before| !before.is(&owner)) {
             self.kept.prompt = None;
         }
-        let plan = Plan {
-            keep_going: self.planner.is_some() && self.autonomy.plan().keep_going,
-            repeat: None,
-        };
-        self.autonomy = Autonomy::new(agent, plan);
+        let mut autonomy = Autonomy::new(agent, Plan::default());
+        if self.planner.is_some() {
+            autonomy.set_plan(Plan {
+                keep_going: self.autonomy.plan().keep_going,
+                repeat: None,
+            });
+            autonomy.set_limits(self.autonomy.work().cloned());
+        }
+        self.autonomy = autonomy;
         self.owner = Some(owner);
         old
     }
@@ -275,7 +275,7 @@ impl State {
         let phase = self.autonomy.phase().clone();
         // With the last repeat the plan can become empty.
         let stopped = matches!(phase, Phase::Stopped { .. });
-        if phase == *before || !on(self.autonomy.plan()) && !stopped {
+        if phase == *before || !self.autonomy.is_on() && !stopped {
             return;
         }
         match phase {
@@ -290,6 +290,9 @@ impl State {
             Phase::Stopped {
                 reason: Stop::RepeatsDone,
             } => self.note(Event::Finished, None),
+            Phase::Stopped {
+                reason: Stop::TimeUp,
+            } => self.note(Event::TimeUp, None),
             Phase::Stopped { .. } => self.note(Event::Stopped, None),
             Phase::Off | Phase::Watching => {}
         }
@@ -424,6 +427,7 @@ impl State {
         let about = &live.about;
         let owner = self.owner.clone().filter(|_| about.agent != Agent::Shell)?;
         let mut plan = Plan::default();
+        let mut work = None;
         if self
             .planner
             .as_ref()
@@ -436,7 +440,12 @@ impl State {
                 repeat.times = repeat.times.saturating_sub(sent);
                 (repeat.times > 0).then_some(repeat)
             });
+            work = self.autonomy.work();
         }
+        // To the minute, because every change is written down. Without a number
+        // of hours nobody counts them.
+        let hours = work.is_some_and(|work| work.ends_at().is_some());
+        let (used, sent) = work.map_or((0, 0), |work| work.used(Moment::now().unix));
         let run = &self.kept;
         let record = Record {
             id: live.id.clone(),
@@ -449,9 +458,9 @@ impl State {
             began: run.began,
             prompt: run.prompt.clone(),
             plan,
-            limits: None,
-            used: 0,
-            sent: 0,
+            limits: work.map(|work| work.limits().clone()),
+            used: if hours { used / 60 * 60 } else { 0 },
+            sent,
             state: run::state(self.running, &self.phase(), &self.autonomy),
             journal: self.log.iter().cloned().collect(),
             opened_at: run.opened_at,
@@ -486,14 +495,33 @@ impl State {
 
     /// Takes a plan of `planner`.
     fn set_plan(&mut self, plan: Plan, planner: Option<Account>) {
-        let same = plan.repeat == self.autonomy.plan().repeat && on(&plan);
+        let same = plan.repeat == self.autonomy.plan().repeat && plan != Plan::default();
         if let Some(sending) = &mut self.sending {
             // What the old plan wanted is stopped, if there is still time.
             let own = matches!(sending.what, What::Own { .. });
             sending.cancelled |= own && !same;
         }
-        self.planner = planner.filter(|_| on(&plan));
+        self.leave_to(planner.as_ref());
         self.autonomy.set_plan(plan);
+        self.planner = planner.filter(|_| self.autonomy.is_on());
+    }
+
+    /// Takes limits of `planner`, or none, which anybody may ask for.
+    fn set_limits(&mut self, work: Option<Work>, planner: Option<Account>) {
+        if work.is_some() {
+            self.leave_to(planner.as_ref());
+            self.planner = planner;
+        }
+        self.autonomy.set_limits(work);
+        self.planner.take_if(|_| !self.autonomy.is_on());
+    }
+
+    /// Nobody goes on with the plan or the limits of somebody else.
+    fn leave_to(&mut self, planner: Option<&Account>) {
+        let other = |old: &Account| planner.is_some_and(|planner| !old.is(planner));
+        if self.planner.as_ref().is_some_and(other) {
+            self.autonomy.set_plan(Plan::default());
+        }
     }
 
     /// The program ended. Whatever was still on its way will not arrive.
@@ -726,11 +754,20 @@ impl State {
     }
 
     /// Everything a look can change for the page.
-    fn shown(&self) -> (Phase, u32, Option<LogEntry>, Option<Delivery>) {
+    fn shown(
+        &self,
+    ) -> (
+        Phase,
+        u32,
+        Option<LogEntry>,
+        Option<Delivery>,
+        Option<Verdict>,
+    ) {
         let news = self.log.back().cloned();
         let owner = self.owner.as_ref();
         let draft = self.draft(owner).map(|draft| draft.state);
-        (self.phase(), self.autonomy.sent(), news, draft)
+        let sent = self.autonomy.sent();
+        (self.phase(), sent, news, draft, self.autonomy.verdict())
     }
 }
 
@@ -979,6 +1016,8 @@ impl Live {
     /// As the page shows it to `viewer`.
     pub fn view(&self, viewer: Option<&Account>) -> Terminal {
         let state = self.state();
+        let own = may_read(state.planner.as_ref(), viewer);
+        let work = state.autonomy.work().filter(|_| own);
         Terminal {
             id: self.id.clone(),
             agent: self.about.agent,
@@ -993,6 +1032,10 @@ impl Live {
             plan: state.plan_for(viewer),
             phase: state.phase(),
             repeats: state.autonomy.repeats(),
+            limits: work.map(|work| work.limits().clone()),
+            rounds: work.map_or(0, Work::rounds),
+            ends_at: work.and_then(Work::ends_at).map(|at| at * 1000),
+            result: state.autonomy.verdict(),
             prompt: state
                 .prompt
                 .as_ref()
@@ -1083,8 +1126,18 @@ impl Live {
     }
 
     pub fn set_plan(&self, plan: Plan, planner: Option<&Account>) {
+        self.change(|state| state.set_plan(plan, planner.cloned()));
+    }
+
+    /// How far autonomous mode may go from now on.
+    pub fn set_limits(&self, work: Option<Work>, planner: Option<&Account>) {
+        self.change(|state| state.set_limits(work, planner.cloned()));
+    }
+
+    /// Changes autonomous mode, and has it look at once.
+    fn change(&self, change: impl FnOnce(&mut State)) {
         let mut state = self.state();
-        state.set_plan(plan, planner.cloned());
+        change(&mut state);
         self.remember(&mut state);
         state.look_at = state.running.then(Instant::now);
         drop(state);
@@ -1179,7 +1232,7 @@ impl Live {
             return Some(at);
         }
         let run = state.run;
-        let watched = on(state.autonomy.plan()) && self.about.agent != Agent::Shell;
+        let watched = state.autonomy.is_on();
         let planner = state.planner.clone();
         let first = state.first.is_some();
         let owner = state.owner.clone();
@@ -1201,7 +1254,7 @@ impl Live {
             state.set_plan(Plan::default(), None);
             state.note(Event::Stopped, None);
         }
-        let watched = watched && on(state.autonomy.plan());
+        let watched = watched && state.autonomy.is_on();
         // Without an account that may use it, autonomous mode does not even
         // count: it goes on where it was.
         let paused = watched && of_plan != Some(Standing::Go);

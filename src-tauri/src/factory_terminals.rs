@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use keebye_core::autonomy::{Agent, Phase, Plan, CONTINUE};
+use keebye_core::autonomy::{Agent, Phase, Plan, Verdict, CONTINUE};
 use keebye_core::crew::CrewId;
 use keebye_core::delivery;
 use keebye_core::owner::Account;
+use keebye_core::run_limits::{Limits, Work};
 use keebye_core::run_record::{Next, Record};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -92,6 +93,15 @@ pub struct Terminal {
     pub phase: Phase,
     /// How often Keebye sent the prompt of the plan.
     pub repeats: u32,
+    /// How far autonomous mode may go, or `None` without limits.
+    pub limits: Option<Limits>,
+    /// Finished rounds since the limits were set.
+    pub rounds: u32,
+    /// When the hours of the limits are over, in Unix milliseconds.
+    pub ends_at: Option<i64>,
+    /// How the latest work ended: the agent says that it has finished, or the
+    /// check of the person passed as well.
+    pub result: Option<Verdict>,
     /// The person's latest prompt that went through Keebye, so that the page can
     /// offer to go on with it in another agent.
     pub prompt: Option<String>,
@@ -330,11 +340,18 @@ impl Terminals {
         let mut plan = run.plan.clone();
         // A prompt is not repeated in a conversation that never had it.
         plan.repeat.take_if(|_| !same);
+        // What was used of the limits before stays used.
+        let (used, sent) = (run.used, run.sent);
+        let limits = run.limits.clone().and_then(|limits| limits.valid().ok());
+        let work = limits.map(|limits| Work::resume(limits, Moment::now().unix, used, sent));
         let (page, accounts) = (self.page.clone(), self.accounts.clone());
         let live = Live::again(run, name, prepare, page, accounts, self.clock.clone());
         let live = Arc::new(live);
         live.start(size, prompt, owner.clone())?;
         live.set_plan(plan, Some(&owner));
+        if work.is_some() {
+            live.set_limits(work, Some(&owner));
+        }
         self.add(live, seat, &owner)
     }
 
