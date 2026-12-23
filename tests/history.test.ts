@@ -67,7 +67,7 @@ test('history distinguishes the December builds and preserves the translation ro
   await import('../src/history');
   await vi.waitFor(() => expect(document.querySelectorAll('#list .badge')).toHaveLength(5));
   expect(Array.from(document.querySelectorAll('#list .badge'), badge => badge.textContent))
-    .toEqual(['Parakeet', 'Parakeet · Dec 2026', 'Parakeet FP32', 'Canary · ro', 'Canary · Dec 2026 · ro → en']);
+    .toEqual(['Parakeet Standard', 'Parakeet · Dec 2026', 'Parakeet Max', 'Canary Multilingual · ro', 'Canary · Dec 2026 · ro → en']);
 });
 
 test('History and Search offer copy-only editing for translated tasks and approved replies', async () => {
