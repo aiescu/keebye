@@ -67,6 +67,8 @@ pub enum InjectionOutcome {
     /// the caller knows whether they could be saved.
     Stopped(Stop),
     Skipped,
+    /// Clipboard preparation failed; no reliable insertion occurred. The
+    /// caller tells the user, as for `Stopped`.
     Failed,
 }
 
@@ -79,8 +81,6 @@ pub enum InjectEvent {
     /// user can paste manually. No restore is performed. With `rest`, its
     /// beginning has arrived, and only what follows is there.
     Fallback { rest: bool },
-    /// Clipboard preparation failed; no reliable insertion occurred.
-    Failed,
     /// The text is in, but the item the user had copied could not be saved.
     CopyReplaced,
 }
@@ -184,10 +184,7 @@ fn type_out(
             InjectionOutcome::Fallback
         }
         Ok(None) => InjectionOutcome::Stopped(Stop::Changed),
-        Err(_) => {
-            emit(InjectEvent::Failed);
-            InjectionOutcome::Failed
-        }
+        Err(_) => InjectionOutcome::Failed,
     }
 }
 
@@ -371,10 +368,7 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
                 match write_piece(&rest, initial, Some(&current), snap.as_ref()) {
                     Ok(Some(updated)) => updated,
                     Ok(None) => return InjectionOutcome::Stopped(Stop::Changed),
-                    Err(_) => {
-                        emit(InjectEvent::Failed);
-                        return InjectionOutcome::Failed;
-                    }
+                    Err(_) => return InjectionOutcome::Failed,
                 }
             } else {
                 current
@@ -403,7 +397,6 @@ fn paste_pieces<'a, P: FnOnce() -> Result<(), PasteError>>(
             return outcome;
         }
         if outcome != InjectionOutcome::Inserted {
-            emit(InjectEvent::Failed);
             return outcome;
         }
         last_session = session;

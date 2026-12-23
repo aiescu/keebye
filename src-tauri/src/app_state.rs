@@ -75,7 +75,9 @@ use keebye_core::dictionary;
 use keebye_core::gain;
 use keebye_core::gesture::{self, Gesture, Modifiers};
 use keebye_core::hotkey::{Cmd, Note, Trigger};
-use keebye_core::inject_plan::{may_continue, plan_injection, FocusInfo, InjectPlan, Stop};
+use keebye_core::inject_plan::{
+    may_continue, not_inserted, plan_injection, FocusInfo, InjectPlan, Stop,
+};
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
@@ -1029,15 +1031,6 @@ impl AppInjector {
                 InjectEvent::Refused { reason } => {
                     let _ = app.emit("inject-refused", ReasonPayload { reason });
                 }
-                InjectEvent::Failed => {
-                    let _ = app.emit(
-                        "session-error",
-                        MessagePayload {
-                            message: "Could not insert text. Check clipboard access and try again."
-                                .into(),
-                        },
-                    );
-                }
                 InjectEvent::Fallback { rest } => {
                     let _ = app.emit("inject-fallback", FallbackPayload { rest });
                 }
@@ -1104,9 +1097,16 @@ impl AppInjector {
                 Err(e) => eprintln!("keebye: failed to record dictation history: {e:#}"),
             }
         }
-        if let InjectionOutcome::Stopped(stop) = outcome {
-            let reason = stop.message(saved).into();
-            let _ = self.app.emit("inject-refused", ReasonPayload { reason });
+        match outcome {
+            InjectionOutcome::Stopped(stop) => {
+                let reason = stop.message(saved).into();
+                let _ = self.app.emit("inject-refused", ReasonPayload { reason });
+            }
+            InjectionOutcome::Failed => {
+                let message = not_inserted(saved).into();
+                let _ = self.app.emit("session-error", MessagePayload { message });
+            }
+            _ => {}
         }
     }
 }

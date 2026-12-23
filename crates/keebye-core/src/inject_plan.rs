@@ -145,6 +145,16 @@ impl Stop {
     }
 }
 
+/// What to tell the user when the text could not be put in. `saved` means the
+/// words are in History now.
+pub fn not_inserted(saved: bool) -> &'static str {
+    if saved {
+        "Could not insert text. Your words are in History."
+    } else {
+        "Could not insert text. Check clipboard access and try again."
+    }
+}
+
 /// Checked between the steps of an insertion. Secure input decides, whatever
 /// else has changed: a password prompt can bring its own app to the front.
 pub fn may_continue(same_target: bool, secure_input: bool) -> Result<(), Stop> {
@@ -600,6 +610,18 @@ mod tests {
             assert!(!stop.message(saved).contains("History"));
         }
         assert!(Stop::SecureInput.message(false).contains("password field"));
+    }
+
+    #[test]
+    fn a_failed_insertion_says_where_the_words_are_or_what_to_check() {
+        assert_eq!(
+            not_inserted(true),
+            "Could not insert text. Your words are in History."
+        );
+        assert_eq!(
+            not_inserted(false),
+            "Could not insert text. Check clipboard access and try again."
+        );
     }
 
     fn focus(bundle_id: &str) -> FocusInfo {
