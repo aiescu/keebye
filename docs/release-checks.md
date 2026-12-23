@@ -2,6 +2,37 @@
 
 Some things about a release can only be seen by a person at a real computer. This page lists them. Copy the table for each release, fill in one line for each check and publish only when no field is empty and no check has failed.
 
+## Build the files
+
+The Windows installers come from a Windows PC, see [WINDOWS.md](WINDOWS.md). The files for Macs come from a Mac with Apple silicon and the tools that [CONTRIBUTING.md](../CONTRIBUTING.md) names. The maintainers keep the certificate and the keys. None of them is in this repository, and none belongs in a file of it.
+
+| Variable | What it holds |
+| --- | --- |
+| `APPLE_SIGNING_IDENTITY` | The name of the Developer ID Application certificate in the keychain |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | The account that sends the app to Apple for notarization, with an app-specific password |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The key for updates. It has to belong to the `pubkey` in `src-tauri/tauri.conf.json`: installed apps refuse an update with another signature. |
+
+```bash
+npm ci
+npx tauri build --bundles app,dmg
+```
+
+The `.dmg` is then in `target/release/bundle/dmg`. `Keebye.app.tar.gz` and `Keebye.app.tar.gz.sig` are in `target/release/bundle/macos`. Write `latest.json` by hand, with the text from the release notes and the whole content of the `.sig` file:
+
+```json
+{
+  "version": "0.3.0",
+  "notes": "Needs a Mac with Apple silicon and macOS 13.4 or later. …",
+  "pub_date": "2027-01-15T10:00:00Z",
+  "platforms": {
+    "darwin-aarch64": {
+      "signature": "…",
+      "url": "https://github.com/aiescu/keebye-releases/releases/download/v0.3.0/Keebye.app.tar.gz"
+    }
+  }
+}
+```
+
 ## Before the checks
 
 1. Build from one exact commit and write its whole number down.
@@ -74,10 +105,11 @@ Do not open the upgraded data with 0.2.0 again. To go back in a test, delete the
 
 ## Publishing
 
-Version 0.2.0 looks at the update feed each time it starts, installs what it finds without asking and restarts. It also runs on macOS 11 to 13.3, where newer versions do not open. The feed cannot tell these Macs apart. So decide before you change `latest.json` what these Macs should get, and write the decision down with the release. One way is to give newer versions a feed of their own and leave the old one as it is.
+Version 0.2.0 looks at the update feed each time it starts, installs what it finds without asking and restarts. It also runs on macOS 11 to 13.3, where newer versions do not open. The feed cannot tell these Macs apart. So decide before you publish what these Macs should get, and write the decision down with the release. One way is to give newer versions a feed of their own and leave the old one as it is.
 
 1. Publish the notes first ([those for 0.3.0](release-notes-0.3.0.md)). They and the text in `latest.json` say which systems the release needs. For example: "Needs a Mac with Apple silicon and macOS 13.4 or later, or 64-bit Windows 10 or 11. On an older macOS, stay on 0.2.0."
-2. Publish the files, download each one again and compare the hashes.
-3. Change `latest.json` last, when every line of the table is filled in.
+2. Create the release `v0.3.0` in `aiescu/keebye-releases` with all files, and mark it as a **pre-release**. Installed apps read `latest.json` from the release that GitHub calls the latest, and a pre-release never is. So nothing reaches them yet. A normal release would start the update everywhere at once.
+3. Download each file again from that release and compare the hashes. Open `releases/latest` in the browser: it still shows the previous version.
+4. When every line of the table is filled in, take the mark away and make the release the latest. From this moment installed apps update themselves. The website comes after this step, because its deployment refuses a pre-release.
 
-If something is wrong after that, put the previous `latest.json` back and take the download links down. Then publish a corrected build with a higher version. Never replace a published file under the same version.
+If something is wrong after that, make the previous release the latest again and take the download links down. Then publish a corrected build with a higher version. Never replace a published file under the same version.
