@@ -11,6 +11,7 @@
 use serde::Serialize;
 
 use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
+use crate::insights::days_from_civil;
 use crate::questions::last_question;
 use crate::tasks::{Job, JobState, Verification};
 
@@ -337,21 +338,27 @@ pub fn line(standing: &Standing, look: &Look, title: &str) -> Option<String> {
     }
 }
 
-/// The same for a coding task. `until` is when Keebye continues it.
-pub fn of_task(
-    job: &Job,
-    until: Option<i64>,
-    unix: i64,
-    utc_offset: i32,
-) -> (Standing, Option<String>) {
+/// The Unix seconds of a time as a task carries it: "2026-12-22T13:45:00Z".
+fn unix_seconds(time: &str) -> Option<i64> {
+    let part = |from: usize, to: usize| time.get(from..to)?.parse::<u32>().ok();
+    let day = days_from_civil(part(0, 4)? as i32, part(5, 7)?, part(8, 10)?);
+    let second = part(11, 13)? * 3_600 + part(14, 16)? * 60 + part(17, 19)?;
+    Some(day * DAY + i64::from(second))
+}
+
+/// The same for a coding task.
+pub fn of_task(job: &Job, unix: i64, utc_offset: i32) -> (Standing, Option<String>) {
     let label = Some(job.label.trim().to_owned()).filter(|label| !label.is_empty());
     let own = |line: &str| Some(line.to_owned());
     match job.state {
-        JobState::Running if job.limit.is_some() => {
-            let line = continues(until, unix, utc_offset);
-            (Standing::waits(until), Some(line))
-        }
-        JobState::Queued | JobState::Running => (RunState::Working.into(), label),
+        JobState::Queued | JobState::Running => match &job.limit {
+            None => (RunState::Working.into(), label),
+            Some(limit) => {
+                let until = limit.retry_at.as_deref().and_then(unix_seconds);
+                let line = continues(until, unix, utc_offset);
+                (Standing::waits(until), Some(line))
+            }
+        },
         JobState::NeedsYou => {
             let question = job.question.as_deref().and_then(last_question);
             (Standing::needs(Why::Question), question)
@@ -789,7 +796,8 @@ mod tests {
     #[test]
     fn a_task_stands_like_a_terminal() {
         use RunState::*;
-        let limit = r#","limit":{"resets_at":null,"retry_at":null,"other_agent":null}"#;
+        let limit =
+            r#","limit":{"resets_at":null,"retry_at":"2026-12-22T13:45:00Z","other_agent":null}"#;
         let failed_check = r#","verification":"checks_failed""#;
         let question = r#","question":"Two ways are possible.\n\nKeep the old one?""#;
         for (state, more, stands, why, line) in [
@@ -821,14 +829,22 @@ mod tests {
             ("failed", limit, NeedsYou, Some(Why::Limit), LIMIT),
             ("cancelled", "", Resting, None, "Fix the login"),
         ] {
-            let until = Some(TUESDAY + 6_300);
-            let (standing, said) = of_task(&job(state, more), until, TUESDAY, 7_200);
+            let (standing, said) = of_task(&job(state, more), TUESDAY, 7_200);
             assert_eq!(
                 (standing.state, standing.why),
                 (stands, why),
                 "{state}{more}"
             );
             assert_eq!(said.as_deref(), Some(line), "{state}{more}");
+        }
+    }
+
+    #[test]
+    fn only_a_whole_time_of_a_task_counts() {
+        assert_eq!(unix_seconds("2026-12-22T12:00:00Z"), Some(TUESDAY));
+        assert_eq!(unix_seconds("2028-02-29T23:59:59Z"), Some(1_835_481_599));
+        for broken in ["", "2026-12-22", "2026-12-22T1é:00:00Z", "soon"] {
+            assert_eq!(unix_seconds(broken), None, "{broken:?}");
         }
     }
 
