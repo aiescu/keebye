@@ -32,20 +32,26 @@
 /* --- Frame ------------------------------------------------------------------- */
 .dashboard-shell { background: var(--around); }
 .terms { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.term-bar { flex: none; display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 8px 0 16px; user-select: none; -webkit-user-select: none; }
+/* The voice line stands in the middle of the window for as long as both sides leave it room. What goes first in a
+   narrow window: the summary, the words of "Send to several", of "New terminal", of the voice line, and of the way back. */
+.term-bar { flex: none; display: grid; grid-template-columns: minmax(min-content, 1fr) auto minmax(min-content, 1fr); align-items: center; gap: 12px; height: 46px; padding: 0 8px 0 16px; user-select: none; -webkit-user-select: none; }
+.bar-side { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bar-side.end { grid-column: 3; justify-content: flex-end; }
+.voice-line { grid-column: 2; min-width: 0; }
 .term-bar h1 { flex: none; margin: 0 0 0 10px; font: 650 13.5px/1 var(--font-text); letter-spacing: 0; }
-.term-summary { flex: 0 1 auto; min-width: 0; margin: 0 0 0 4px; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.term-back { flex: none; }
+/* No width of its own: it takes what is left and asks for nothing. */
+.term-summary { flex: 0 1 max-content; width: 0; margin: 0 0 0 4px; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .term-layout { flex: none; display: flex; gap: 2px; margin-right: 4px; }
-/* Everything after the words sits at the right edge. */
-.term-bar::after { content: ''; order: 1; flex: 1; }
-.term-layout { order: 2; }
-.term-action { order: 3; }
 button.term-needs { flex: none; min-height: 24px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--amber); color: var(--amber-ink); font-size: 12px; font-weight: 650; }
 button.term-needs:hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 86%, var(--ink)); border: 0; }
 button.term-action { flex: none; display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px 0 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
 button.term-action:not(.primary) { border-color: transparent; background: transparent; color: var(--muted); }
 button.term-action:not(.primary):hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 button.term-action.primary { padding-right: 14px; }
+/* With nothing open the start screen has the button to press. */
+.term-bar:has(~ .term-empty:not([hidden])) button.term-action.primary { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
+.term-bar:has(~ .term-empty:not([hidden])) button.term-action.primary:hover { background: var(--hover); color: var(--ink); }
 .term-action .glyph { width: 16px; height: 16px; }
 
 button.layout-choice { display: grid; place-items: center; width: 30px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--faint); }
@@ -324,18 +330,21 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
 .term-notice button { flex: none; }
 
 /* --- Small windows ----------------------------------------------------------------------- */
-@media (max-width: 899px) {
+@media (max-width: 1239px) {
   button.term-action:not(.primary) { width: 32px; padding: 0; justify-content: center; }
   .term-action:not(.primary) .term-action-text { display: none; }
 }
-@media (max-width: 560px) {
-  .term-bar { gap: 6px; }
-  .term-bar h1 { margin-left: 6px; }
+@media (max-width: 1099px) { .term-summary { display: none; } }
+@media (max-width: 959px) {
   button.term-action.primary { width: 34px; padding: 0; justify-content: center; }
   .term-action .term-action-text { display: none; }
   .term-dialog header { padding: 12px 10px 8px 16px; }
   .term-dialog-body { padding: 4px 16px 14px; }
   .term-dialog footer { padding: 10px 16px 12px; }
+}
+@media (max-width: 560px) {
+  .term-bar, .bar-side { gap: 6px; }
+  .term-bar h1 { margin-left: 6px; }
   .new-agents .new-card { flex-direction: column; justify-content: center; gap: 4px; padding: 8px 4px; text-align: center; }
 }
 
