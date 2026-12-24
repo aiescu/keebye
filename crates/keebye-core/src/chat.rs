@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::excerpt::clip;
+
 /// The program on this computer that does the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -138,14 +140,19 @@ pub struct Log {
     items: Vec<Item>,
     /// The numbers of what is new or has changed since it was last taken.
     changed: BTreeSet<u32>,
+    /// The open answer broke off, so the next piece begins it again.
+    broken: bool,
 }
+
+/// Most bytes of one answer that are kept.
+const MOST_ANSWER: usize = 64 * 1024;
 
 impl Log {
     /// A chat as it was kept.
     pub fn load(items: Vec<Item>) -> Self {
         Self {
             items,
-            changed: BTreeSet::new(),
+            ..Self::default()
         }
     }
 
@@ -200,6 +207,82 @@ impl Log {
         });
     }
 
+    /// The agent begins to write. An answer that is still open then has broken
+    /// off, and its program asks for the whole of it again.
+    pub fn answer_begins(&mut self) {
+        self.broken = matches!(self.items.last(), Some(Item::Agent { done: false, .. }));
+    }
+
+    /// The next piece of the open answer.
+    pub fn answer_grows(&mut self, piece: &str, at: &str) {
+        let broken = std::mem::take(&mut self.broken);
+        if let Some(Item::Agent {
+            seq,
+            text,
+            done: false,
+            ..
+        }) = self.items.last_mut()
+        {
+            if broken {
+                text.clear();
+            }
+            if text.len() < MOST_ANSWER {
+                text.push_str(piece);
+                self.changed.insert(*seq);
+            }
+        } else if !piece.trim().is_empty() {
+            self.add(|seq| Item::Agent {
+                seq,
+                text: piece.trim_start().to_owned(),
+                at: at.to_owned(),
+                done: false,
+            });
+        }
+    }
+
+    /// A whole answer, in place of the pieces that came before it.
+    pub fn answer(&mut self, whole: &str, at: &str) {
+        self.broken = false;
+        let whole = whole.trim();
+        if whole.is_empty() {
+            return self.answer_ends();
+        }
+        let whole = clip(whole, MOST_ANSWER);
+        match self.items.last_mut() {
+            Some(Item::Agent { text, done, .. }) if *done && text.trim() == whole => {}
+            Some(Item::Agent {
+                seq, text, done, ..
+            }) if !*done => {
+                *text = whole;
+                *done = true;
+                self.changed.insert(*seq);
+            }
+            _ => {
+                self.add(|seq| Item::Agent {
+                    seq,
+                    text: whole,
+                    at: at.to_owned(),
+                    done: true,
+                });
+            }
+        }
+    }
+
+    /// No more pieces come for the open answer.
+    pub fn answer_ends(&mut self) {
+        self.broken = false;
+        if let Some(Item::Agent {
+            seq, text, done, ..
+        }) = self.items.last_mut()
+        {
+            if !*done {
+                *text = clip(text.trim_end(), MOST_ANSWER);
+                *done = true;
+                self.changed.insert(*seq);
+            }
+        }
+    }
+
     /// The buttons of earlier notes go away, their words stay.
     pub fn retire_actions(&mut self) {
         for item in &mut self.items {
@@ -213,6 +296,7 @@ impl Log {
 
     /// Adds what `item` makes of its number, which it returns.
     fn add(&mut self, item: impl FnOnce(u32) -> Item) -> u32 {
+        self.answer_ends();
         let seq = match self.items.last() {
             Some(last) if last.is_thinking() => {
                 let seq = last.seq();
@@ -329,5 +413,71 @@ mod tests {
                 Item::You { seq: 2, .. }
             ]
         ));
+    }
+
+    fn answers(log: &Log) -> Vec<(u32, &str, bool)> {
+        let answer = |item| match item {
+            &Item::Agent {
+                seq,
+                ref text,
+                done,
+                ..
+            } => Some((seq, text.as_str(), done)),
+            _ => None,
+        };
+        log.items().iter().filter_map(answer).collect()
+    }
+
+    #[test]
+    fn an_answer_grows_under_one_number_until_it_is_whole() {
+        let mut log = Log::default();
+        log.answer_begins();
+        log.answer_grows("\n", AT);
+        assert!(log.items().is_empty(), "nothing to show yet");
+        log.answer_grows("Hel", AT);
+        log.answer_grows("lo\n", AT);
+        assert_eq!(answers(&log), [(1, "Hello\n", false)]);
+        log.answer("Hello there", AT);
+        assert_eq!(answers(&log), [(1, "Hello there", true)]);
+        // The program says the end twice, in this order or the other.
+        log.answer_ends();
+        log.answer("Hello there\n", AT);
+        assert_eq!(answers(&log), [(1, "Hello there", true)]);
+        log.answer_grows("Next", AT);
+        log.answer_ends();
+        assert_eq!(answers(&log)[1], (2, "Next", true));
+    }
+
+    #[test]
+    fn an_answer_that_broke_off_begins_again_in_its_place() {
+        let mut log = Log::default();
+        log.answer_grows("The first half of", AT);
+        log.answer_begins();
+        assert_eq!(answers(&log), [(1, "The first half of", false)]);
+        log.answer_grows("The", AT);
+        log.answer_grows(" whole", AT);
+        assert_eq!(answers(&log), [(1, "The whole", false)]);
+        // Without another try, what is there stays.
+        log.answer_begins();
+        log.note(Tone::Problem, "It stopped.", None);
+        assert_eq!(answers(&log), [(1, "The whole", true)]);
+    }
+
+    #[test]
+    fn a_very_long_answer_is_cut() {
+        for piecewise in [true, false] {
+            let mut log = Log::default();
+            let text = "ă".repeat(MOST_ANSWER);
+            if piecewise {
+                for piece in text.as_bytes().chunks(1000) {
+                    log.answer_grows(std::str::from_utf8(piece).unwrap(), AT);
+                }
+                log.answer_ends();
+            } else {
+                log.answer(&text, AT);
+            }
+            let (_, kept, done) = answers(&log)[0];
+            assert!(done && kept.len() <= MOST_ANSWER && kept.ends_with("ă…"));
+        }
     }
 }
