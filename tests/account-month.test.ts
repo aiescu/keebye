@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { expect, test } from "vitest";
-import { monthOf } from "../src/account-month";
+import { expect, test, vi } from "vitest";
+import { countApps, monthOf, shareText } from "../src/account-month";
 import { savedMinutes, todayStats } from "../src/dashboard";
 import type { InsightsStats } from "../src/insights";
+
+const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
 
 const NOW = new Date(2026, 11, 23, 12);
 const stats = (more: Partial<InsightsStats> = {}): InsightsStats =>
@@ -29,4 +32,31 @@ test("only the last 30 days count, and a month of silence has no best day", () =
   expect(long.days).toBe(30);
   expect(long.best!.words).toBe(5);
   expect(monthOf(stats({ wpm: null, days: counted(Array(30).fill(0)) }))).toEqual({ dictations: 0, saved: null, days: 0, longest: 0, best: null });
+});
+
+const said = (...bundles: Array<string | null>) => bundles.map((target_bundle, i) => ({ id: 1000 - i, text: "Good morning", target_bundle }));
+
+test("the apps are counted by the name people know, over every page of history", async () => {
+  const rows = [
+    ...said(...Array(300).fill("com.tinyspeck.slackmacgap"), ...Array(200).fill("com.apple.mail"), ...Array(99).fill("com.openai.chat"), "com.openai.codex", null, "com.apple.Safari"),
+    { id: 1, text: "[command] send", target_bundle: "com.apple.Safari" },
+  ];
+  ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => rows.slice(offset, offset + limit));
+  // A spoken command is no dictation, here as in Insights. An unknown app still counts in the whole.
+  expect(await countApps()).toEqual({ total: 602, apps: [{ name: "Slack", count: 300 }, { name: "Mail", count: 200 }, { name: "ChatGPT", count: 100 }] });
+  expect(ipc.invoke.mock.calls).toEqual([["history_list", { limit: 500, offset: 0 }], ["history_list", { limit: 500, offset: 500 }]]);
+});
+
+test("a dictation saved between two pages is not counted twice, and Windows may write a name in two ways", async () => {
+  const rows = said(...Array(501).fill("C:\\Apps\\slack.exe"), "Slack.EXE");
+  let calls = 0;
+  ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => {
+    const now = calls++ ? [{ id: 2000, text: "New", target_bundle: null }, ...rows] : rows;
+    return now.slice(offset, offset + limit);
+  });
+  expect(await countApps()).toEqual({ total: 502, apps: [{ name: "slack", count: 502 }] });
+});
+
+test("a share is never rounded to nothing or to all", () => {
+  expect([shareText(1, 3), shareText(3, 3), shareText(1, 900), shareText(899, 900)]).toEqual(["33%", "100%", "<1%", ">99%"]);
 });
