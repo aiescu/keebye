@@ -37,9 +37,9 @@
 .fs-bars i:nth-child(3n + 2) { transform: scaleY(.9); }
 .fs-bars i:nth-child(4n + 3) { transform: scaleY(.65); }
 @media (prefers-reduced-motion: no-preference) {
-  .fs-pill[data-on] .fs-bars i { animation: fs-voice 420ms ease-in-out infinite alternate; }
-  .fs-pill[data-on] .fs-bars i:nth-child(2n) { animation-delay: -160ms; }
-  .fs-pill[data-on] .fs-bars i:nth-child(3n) { animation-delay: -290ms; }
+  .feature-stage[data-playing] .fs-pill[data-on] .fs-bars i { animation: fs-voice 420ms ease-in-out infinite alternate; }
+  .feature-stage[data-playing] .fs-pill[data-on] .fs-bars i:nth-child(2n) { animation-delay: -160ms; }
+  .feature-stage[data-playing] .fs-pill[data-on] .fs-bars i:nth-child(3n) { animation-delay: -290ms; }
 }
 @keyframes fs-voice { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
 

@@ -221,6 +221,20 @@ test("every scene ends within seven seconds, and its pill is gone by then", () =
   }
 });
 
+test("the bars of the pill move only while a scene plays", () => {
+  const css = readFileSync("src/features.css", "utf8");
+  for (const line of css.split("\n").filter(line => /animation/.test(line))) expect(line).toContain(".feature-stage[data-playing] ");
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  el("feature-agents").click();
+  expect(stage().hasAttribute("data-playing")).toBe(true);
+  vi.advanceTimersByTime(LONGEST);
+  expect(stage().hasAttribute("data-playing")).toBe(false);
+  el("feature-agents").click();
+  seen(0);
+  expect(stage().hasAttribute("data-playing")).toBe(false);
+});
+
 test("nothing plays while the window is hidden, and the first scene waits until somebody can see it", () => {
   hidden = true;
   features.renderFeatures(saved);

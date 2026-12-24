@@ -143,6 +143,7 @@ function show(to: number): void {
   for (const part of stage().querySelectorAll<HTMLElement>("[data-from], [data-to]")) {
     part.toggleAttribute("data-on", to >= Number(part.dataset.from ?? 0) && to < Number(part.dataset.to ?? Infinity));
   }
+  stage().toggleAttribute("data-playing", to < last());
   const kee = stage().querySelector<HTMLElement>(".figure"), poses = scenes[chosen].poses;
   if (kee && poses) setFigure(kee, poses[to]);
 }
