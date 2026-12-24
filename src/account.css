@@ -1,7 +1,7 @@
 /* The Account page. One pass carries the answer to "what do I have, and until
    when"; everything under it stays quiet. */
 #panel-account { padding-bottom: 20px; }
-.pass-edge { margin: 8px 0 18px; }
+.pass-edge { margin: 8px 0 16px; }
 .pass {
   --stub: 252px; --notch: 9px;
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--stub); min-height: 232px;
@@ -50,8 +50,9 @@
 
 /* --- Below the card ----------------------------------------------------------- */
 .account-part { margin: 0 0 16px; }
+/* In the window as it opens, the whole page stands without scrolling. */
+.account-part .set-row { padding-block: 9px; }
 .account-part > h2 { margin: 0; padding: 0 0 8px 2px; font-size: 15px; font-weight: 650; }
-#month-start p { font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
 .month-apps { display: grid; grid-template-columns: repeat(3, auto) minmax(0, 1fr); column-gap: 12px; margin: 0; padding: 0; list-style: none; }
 .month-apps li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; padding: 8px 16px; font-size: 13.5px; line-height: 21px; }
 .month-apps li + li { border-top: 1px solid var(--hairline); }
