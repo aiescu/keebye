@@ -104,3 +104,35 @@ export function popover(anchor: HTMLElement, panel: HTMLElement, closed: () => v
   window.addEventListener("resize", place);
   return () => close(true);
 }
+
+/** `checked` makes it a choice that is on or off. */
+export interface MenuItem { label: string; hover: string; run(): void; checked?: boolean; disabled?: boolean }
+
+/** A menu that hangs from a button, with sentences under its lines. A choice closes it. */
+export function popMenu(anchor: HTMLElement, label: string, items: MenuItem[], foot: string[], closed: () => void): () => void {
+  const menu = make("div", "term-popover pane-menu"), box = make("div");
+  box.setAttribute("role", "menu");
+  box.setAttribute("aria-label", label);
+  for (const { label, hover: text, run, checked, disabled = false } of items) {
+    const item = textButton(label, "menu-item");
+    item.setAttribute("role", checked === undefined ? "menuitem" : "menuitemcheckbox");
+    if (checked !== undefined) item.setAttribute("aria-checked", String(checked));
+    if (checked) item.append(symbol("check"));
+    hover(item, text);
+    item.disabled = disabled;
+    item.onclick = () => { close(); run(); };
+    box.append(item);
+  }
+  menu.append(box, ...foot.map(text => make("p", "menu-path", text)));
+  const able = () => [...box.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  menu.addEventListener("keydown", event => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const all = able();
+    all[(all.indexOf(document.activeElement as HTMLButtonElement) + step + all.length) % all.length].focus();
+  });
+  const close = popover(anchor, menu, closed);
+  able()[0]?.focus();
+  return close;
+}

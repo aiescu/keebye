@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents, type Size } from "./terminal-calls";
-import { describe, el, hover, keys, make, popover, showDialog, symbol, wireDialog, write } from "./terminal-dom";
+import { describe, el, hover, keys, make, popMenu, showDialog, symbol, wireDialog, write } from "./terminal-dom";
 import { besides, gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
 import { wireEmpty } from "./terminal-empty";
 import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
@@ -499,41 +499,19 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
   if (closeMenu) return closeMenu();
   const { terminal } = pane;
   if (!terminal) return;
-  const menu = make("div", "term-popover pane-menu"), items = make("div");
-  items.setAttribute("role", "menu");
-  items.setAttribute("aria-label", "More for this terminal");
-  const add = (label: string, run: () => void, checked?: boolean) => {
-    const item = make("button", "menu-item", label);
-    item.type = "button";
-    item.setAttribute("role", checked === undefined ? "menuitem" : "menuitemcheckbox");
-    if (checked !== undefined) { item.setAttribute("aria-checked", String(checked)); if (checked) item.append(symbol("check")); }
-    item.onclick = () => { closeMenu?.(); run(); };
-    items.append(item);
-    return item;
-  };
-  const again = add("Open another like this", () => {
-    const project = offered().projects.find(p => p.detail === terminal.project);
-    if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" });
-    void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN });
-  });
-  hover(again, "Same agent, project and access");
-  (again as HTMLButtonElement).disabled = panes.length >= MOST;
   // Off unless asked for: it makes every line of output slower, and a page cannot tell whether a screen reader runs.
   const reads = recall(READER) === "on";
-  hover(add("Read output to a screen reader", () => {
-    remember(READER, reads ? "off" : "on");
-    for (const each of panes) each.view.setScreenReader(!reads);
-  }, reads), "For all terminals. Makes long output a little slower.");
-  menu.append(items, make("p", "menu-path", terminal.project || "Your home folder"), make("p", "menu-path", "F6 moves the keyboard out of the terminal."));
-  menu.addEventListener("keydown", event => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const all = [...items.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
-    all[(all.indexOf(document.activeElement as HTMLButtonElement) + step + all.length) % all.length].focus();
-  });
-  closeMenu = popover(anchor, menu, () => { closeMenu = null; });
-  items.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  closeMenu = popMenu(anchor, "More for this terminal", [
+    { label: "Open another like this", hover: "Same agent, project and access", disabled: panes.length >= MOST, run() {
+      const project = offered().projects.find(p => p.detail === terminal.project);
+      if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" });
+      void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN });
+    } },
+    { label: "Read output to a screen reader", hover: "For all terminals. Makes long output a little slower.", checked: reads, run() {
+      remember(READER, reads ? "off" : "on");
+      for (const each of panes) each.view.setScreenReader(!reads);
+    } },
+  ], [terminal.project || "Your home folder", "F6 moves the keyboard out of the terminal."], () => { closeMenu = null; });
 }
 
 // --- What the app says --------------------------------------------------------
