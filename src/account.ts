@@ -235,7 +235,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-billing", pays(plan) && plan.action === "check_plan");
     show("sign-out-ask", auth.authenticated);
     askToLeave(auth.authenticated && !byId("sign-out-answer").hidden);
-    away(!auth.authenticated, "Until you sign in", "Trouble signing in?");
+    away(!auth.authenticated, "Until you sign in", "Signing in", "Trouble signing in?");
 
     // The sidebar repeats only what needs a hand: an offer, or a payment.
     const due = plan.action === "update_payment", offer = plan.action === "upgrade";
@@ -276,17 +276,21 @@ export function createAccount(report: (message: string) => void, reload: () => v
     clearTimeout(late);
     wait(false);
   };
+  const taught = () => invoke<Settings>("get_settings").catch(() => null);
   const countUp = async () => {
     const request = ++counts;
     if (!auth?.authenticated) {
       const saved = await invoke<unknown[]>("history_list", { limit: 1, offset: 0 }).catch(() => null);
+      const settings = await taught();
       await released();
-      if (request === counts) show("away-history", !!saved?.length);
+      if (request !== counts) return;
+      show("away-history", !!saved?.length);
+      write(byId("away-dictionary"), dictionaryWords(settings));
       return;
     }
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
-    const settings = await invoke<Settings>("get_settings").catch(() => null);
+    const settings = await taught();
     const apps = enough(stats) ? await countApps().catch(() => null) : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
@@ -317,9 +321,12 @@ export function createAccount(report: (message: string) => void, reload: () => v
   /** Nobody to count for: the line of the voice without a word on it. */
   const silence = () => drawMonth(Array<number>(HEAT_DAYS).fill(0));
   /** Without a sign-in: what works all the same, and who helps. */
-  const away = (shown: boolean, title: string, trouble: string) => {
+  const away = (shown: boolean, title: string, help: string, trouble: string) => {
     show("account-away", shown);
+    show("account-help", shown);
+    show("away-how", !!auth);
     write(byId("account-away-title"), title);
+    write(byId("account-help-title"), help);
     write(byId("away-trouble"), trouble);
   };
   const askToLeave = (asked: boolean) => {
@@ -375,7 +382,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       silence();
       askToLeave(false);
       if (byId("account-away").hidden) wait(true);
-      away(true, "Until your account can be read", "Still no answer?");
+      away(true, "Until your account can be read", "Help", "Still no answer?");
       countShown();
       for (const id of ["account-month", "account-computer", "account-words", "account-billing", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");

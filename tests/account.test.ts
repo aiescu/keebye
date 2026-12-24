@@ -324,6 +324,7 @@ test("someone who pays finds the billing page while the card asks for something 
 
 test("signed out the page leads to what is still here and to help, and to nothing that needs a sign-in", async () => {
   replies.history_list = () => into("com.apple.mail");
+  replies.get_settings = () => ({ dictionary: [["kube control", "kubectl"]], voice_snippets: [["my sign off", "Best wishes"]] });
   const account = page();
   account.render({ authenticated: false, session_revision: 5, user: null }, false); account.opened(); await settle();
   expect(el("account-away").hidden).toBe(false);
@@ -332,6 +333,10 @@ test("signed out the page leads to what is still here and to help, and to nothin
   expect(calls("history_list")).toEqual([{ limit: 1, offset: 0 }]);
   el("away-open").click();
   expect(ipc.emit).toHaveBeenCalledWith("open-history");
+  expect(text("away-dictionary")).toBe("1 replacement and 1 snippet. Keebye uses them when you dictate.");
+  expect(el("away-dictionary").closest(".set-row")!.querySelector("button")!.dataset.navigate).toBe("dictionary");
+  // What happens in the browser, before one goes there.
+  expect([el("account-help").hidden, text("account-help-title"), el("away-how").hidden]).toEqual([false, "Signing in", false]);
   expect(text("away-trouble")).toBe("Trouble signing in?");
   ipc.openUrl.mockResolvedValue(undefined);
   el("away-write").click(); await settle();
@@ -342,9 +347,10 @@ test("signed out the page leads to what is still here and to help, and to nothin
   account.opened(); await settle();
   expect(el("away-history").hidden).toBe(true);
   account.render(ada, true); await settle();
-  expect(el("account-away").hidden).toBe(true);
+  expect([el("account-away").hidden, el("account-help").hidden]).toEqual([true, true]);
   expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(false);
   account.fail("offline"); await settle();
+  expect([el("account-help").hidden, text("account-help-title"), el("away-how").hidden]).toEqual([false, "Help", true]);
   expect(el("account-away").hidden).toBe(false);
   // Another try that fails leaves in sight what already stands there.
   el("panel-account").removeAttribute("data-waiting");
