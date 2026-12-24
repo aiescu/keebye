@@ -586,9 +586,20 @@ test("signed out of the agent, one button opens it in a terminal to sign in", as
   await click(named("Sign in"));
   expect(calls("agent_sign_in")).toEqual([{ works: "claude", cols: 80, rows: 24 }]);
   expect(view()).toBe("panes");
-  // Afterwards the list leads back.
-  await click(".run[data-kind=chat]");
-  expect(view()).toBe("chat");
+  // One line over the terminal says what to do there, and leads back.
+  expect($(".pane .pane-guide p").textContent).toBe("Sign in here, then go back to your chat.");
+  expect($(".pane-guide").nextElementSibling).toBe($(".pane-body"));
+  await click(named("Back to the chat"));
+  expect([view(), $("#chat-title").textContent, document.activeElement]).toEqual(["chat", "Why is the page slow?", field()]);
+  expect(all(".run").map(one => one.dataset.run)).toEqual(["chat:" + chat.id, "terminal:t1"]);
+});
+
+test("only the terminal in which one signs in has the line over it", async () => {
+  app.add();
+  await start();
+  await press("1", { metaKey: true, code: "Digit1" });
+  expect(view()).toBe("panes");
+  expect(all(".pane-guide")).toHaveLength(0);
 });
 
 test("a chat is renamed in its place", async () => {

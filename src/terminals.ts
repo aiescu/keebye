@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents, type Size } from "./terminal-calls";
-import { describe, el, hover, keys, make, popMenu, showDialog, symbol, wireDialog, write } from "./terminal-dom";
+import { describe, el, hover, keys, make, popMenu, showDialog, symbol, textButton, wireDialog, write } from "./terminal-dom";
 import { besides, gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
 import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { Pane, type PaneOwner } from "./terminal-pane";
@@ -448,9 +448,10 @@ const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ ag
  * Open `count` terminals and answer with a sentence if that did not work. All
  * panes take their place first, so each program starts with its final size.
  */
-async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<string> {
+async function open(wish: Wish, count: number, begin = fresh(wish), dress = (_: Pane): void => {}): Promise<string> {
   opening++;
   const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder"));
+  made.forEach(dress);
   current = made[0];
   panesFirst = true;
   layout();
@@ -772,7 +773,13 @@ const sheet = wireNewSheet({
 const newChat = () => openChat(null);
 const kee = wireKee({
   offer: offered, load: loadOffer, open: wish => open(wish, 1), openRun: key => openRun({ key }), openLink: owner.openLink, back,
-  signIn: works => open({ agent: works, project: "", projectName: "Sign in", access: "ask", prompt: "", plan: NO_PLAN }, 1, size => chatCalls.signIn(works, size)),
+  signIn(works) {
+    const chat = kee.chat(), back = textButton("Back to the chat");
+    hover(back, "Shows the chat again. This terminal stays open.");
+    back.onclick = () => openChat(chat);
+    return open({ agent: works, project: "", projectName: "Sign in", access: "ask", prompt: "", plan: NO_PLAN }, 1, size => chatCalls.signIn(works, size),
+      pane => pane.guide("Sign in here, then go back to your chat.", back));
+  },
   runs: () => runs, notice: text => notice(text),
   changed: () => { drawList(); drawBar(); },
   typing: () => voice.refresh(),

@@ -164,6 +164,9 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane-ask { position: absolute; inset: auto 8px 8px; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 10px 14px; border-radius: 10px; background: var(--card); box-shadow: var(--shadow-pop); }
 .pane-ask p { flex: 1 1 180px; margin: 0; font-size: 13px; line-height: 1.4; }
 .pane-ended { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px 7px 14px; border-top: 1px solid var(--hairline); background: var(--hover); }
+/* What to do in this terminal, when it is there for one thing only. */
+.pane-guide { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 6px 5px 14px; border-bottom: 1px solid var(--hairline); background: var(--hover); }
+.pane-guide p { flex: 1 1 200px; margin: 0; font-size: 12.5px; line-height: 1.4; }
 .pane-ended p { flex: 1 1 120px; margin: 0; color: var(--muted); font-size: 12.5px; }
 .pane[data-status="ended"] .term-host { opacity: .85; }
 

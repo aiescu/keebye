@@ -153,6 +153,13 @@ export class Pane {
     } catch (error) { this.failed(error); }
   }
 
+  /** One line between the header and the terminal: what to do here, and the button that leads back. */
+  guide(text: string, back: HTMLButtonElement): void {
+    const line = make("div", "pane-guide");
+    line.append(make("p", "", text), back);
+    this.body.before(line);
+  }
+
   /** Put the pane into the grid, or out of sight when it is on another page. */
   place(place: Place | null): void {
     this.root.hidden = !place;
