@@ -114,15 +114,18 @@ test("the texts of Home keep their lines while the sidebar folds, so nothing und
   const less = px(".sidebar", "width") + 2 * px(".page", "--gutter") + 2 + 16;
   expect(lines()).toContain(`#panel-home { --spare: max(0px, 100cqw - 100vw + ${less}px); }`);
   // A dictation, the line under the coding task, the first steps and the figures of today.
-  for (const text of [".recent-text", ".talk-copy", ".first-steps li > div", ".today-stats"]) expect(keeps()).toContain(text);
+  for (const text of [".recent-text", ".talk-copy", ".first-steps li > div", ".today-stats", ".today-note"]) expect(keeps()).toContain(text);
   // The blue banner is none of them. It looks as it always did.
   expect(lines()).not.toMatch(/home-head|ready-|home-greeting|home-speech/);
+});
+test("the pass in Account keeps its parts while the sidebar folds", () => {
+  expect(readFileSync("src/account.css", "utf8")).not.toContain("data-collapsed");
 });
 test("the other pages keep their lines too, and the chips of the languages stay on theirs", () => {
   // These columns end at 880px. A page that has more room than that has nothing to spare.
   const most = px('[role="tabpanel"] > *', "max-width"), less = /100vw \+ (\d+)px/.exec(lines())![1];
   expect(lines()).toContain(`[role="tabpanel"] { container-type: inline-size; --spare: max(0px, min(${most}px, 100cqw) - min(${most}px, 100vw - ${less}px)); }`);
-  for (const text of [".set-copy", ".chip-picker", ".int-copy", ".sub-hint", ".command code", ".group-list > .hint", ".snippet-list p", ".empty-note", ".page-head .lede", "#custom-hotkey-controls p",
+  for (const text of [".set-copy", ".chip-picker", ".int-copy", ".sub-hint", ".command code", ".group-list > .hint", ".snippet-list p", ".empty-note", "#account-words", ".page-head .lede", "#custom-hotkey-controls p",
     "#desktop-note", ".draft-desktop .row"]) expect(keeps()).toContain(text);
 });
 test("the words of the dictionary keep their columns, and only the one with the buttons takes the room the sidebar leaves", () => {

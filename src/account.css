@@ -89,8 +89,7 @@
 body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
 
 @media (max-width: 860px) {
-  body:not([data-collapsed="true"]) .pass { --stub: 204px; }
-  .pass { --stub: 212px; }
+  .pass { --stub: 204px; }
   .pass h1 { font-size: 34px; }
   .pass-stub .pass-until { font-size: 20px; }
 }
