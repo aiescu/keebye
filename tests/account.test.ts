@@ -44,7 +44,11 @@ test("without an answer of the service the page says which details are missing o
   expect(passWords(plan()).note).toBe("");
   expect(passWords(plan({ answered: null, details_from_ms: null })).note).toBe("");
   expect(passWords(plan({ answered: false, details_from_ms: null, date_ms: null, price: null })).note).toBe("Price and next date appear once Keebye reaches its server.");
-  expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note).toBe(`Keebye could not reach its server. Price and date above are from ${day(NOW - 3 * DAY)}.`);
+  expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note).toBe(`Keebye could not reach its server. The plan above is as it was on ${day(NOW - 3 * DAY)}.`);
+  // It names nothing that is not on the card: Lifetime has no date, and a plan that ends shows no price.
+  for (const more of [{ plan: "lifetime", date_ms: null }, { status: "ends" }, { status: "trial" }] as const) {
+    expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY, ...more })).note).toMatch(/^Keebye could not reach its server\. The plan above is as it was on /);
+  }
   // Pro is about to pause: the line for offline use says so, and an old price can wait.
   expect(passWords(plan({ answered: false, check: "soon" })).note).toBe("");
   // Free has neither a price nor a date to wait for.
