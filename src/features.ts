@@ -92,16 +92,18 @@ function draft(): string {
     <div class="fs-field"><p data-from="3">Plan three days in Lisbon.</p><span class="fs-send" data-from="3"><i class="glyph g-arrow-forward"></i></span></div>`);
 }
 
+const ASKED = "Write a friendly note to Nora. Her order comes on Thursday.";
 const scenes: Record<string, Scene> = {
   "feature-kee": {
-    beats: [500, 2000, 2700, 4300],
-    poses: ["resting", "ready", "ready", "working", "ready"],
+    beats: [500, 2000, 2800, 3700, 4900, 6300],
+    poses: ["resting", "ready", "ready", "working", "ready", "ready", "ready"],
     draw: () => `<div class="fs-chat">
-      <p class="fs-said" data-from="2">Tell Nora that her order comes on Thursday. Keep it friendly.</p>
+      <p class="fs-said" ${during(3)}>${ASKED}</p>
       <div class="fs-reply">
-        <p class="fs-step" data-from="3" data-to="4">Thinking</p><p class="fs-step" data-from="4">Worked for 6 seconds</p>
-        <p class="fs-letter" data-from="4">Hi Nora, your order arrives on Thursday. Sorry for the wait, and thank you for your patience.</p>
-      </div></div>${pill(during(1, 2), "Keep it friendly")}`,
+        <div class="fs-field" data-to="3"><p class="fs-empty" data-to="2">Ask a question or describe the work</p><p ${during(2, 3)}>${ASKED}</p><span class="fs-send" ${during(2)}><i class="glyph g-arrow-forward"></i></span></div>
+        <p class="fs-step" ${during(3, 4)}>Thinking</p>
+        <p class="fs-letter" ${during(4)}>Hi Nora, your order arrives on Thursday. Thanks for waiting.</p>
+      </div>${pill(during(1, 2), "comes on Thursday")}${pill(during(5), "And now in French")}</div>`,
   },
   "feature-agents": {
     beats: [600, 1500, 2200, 4400],

@@ -232,6 +232,24 @@ test("the scene of the agents stands still where one of them needs you and you a
   expect(stage().querySelector(".fs-pill[data-on] .fs-heard")!.textContent).toBeTruthy();
 });
 
+test("Kee is asked for a text, and the spoken words wait in the field before they are sent", () => {
+  features.wireFeatures(report);
+  el("feature-kee").click();
+  const on = (part: string) => !!stage().querySelector(part + "[data-on]");
+  const seenAt: string[] = [];
+  for (let at = 0; at < LONGEST; at += 100) {
+    const now = [".fs-pill", ".fs-field p[data-from]", ".fs-said", ".fs-letter"].filter(on).join(" ");
+    if (seenAt[seenAt.length - 1] !== now) seenAt.push(now);
+    vi.advanceTimersByTime(100);
+  }
+  expect(seenAt).toEqual(["", ".fs-pill", ".fs-field p[data-from]", ".fs-said", ".fs-said .fs-letter", ".fs-pill .fs-said .fs-letter"]);
+  expect(stage().querySelector(".fs-field p[data-from]")!.textContent).toBe(stage().querySelector(".fs-said")!.textContent);
+  // Kee sends nothing to anybody, and an answer without steps has no line about its work.
+  expect(stage().querySelector(".fs-said")!.textContent).toMatch(/^Write /);
+  expect(stage().textContent).not.toContain("Worked");
+  expect(el("feature-kee-panel").querySelector(":scope > p")!.textContent).toContain("Kee answers");
+});
+
 test("the picture of a draft that stays shows what was said beside where it landed", () => {
   features.wireFeatures(report);
   features.renderFeaturePlan(pro);

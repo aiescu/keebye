@@ -70,13 +70,19 @@
 .fs-send .glyph { width: 14px; height: 14px; transform: rotate(-90deg); }
 .fs-start { display: block; width: max-content; margin-top: 8px; padding: 3px 11px; border-radius: 13px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 600; }
 
-/* Kee: what was said on the right, the figure and its answer on the left. */
-.fs-chat { position: relative; display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 14px; align-items: end; width: 100%; max-width: 560px; }
-.fs-chat .figure { grid-area: 2 / 1; }
-.fs-said { grid-column: 1 / -1; justify-self: end; padding: 6px 12px; border-radius: 14px 14px 4px; background: var(--accent-soft); }
+/* Kee: the figure on the left, and beside it what was said, the answer and the pill.
+   The words stand in the field where the answer comes later. */
+.fs-chat { position: relative; display: grid; grid-template: auto auto 30px / 72px minmax(0, 1fr); gap: 6px 14px; width: 100%; max-width: 560px; }
+.fs-chat .figure { grid-area: 1 / 1 / -1; align-self: end; }
+.fs-chat .fs-pill { grid-area: 3 / 2; position: static; }
+.fs-said { grid-area: 1 / 1 / auto / -1; justify-self: end; padding: 5px 12px; border-radius: 14px 14px 4px; background: var(--accent-soft); }
 .fs-reply { grid-area: 2 / 2; display: grid; }
-.fs-step { grid-area: 1 / 1; color: var(--muted); font-size: 12px; }
-.fs-letter { grid-area: 2 / 1; margin-top: 4px !important; padding: 7px 11px; border-radius: 9px; background: var(--card); }
+.fs-reply > * { grid-area: 1 / 1; }
+.fs-chat .fs-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; background: var(--card); }
+.fs-chat .fs-field p { grid-area: 1 / 1; }
+.fs-empty { color: var(--faint); }
+.fs-step { color: var(--muted); }
+.fs-letter { place-self: start; padding: 7px 11px; border-radius: 9px; background: var(--card); text-wrap: balance; }
 
 /* Several agents: three terminals with their heads. */
 .fs-panes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; height: 122px; }
