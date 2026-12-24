@@ -154,10 +154,11 @@ export function keptWords(plan: AccountPlan, history: HistoryState | null, left 
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */
-export function wordsText(stats: InsightsStats | null, recording: boolean): string {
+export function wordsText(stats: InsightsStats | null, history: HistoryState | null): string {
   const words = stats ? lastMonth(stats).words : 0;
   if (words > 0) return `${words.toLocaleString()} ${words === 1 ? "word" : "words"} on this computer in the last ${HEAT_DAYS} days`;
-  return recording ? "Your words of the last 30 days appear here" : "History is off, so Keebye counts no words";
+  if (history?.problem) return "Keebye cannot count your words right now";
+  return history?.recording_enabled === false ? "History is off, so Keebye counts no words" : "Your words of the last 30 days appear here";
 }
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -279,7 +280,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     history = state;
     left = stats?.dictations_total !== 0;
     draw();
-    write(byId("account-words"), wordsText(stats, state?.recording_enabled !== false));
+    write(byId("account-words"), wordsText(stats, state));
     const days = stats ? lastMonth(stats).days.map(entry => entry.words) : [];
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
     // Where nothing is saved there is nothing to look forward to.

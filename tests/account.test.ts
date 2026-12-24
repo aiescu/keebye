@@ -112,10 +112,14 @@ test("until the answer is there, the sign-in alone gives a true page", () => {
 
 test("the caption counts the last 30 days only, and says why it cannot", () => {
   const stats = (words: number[]) => ({ days: words.map(count => ({ date: "2026-12-01", words: count, dictations: 1 })) }) as InsightsStats;
-  expect(wordsText(stats([9999, ...Array(30).fill(2)]), true)).toBe("60 words on this computer in the last 30 days");
-  expect(wordsText(stats([1]), true)).toMatch(/^1 word on/);
-  expect(wordsText(stats([]), true)).toBe("Your words of the last 30 days appear here");
-  expect(wordsText(null, false)).toBe("History is off, so Keebye counts no words");
+  const on = { recording_enabled: true, problem: null };
+  expect(wordsText(stats([9999, ...Array(30).fill(2)]), on)).toBe("60 words on this computer in the last 30 days");
+  expect(wordsText(stats([1]), on)).toMatch(/^1 word on/);
+  expect(wordsText(stats([]), on)).toBe("Your words of the last 30 days appear here");
+  expect(wordsText(null, null)).toBe("Your words of the last 30 days appear here");
+  expect(wordsText(null, { ...on, recording_enabled: false })).toBe("History is off, so Keebye counts no words");
+  // Nothing appears there until the history can be opened, whether or not it is on.
+  for (const recording_enabled of [true, false]) expect(wordsText(stats([]), { recording_enabled, problem: "The key is gone." })).toBe("Keebye cannot count your words right now");
 });
 
 // --- The page --------------------------------------------------------------------
