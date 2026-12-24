@@ -19,25 +19,27 @@
             <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close dashboard" data-hover="Close this window. Keebye keeps running in the menu bar." data-hover-windows="Close this window. Keebye keeps running in the tray."><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize dashboard" data-hover="Put this window in the Dock" data-hover-windows="Minimize this window to the taskbar"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize dashboard" data-hover="Make this window fill the screen"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
             <button type="button" id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar" data-hover="Show only icons in the sidebar" aria-expanded="true" aria-controls="dashboard-sidebar"><span class="glyph g-sidebar" aria-hidden="true"></span></button>
           </header>
-          <nav class="tabs" aria-label="Dashboard">
-            <!-- The Factory stands among the pages but opens a window of its own, so it is no tab and the list only names those that are. -->
-            <div role="tablist" aria-label="Pages" aria-orientation="vertical" aria-owns="tab-home tab-insights tab-factory tab-dictionary tab-integrations tab-settings tab-invite tab-account"></div>
-            <button type="button" id="tab-home" role="tab" aria-label="Home" aria-controls="panel-home" aria-selected="true" tabindex="0" data-hover="Your shortcut, speech status and today’s dictations"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
-            <button type="button" id="open-factory" class="refer-open" aria-label="Factory" aria-describedby="factory-badge" data-hover="Opens Kee, your terminals and tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="factory-badge" class="nav-badge" hidden></span></button>
-            <button type="button" id="tab-insights" role="tab" aria-label="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1" data-hover="Your words, pace and streak from the last 30 days"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
-            <button type="button" id="tab-factory" role="tab" aria-label="Drafts" aria-controls="panel-factory" aria-selected="false" tabindex="-1" data-hover="Speak or type a draft for ChatGPT or Claude"><span class="glyph g-notes" aria-hidden="true"></span><span class="nav-label">Drafts</span></button>
-            <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
-            <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
-            <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
-          </nav>
-          <div class="sidebar-foot">
-            <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
-              <p id="upgrade-title" class="upgrade-title">Keebye Pro</p>
-              <p id="upgrade-text" class="upgrade-text"></p>
-              <button type="button" id="upgrade-plans" class="pill-button" data-hover="Opens the Keebye price list in your browser">See plans</button>
-            </section>
-            <button type="button" id="tab-invite" class="refer-open" role="tab" aria-label="Invite friends" aria-controls="panel-invite" aria-selected="false" tabindex="-1" data-hover="A message about Keebye that you send yourself"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label">Invite friends</span></button>
-            <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and your sign-in"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
+          <div class="sidebar-body">
+            <nav class="tabs" aria-label="Dashboard">
+              <!-- The Factory stands among the pages but opens a window of its own, so it is no tab and the list only names those that are. -->
+              <div role="tablist" aria-label="Pages" aria-orientation="vertical" aria-owns="tab-home tab-insights tab-factory tab-dictionary tab-integrations tab-settings tab-invite tab-account"></div>
+              <button type="button" id="tab-home" role="tab" aria-label="Home" aria-controls="panel-home" aria-selected="true" tabindex="0" data-hover="Your shortcut, speech status and today’s dictations"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
+              <button type="button" id="open-factory" class="refer-open" aria-label="Factory" aria-describedby="factory-badge" data-hover="Opens Kee, your terminals and tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="factory-badge" class="nav-badge" hidden></span></button>
+              <button type="button" id="tab-insights" role="tab" aria-label="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1" data-hover="Your words, pace and streak from the last 30 days"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
+              <button type="button" id="tab-factory" role="tab" aria-label="Drafts" aria-controls="panel-factory" aria-selected="false" tabindex="-1" data-hover="Speak or type a draft for ChatGPT or Claude"><span class="glyph g-notes" aria-hidden="true"></span><span class="nav-label">Drafts</span></button>
+              <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
+              <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
+              <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
+            </nav>
+            <div class="sidebar-foot">
+              <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
+                <p id="upgrade-title" class="upgrade-title">Keebye Pro</p>
+                <p id="upgrade-text" class="upgrade-text"></p>
+                <button type="button" id="upgrade-plans" class="pill-button" data-hover="Opens the Keebye price list in your browser">See plans</button>
+              </section>
+              <button type="button" id="tab-invite" class="refer-open" role="tab" aria-label="Invite friends" aria-controls="panel-invite" aria-selected="false" tabindex="-1" data-hover="A message about Keebye that you send yourself"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label">Invite friends</span></button>
+              <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and your sign-in"><span class="account-row"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></span></button>
+            </div>
           </div>
         </aside>
         <header class="context-bar" data-tauri-drag-region>
