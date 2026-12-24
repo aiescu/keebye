@@ -14,6 +14,7 @@ const SKILLS: &[&str] = &[
     include_str!("agent/write.md"),
     include_str!("agent/design.md"),
     include_str!("agent/plan.md"),
+    include_str!("agent/review.md"),
 ];
 
 /// What the agent is called until the person gives it another name.
@@ -378,6 +379,20 @@ mod tests {
                 "each with a sign that it is done",
                 "**Open**: what you assumed and what nobody decided",
                 "Begin with the work only when the person says so.",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_review_reports_what_it_can_prove_and_repairs_nothing() {
+        keeps(
+            "## Reviewing",
+            &[
+                "You report. Repair only when that was asked too.",
+                "Keep at most five that you could show to somebody who does not believe you, the worst first.",
+                "whether you saw it or only read it",
+                "Always say what you did not check.",
+                "Never call the work safe, approved or free of mistakes.",
             ],
         );
     }
