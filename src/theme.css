@@ -33,8 +33,6 @@
   --nav-home: #4a9cf024;
   --nav-home-open: #4a9cf038;
   --nav-home-edge: #4a9cf030;
-  --nav-factory: #d0e2f810;
-  --nav-factory-edge: #d0e2f834;
   --track: #70829a;
   --switch-on: var(--accent);
   --switch-knob: var(--accent-ink);
@@ -113,8 +111,6 @@
     --nav-home: #2f74e01f;
     --nav-home-open: #2f74e038;
     --nav-home-edge: #2f74e030;
-    --nav-factory: #ffffffc2;
-    --nav-factory-edge: #3149753d;
     --track: #8d9cb6;
     --switch-on: #3478e5;
     --switch-knob: #fff;

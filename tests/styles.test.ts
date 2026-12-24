@@ -217,14 +217,6 @@ test("in a narrow window no wave lies behind the controls at the top of Home", (
   const css = read("settings.css");
   expect(rule(css.slice(css.indexOf("@media (max-width: 700px)")), ".home-head::before")).toContain("display: none");
 });
-test("in the sidebar the Factory stands in a field of its own", () => {
-  const theme = read("theme.css"), factory = rule(read("settings.css"), "#open-factory {");
-  expect(factory).toContain("background: var(--nav-factory)");
-  expect(factory).toContain("box-shadow: inset 0 0 0 1px var(--nav-factory-edge)");
-  // By night and by day.
-  for (const name of ["factory", "factory-edge"]) expect(theme.match(new RegExp(`--nav-${name}: `, "g")), name).toHaveLength(2);
-  expect(factory).toContain("color: var(--ink)");
-});
 test("what stands under the text of a hurdle keeps its own margins, and the last line begins where the text does", () => {
   const css = read("chat.css");
   // The rule for the text would push the answer of "Check again" into the buttons.

@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 
 const css = readFileSync("src/settings.css", "utf8"), theme = readFileSync("src/theme.css", "utf8");
 /** The declarations of a selector, as written at the start of a line and outside of any media query. */
-const block = (selector: string) => css.split("\n").filter(line => line.startsWith(`${selector} {`)).map(line => line.slice(line.indexOf("{") + 1, line.lastIndexOf("}"))).join(";");
+const block = (selector: string) => css.split(`\n${selector} {`).slice(1).map(rest => rest.slice(0, rest.indexOf("}"))).join(";");
 const value = (selector: string, name: string) => new RegExp(`(?:^|[;\\s])${name}: ([^;]+)`).exec(block(selector))?.[1].trim() ?? "";
 /** A length in px, or one of the four of a padding: top, right, bottom, left. */
 const px = (selector: string, name: string, side = 0) => { const parts = value(selector, name).split(" "); return parseFloat(parts[side] ?? parts[1] ?? parts[0]); };
@@ -94,4 +94,26 @@ test.each([["night", night], ["day", day]])("Home has a blue of its own, clearly
   expect(contrast(open, rest)).toBeGreaterThan(1.2);
   // Its icon is blue on every page.
   expect(value("#tab-home .glyph", "color")).toBe("var(--accent)");
+});
+
+test("the Factory shows a piece of its own sky, and its name and number can be read on it", () => {
+  const factory = "#open-factory", image = value(factory, "background-image");
+  expect(image).toBe("var(--sky-wide)");
+  // It grows and shrinks with the field, so the last light stays in its right corner.
+  expect(value(factory, "background-size")).toMatch(/^100% /);
+  expect(value(factory, "background-position")).toBe("0 100%");
+  expect(value(factory, "color")).toBe("#fff");
+  expect(value("#open-factory .glyph", "color")).toBe("#fff");
+  expect(value("#open-factory:hover:not(:disabled)", "background-image")).toContain(image);
+  for (const half of [night, day]) {
+    // The first layer is the peach in the corner, away from the words. Everything else lies under them.
+    const [, ...layers] = /--sky-wide: ([^;]+);/.exec(half)![1].split("-gradient(").slice(1);
+    const colors = layers.flatMap(layer => layer.match(/#[0-9a-f]{6}\b/g) ?? []);
+    expect(colors.length).toBeGreaterThan(3);
+    for (const color of colors) expect(contrast(rgb("#ffffff"), rgb(color)), color).toBeGreaterThanOrEqual(4.5);
+  }
+  const amber = value(factory, "--amber"), ink = value(factory, "--amber-ink");
+  // The sky is dark by day too, so the number keeps the light amber of the night.
+  expect([amber, ink]).toEqual([token(night, "amber"), token(night, "amber-ink")]);
+  expect(contrast(rgb(amber), rgb(ink))).toBeGreaterThanOrEqual(4.5);
 });

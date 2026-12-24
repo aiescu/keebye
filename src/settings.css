@@ -60,9 +60,13 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 #tab-home { background: var(--nav-home); box-shadow: inset 0 0 0 1px var(--nav-home-edge); color: var(--ink); }
 #tab-home:is(:hover, [aria-selected="true"]):not(:disabled) { background: var(--nav-home-open); }
 #tab-home .glyph { color: var(--accent); }
-#open-factory { background: var(--nav-factory); box-shadow: inset 0 0 0 1px var(--nav-factory-edge); color: var(--ink); }
-#open-factory .glyph { color: var(--ink); }
-#open-factory:hover:not(:disabled) { background: var(--raised); }
+/* The Factory shows a piece of the sky one finds inside. It is dark by day too, so the number keeps its light amber. */
+#open-factory {
+  --amber: #ebc38c; --amber-ink: #0f1b2b;
+  background-image: var(--sky-wide); background-size: 100% 240%; background-position: 0 100%; box-shadow: inset 0 0 0 1px #ffffff2b; color: #fff;
+}
+#open-factory .glyph { color: #fff; }
+#open-factory:hover:not(:disabled) { background-image: linear-gradient(#ffffff0f, #ffffff0f), var(--sky-wide); box-shadow: inset 0 0 0 1px #ffffff66; color: #fff; }
 #open-factory + button { margin-top: 6px; }
 .nav-badge { position: absolute; top: 10px; right: 10px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center; background: var(--amber); color: var(--amber-ink); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
