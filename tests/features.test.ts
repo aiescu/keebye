@@ -204,6 +204,33 @@ test("a scene plays once when it comes into view and then stands still at its re
   expect(picture()).toEqual(end);
 });
 
+test("the first scene plays by itself once and never again, not even after a new start", async () => {
+  const start = async () => {
+    vi.resetModules();
+    document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
+    features = await import("../src/features");
+    features.renderFeatures(saved);
+    features.wireFeatures(report);
+    seen(1);
+  };
+  await start();
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  vi.advanceTimersByTime(LONGEST);
+  const end = picture();
+  await start();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(picture()).toEqual(end);
+  el("feature-kee").click();
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+});
+
+test("a first scene that nobody could see move is still to come", () => {
+  motion(false);
+  features.wireFeatures(report);
+  seen(1);
+  expect([...store.keys()]).toEqual([]);
+});
+
 test("every scene has somebody who speaks and ends within seven seconds", () => {
   features.renderFeatures(saved);
   features.wireFeatures(report);

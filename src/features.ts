@@ -17,7 +17,9 @@ import { isPro, type Plan } from "./pro";
 import { giveWay } from "./stage";
 import type { Settings } from "./settings-types";
 
-const KEY = "keebye.features";
+/** `KEY` is there once the panel was put away, `PLAYED` once a scene has played. */
+const KEY = "keebye.features", PLAYED = "keebye.features.played";
+const recall = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
 const el = (id: string) => document.getElementById(id)!;
 const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
 
@@ -137,7 +139,8 @@ let chosen = "feature-kee";
 /** Where the scene stands. The first one waits at its beginning until most of it is in view. */
 let step = 0;
 let timers: ReturnType<typeof setTimeout>[] = [];
-/** The first scene plays by itself, once. Nothing is drawn before somebody can see it. */
+/** The first scene plays by itself once, not once per start: every opening of the window is a new page.
+ * Nothing is drawn before somebody can see it. */
 let greeted = false, inView = false, seen = false;
 
 const stage = () => el(chosen + "-panel").querySelector<HTMLElement>(".feature-stage")!;
@@ -182,6 +185,7 @@ function rest(): void {
 function play(): void {
   greeted = true;
   if (!prefersMotion() || document.hidden) return;
+  try { localStorage.setItem(PLAYED, "yes"); } catch { /* It plays again the next time. */ }
   show(0);
   timers = scenes[chosen].beats.map((at, i) => setTimeout(() => { show(i + 1); if (step === last()) timers = []; }, at));
 }
@@ -223,8 +227,6 @@ export function renderFeaturePlan(auth: Plan): void {
   draw();
 }
 
-const wanted = (): boolean => { try { return localStorage.getItem(KEY) !== "hidden"; } catch { return true; } };
-
 export function wireFeatures(reportError: (message: string) => void): void {
   const panel = el("features"), again = el("features-shown") as HTMLInputElement;
   const showPanel = (on: boolean) => {
@@ -237,8 +239,9 @@ export function wireFeatures(reportError: (message: string) => void): void {
     try { if (on) localStorage.removeItem(KEY); else localStorage.setItem(KEY, "hidden"); } catch { /* It is back the next time. */ }
     showPanel(on);
   };
-  if (!prefersMotion()) step = last();
-  showPanel(wanted());
+  greeted ||= recall(PLAYED) !== null;
+  if (greeted || !prefersMotion()) step = last();
+  showPanel(recall(KEY) !== "hidden");
   el("features-hide").addEventListener("click", () => keep(false));
   again.addEventListener("change", () => keep(again.checked));
 
