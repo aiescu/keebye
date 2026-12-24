@@ -71,6 +71,12 @@ test("keycaps sit in the middle of their sentence", () => {
 test("choosing a line on Home moves no other line, not even where the list wraps", () => {
   expect(rule(read("features.css"), '.feature-list button[aria-selected="true"] {')).not.toMatch(/font|padding|border/);
 });
+test("the stage on Home gets higher where its two halves stand one below the other", () => {
+  const css = read("features.css"), narrow = /@container features \(max-width: 440px\) \{\n([^]*?)\n\}/.exec(css)?.[1] ?? "";
+  const height = (part: string) => Number(/grid-template(?:-rows)?: (\d+)px/.exec(rule(part, ".feature {"))?.[1]);
+  expect(rule(narrow, ".fs-beside {")).toMatch(/grid-template: auto [\w ]+ \/ minmax\(0, \d+px\)/);
+  expect(height(narrow)).toBeGreaterThan(height(css) + 40);
+});
 test("the pass in Account keeps its answer readable: paper for a plan that waits, the sky for one that runs", () => {
   const css = read("account.css");
   expect(rule(css, '.pass:not([data-tone="sky"]) {')).toMatch(/color: var\(--ink\); background: var\(--card\)/);

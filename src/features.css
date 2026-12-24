@@ -47,7 +47,7 @@
 .fs-beside { display: grid; grid-template: 1fr auto 40px 1fr / minmax(0, 208px) minmax(0, 312px); justify-content: center; column-gap: 16px; width: 100%; height: 100%; }
 .fs-hands { grid-area: 2 / 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 8px; color: var(--muted); }
 .fs-hands .glyph { width: 14px; height: 14px; }
-.fs-below { grid-area: 3 / 1; display: grid; place-items: end center; color: var(--muted); }
+.fs-below { grid-area: 3 / 1; display: grid; grid-template-columns: minmax(0, 1fr); place-items: end center; color: var(--muted); }
 .fs-below > * { grid-area: 1 / 1; }
 .fs-below > :not(.fs-pill) { padding-bottom: 6px; }
 .fs-below .fs-pill { position: static; margin: 0; }
@@ -85,7 +85,7 @@
 .fs-letter { place-self: start; padding: 7px 11px; border-radius: 9px; background: var(--card); text-wrap: balance; }
 
 /* Several agents: three terminals with their heads. */
-.fs-panes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; height: 122px; }
+.fs-panes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; height: calc(100% - 20px); }
 .fs-pane { overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--field); }
 .fs-pane[data-on] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .fs-pane-head { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px; border-bottom: 1px solid var(--hairline); font-size: 11.5px; }
@@ -106,8 +106,19 @@
   .feature-list { display: flex; flex-wrap: wrap; padding: 8px 8px 0; }
   .feature { padding: 8px 8px 0; }
 }
-/* Two terminals can be read where three cannot. */
+/* Here the app stands below the keys and not beside them. The stage has one height for all scenes, so the page stays still. */
+@container features (max-width: 440px) {
+  .feature { grid-template-rows: 192px minmax(68px, auto); }
+  .fs-beside { grid-template: auto 36px auto / minmax(0, 312px); align-content: center; row-gap: 2px; }
+  .fs-hands { grid-area: 1 / 1; }
+  .fs-below { grid-area: 2 / 1; }
+  .fs-window { grid-area: 3 / 1; margin-top: 4px; }
+  .fs-chat .figure { grid-row-end: 3; }
+  .fs-chat .fs-pill { grid-column: 1 / -1; }
+}
+/* Two terminals can be read where three cannot, and the pill has fewer bars, as in a small window of its own. */
 @container stage (max-width: 480px) {
+  .fs-beside .fs-bars i:nth-child(-n + 4) { display: none; }
   .fs-panes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fs-pane:last-child { display: none; }
 }

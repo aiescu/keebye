@@ -111,7 +111,7 @@ const scenes: Record<string, Scene> = {
     beats: [600, 1500, 2200, 4400],
     draw: () => `<div class="fs-panes">
       ${pane("claude-code", "harbor-web", chip("working", "Working"), "<b>> Fix the cart total</b>\n<i>●</i> Edit total.ts\n<i>●</i> Run npm test")}
-      ${pane("codex", "harbor-api", chip("working", "Working", ` data-to="1"`) + chip("needs", "Needs you", " " + during(1)),
+      ${pane("codex", "search", chip("working", "Working", ` data-to="1"`) + chip("needs", "Needs you", " " + during(1)),
         `<b>> Import large files</b>\n<i>●</i> Edit import.ts\n<span ${during(1)}><i>●</i> Rebuild the index?</span>`, " " + during(2))}
       ${pane("claude-code", "field-notes", chip("ready", "Finished"), "<b>> Check the links</b>\n<i>●</i> Two dead links in\n  setup.md")}
       </div>${pill(during(3), "Yes, rebuild it now")}`,
