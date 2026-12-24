@@ -109,7 +109,7 @@ body[data-animate-sidebar][data-collapsed="true"] .nav-label:has(+ .nav-badge:no
 @media (min-width: 701px) {
   [role="tabpanel"] { container-type: inline-size; --spare: max(0px, min(880px, 100cqw) - min(880px, 100vw - 276px)); }
   #panel-home { --spare: max(0px, 100cqw - 100vw + 276px); }
-  [role="tabpanel"] :is(.talk-copy, .first-steps li > div, .today-stats, .today-note, .recent-text, .page-head .lede, .group-list > .hint, .empty-note, .factory-intro, #account-words,
+  [role="tabpanel"] :is(.talk-copy, .first-steps li > div, .today-stats, .today-note, .recent-text, .page-head .lede, .group-list > .hint, .empty-note, .factory-intro, #account-words, #dict-preview,
     .set-copy, .chip-picker, .snippet-list p, .int-copy, .sub-hint, .command code,
     #custom-hotkey-controls p, #desktop-note, .draft-desktop .row) { margin-inline-end: var(--spare); }
   #dict-table th:not(:last-child) { width: calc((min(880px, 100vw - 276px) - 157px) / 2); }
