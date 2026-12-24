@@ -47,6 +47,8 @@ pub struct ProjectOption {
     pub project: Project,
     /// Full path for the user's review, never appended to the task text.
     pub detail: String,
+    /// It is the root of a Git checkout.
+    pub git: bool,
 }
 
 #[derive(Clone)]
@@ -67,6 +69,7 @@ impl Checkout {
         ProjectOption {
             project: self.project(),
             detail: self.repo.dir.to_string_lossy().into_owned(),
+            git: true,
         }
     }
 }
@@ -212,6 +215,7 @@ pub fn list(scope: Option<Scope>, discovered: Vec<Project>) -> Vec<ProjectOption
         result.push(ProjectOption {
             detail: project.id.clone(),
             project,
+            git: true,
         });
     }
     result

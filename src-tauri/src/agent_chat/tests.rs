@@ -232,6 +232,7 @@ impl Stage {
                 id: path.clone(),
                 name: "site".into(),
                 path,
+                git: true,
             }),
             access: Access::Read,
             keep_going: false,

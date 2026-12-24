@@ -103,6 +103,7 @@ fn duplicate_labels_reuse_only_the_same_native_checkout() {
     assert_eq!(row["id"], first.project.id);
     assert_eq!(row["name"], "shared");
     assert_eq!(row["detail"], first.detail);
+    assert_eq!(row["git"], true);
     let projects: Vec<_> = list.into_iter().map(|p| p.project).collect();
     assert_eq!(
         keebye_core::tasks::project_hint("Review shared", &projects, None, None),

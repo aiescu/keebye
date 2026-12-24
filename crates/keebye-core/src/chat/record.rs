@@ -12,6 +12,9 @@ pub struct Folder {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// Changes in it can be taken back with Git.
+    #[serde(default = "yes")]
+    pub git: bool,
 }
 
 /// A chat without its items, as a list shows it.
@@ -116,6 +119,7 @@ mod tests {
                     id: "/code/site".into(),
                     name: "site".into(),
                     path: "~/code/site".into(),
+                    git: false,
                 }),
                 works: Works::Claude,
                 access: Access::Read,
@@ -136,7 +140,7 @@ mod tests {
     fn the_page_gets_the_row_as_agreed() {
         let sent = json!({
             "id": "c-0f7c2f5e", "title": "Make the pill calmer",
-            "project": {"id": "/code/site", "name": "site", "path": "~/code/site"},
+            "project": {"id": "/code/site", "name": "site", "path": "~/code/site", "git": false},
             "works": "claude", "access": "read", "state": "working", "line": "Reading a.css",
             "updatedAt": "2026-12-24T09:00:00Z", "keepGoing": true, "retryAt": null,
             "seen": false, "change": 7,
@@ -147,6 +151,10 @@ mod tests {
         // One that was kept without it asks for nobody.
         let old = kept.replace(r#","seen":false"#, "");
         assert!(serde_json::from_str::<Head>(&old).unwrap().row.seen);
+        // At first every folder had to have Git.
+        let old = kept.replace(r#","git":false"#, "");
+        let old = serde_json::from_str::<Head>(&old).unwrap();
+        assert!(old.row.project.unwrap().git);
     }
 
     #[test]

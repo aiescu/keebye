@@ -432,6 +432,7 @@ pub async fn agent_send(
                     id: path.clone(),
                     name: folder.name(),
                     path,
+                    git: true,
                 }
             });
         }
