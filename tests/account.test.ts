@@ -601,6 +601,14 @@ test("a count that answers late never takes the place of a newer one", async () 
   answers[3](month([700], {}, 12)); await settle();
   answers[2](month([99], {}, 12)); await settle();
   expect(text("account-words")).toBe("700 words on this computer in the last 30 days");
+  // The same for the apps, which are counted after the numbers.
+  const lists: Array<(value: unknown) => void> = [];
+  replies.insights_stats = () => month([700], {}, 12);
+  replies.history_list = () => new Promise(resolve => { lists.push(resolve); });
+  account.opened(); await settle(); account.opened(); await settle();
+  lists[1](into(...Array(12).fill("com.apple.notes"))); await settle();
+  lists[0](into(...Array(12).fill("com.apple.safari"))); await settle();
+  expect(text("month-apps")).toBe("Notes100%");
 });
 
 test("the month is only there for someone who is signed in", async () => {
