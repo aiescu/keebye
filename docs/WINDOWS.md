@@ -26,7 +26,7 @@ extraction directory.
 
 The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths with their SHA-256 hashes and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. While the update feed lists no Windows build, **Check for updates** in Settings says that updates are installed by hand and offers the download page. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
 
-On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, because the task would end with it.
+On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, or while a chat is not finished, because it would end halfway.
 
 For frontend development with hot reload, use a separate development profile. Quit any other running copy before testing global shortcuts or sign-in callbacks.
 
