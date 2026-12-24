@@ -287,11 +287,30 @@ impl Desk {
             }
         }
         let db = self.around.db();
-        self.leave(Cut::SignedOut);
+        let renamed = who.is_some_and(|who| self.rename_owner(who, db.as_deref()));
+        if !renamed {
+            self.leave(Cut::SignedOut);
+        }
         if let Some(who) = who {
             self.take_in(who, db.as_deref());
         }
         self.around.tell(Told::Chats);
+    }
+
+    /// The server can tell more about a person within their login. What goes on
+    /// in the chats goes on. Returns whether that is what happened.
+    fn rename_owner(&self, who: &Account, db: Option<&Db>) -> bool {
+        let _saving = lock(&self.saving);
+        let mut inner = self.inner();
+        let Some(owner) = inner.owner.clone().filter(|owner| owner.is(who)) else {
+            return false;
+        };
+        let moved = db.map(|db| db.move_chats(owner.person(), who.person()));
+        if let Some(Err(error)) = moved {
+            eprintln!("keebye: the chats did not move along: {error}");
+        }
+        inner.owner = Some(who.clone());
+        true
     }
 
     /// Adds what the database has of `who` to what is known already.

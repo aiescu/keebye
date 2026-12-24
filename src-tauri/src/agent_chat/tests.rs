@@ -471,6 +471,19 @@ fn a_crash_leaves_a_chat_that_does_not_go_on_by_itself() {
 }
 
 #[test]
+fn another_name_for_the_same_person_disturbs_nothing() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("pieces");
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    stage.signs_in(Some(Account::new("user_1".into(), Some(3))));
+    assert_eq!(row(&desk, &id).state, State::Working);
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    assert_eq!(stage.db.chats("user_1").unwrap().len(), 1);
+    assert!(stage.db.chats("ana@example.com").unwrap().is_empty());
+}
+
+#[test]
 fn a_chat_that_cannot_be_read_is_not_written_over() {
     let stage = Stage::new();
     let desk = stage.desk();
