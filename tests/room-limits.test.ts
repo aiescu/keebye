@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The crew: asking one of them for help.
+// How long a terminal may go on, who takes over, and what a pane calls its agent.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeTerminals } from "./fake-terminals";
@@ -61,49 +61,28 @@ beforeEach(() => {
 });
 afterEach(() => { for (const undo of dispose) undo(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-test("one of the crew stands in front of its pane, as in its row, with its name", async () => {
-  Object.assign(app.add({ title: "Weekly report" }), { crew: "planner", name: "Planner" });
-  await start();
-  app.phase("t1", { state: "needsYou" });
-  await settle(1000);
-  for (const place of [row("terminal:t1")!, $(".pane .pane-head")]) {
-    expect(place.querySelector<HTMLElement>(".figure")!.dataset).toMatchObject({ figure: "planner", state: "needs_you" });
-    expect(place.textContent).toContain("Planner");
-  }
-});
-
-test("with the keyboard at one of the crew, the line in the bar says its name, not that of its program", async () => {
+test("the line in the bar names the agent whose terminal has the keyboard", async () => {
   const answers: Record<string, unknown> = {
     dictation_availability: { available: true, reason: "ready" }, effective_model_status: { status: "ready" }, pipeline_snapshot: { state: "idle" },
     hotkey_status: { requested: "RightCmd", armed: "RightCmd" }, question_pending: false,
   };
   bridge.invoke = (command: string, args: unknown) => command in answers ? answers[command] : app.invoke(command, args);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+  app.add();
   app.add({ agent: "codex" });
   await start();
   const says = () => $("#voice-line").getAttribute("aria-label");
   made[0].area.focus();
   await settle();
-  expect(says()).toBe("Hold Right Command to talk to Second Reader");
-  expect($(".voice-capsule").dataset.hover).toBe("Hold Right ⌘ while you speak. Your words go to Second Reader.");
+  expect(says()).toBe("Hold Right Command to talk to Claude Code");
+  expect($(".voice-capsule").dataset.hover).toBe("Hold Right ⌘ while you speak. Your words go to Claude Code.");
   made[1].area.focus();
   await settle();
   expect(says()).toBe("Hold Right Command to talk to Codex");
 });
 
-test("the header of one of the crew says its name first, then the project, and the program when asked", async () => {
-  Object.assign(app.add({ title: "Review of the import" }), { crew: "reader", name: "Second Reader" });
-  await start();
-  const [name, place] = [$(".pane-names strong"), $(".pane-title")];
-  expect([name.textContent, place.textContent]).toEqual(["Second Reader", "keebye"]);
-  expect(name.dataset.hover).toBe("Works with Claude Code in keebye");
-  expect(place.dataset.hover).toBe("/Users/ada/work/keebye");
-  expect(labels()).toEqual(["Second Reader in keebye, Resting"]);
-});
-
 test("in a narrow pane the name keeps its room, and the chip says only the time", async () => {
-  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+  app.add();
   await start();
   const chip = () => $(".pane .term-chip"), wide = () => [...chip().querySelectorAll(".chip-more")].map(part => part.textContent);
   app.phase("t1", { state: "waiting", until: new Date(2026, 11, 23, 3, 45).getTime() / 1000 });
@@ -117,44 +96,30 @@ test("in a narrow pane the name keeps its room, and the chip says only the time"
   expect(readFileSync("src/terminals.css", "utf8")).toMatch(/@container \(max-width: 380px\) \{[^@]*\.chip-more \{ display: none; \}/);
 });
 
-test("the question before it ends and the word after it name the member of the crew", async () => {
-  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
+test("the question before it ends and the word after it name its agent", async () => {
+  app.add();
   await start();
   await click($(".pane [aria-label='Close terminal']"));
-  expect($(".pane-ask p").textContent).toBe("End Second Reader in keebye?");
+  expect($(".pane-ask p").textContent).toBe("End Claude Code in keebye?");
   await click(button($(".pane-ask"), "Keep it"));
   app.exit("t1", 1);
   await settle();
-  expect($(".pane-ended p").textContent).toBe("Second Reader has ended with code 1.");
-});
-
-test("Send to several shows one of the crew by its figure and name, and says when it was skipped", async () => {
-  app.add();
-  Object.assign(app.add(), { crew: "reader", name: "Second Reader" });
-  app.drafting.add("t2");
-  await start();
-  await click("#send-open");
-  const rows = [...document.querySelectorAll<HTMLElement>(".send-row")];
-  expect(rows.map(row => row.textContent)).toEqual(["keebye Claude CodeResting", "Second Reader keebyeResting"]);
-  expect(rows.map(row => row.querySelector<HTMLElement>(".figure")?.dataset.figure)).toEqual([undefined, "reader"]);
-  await type("#send-text", "Run the tests.");
-  await click("#send-submit");
-  expect($("#send-result").textContent).toBe("On its way to 1 agent. Second Reader in keebye was skipped: its input line is not free.");
+  expect($(".pane-ended p").textContent).toBe("Claude Code has ended with code 1.");
 });
 
 test("the panels of a terminal say who works there and with which program", async () => {
-  Object.assign(app.add(), { crew: "reader", name: "Second Reader", draft: { id: 3, state: "unsent", text: "Read the guide." } });
+  Object.assign(app.add(), { draft: { id: 3, state: "unsent", text: "Read the guide." } });
   app.add();
   await start();
   const [reader, claude] = [...document.querySelectorAll<HTMLElement>(".pane")];
   const plan = (pane: HTMLElement) => pane.querySelector<HTMLElement>('[aria-label^="Autonomous mode"]')!;
   await click(plan(reader));
-  expect($(".plan-where").textContent).toBe("Second Reader in keebye, with Claude Code");
+  expect($(".plan-where").textContent).toBe("Claude Code in keebye");
   await click(plan(claude));
   expect($(".plan-where").textContent).toBe("Claude Code in keebye");
   await press("Escape");
   await click(reader.querySelector<HTMLElement>(".pane-draft")!);
-  expect($(".draft-panel .plan-where").textContent).toBe("Second Reader in keebye, with Claude Code");
+  expect($(".draft-panel .plan-where").textContent).toBe("Claude Code in keebye");
 });
 
 test("with nine terminals open there is still room for a task in the background", async () => {

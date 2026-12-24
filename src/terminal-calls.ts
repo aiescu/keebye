@@ -1,7 +1,6 @@
 // The commands of src-tauri/src/factory_terminals.rs, with their types.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { FigureId } from "./figures";
 import type { News } from "./room-state";
 import type { Access, Agent, Limits, Plan, Terminal } from "./terminal-state";
 
@@ -15,8 +14,6 @@ export interface AtWork { working: number; waiting: number; tasks: number; chats
 /** A run that was open when Keebye ended, as it was last seen. */
 export interface OpenRun {
   id: string;
-  crew: FigureId | null;
-  name: string | null;
   agent: "claude" | "codex";
   access: Access;
   project: string;

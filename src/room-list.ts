@@ -2,7 +2,6 @@
 // needs. A row keeps its button while it moves, so a press or the keyboard on
 // it is never lost.
 
-import { figure, setFigure } from "./figures";
 import { describe, make, write } from "./terminal-dom";
 import { glide } from "./motion";
 import { agentIcon } from "./terminal-pane";
@@ -52,14 +51,13 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
 
   function fill(row: Row, title: string, current: boolean): void {
     const { run, button } = row, shown = row.shown = calm(row.shown, run, Date.now());
-    const mark = run.crew ?? run.agent ?? "task";
+    const mark = run.agent ?? "task";
     if (row.mark.dataset.of !== mark) {
       row.mark.dataset.of = mark;
-      row.mark.replaceChildren(run.crew ? figure(run.crew, run.state, "row") : run.agent ? agentIcon(run.agent) : make("span", "glyph g-notes"));
+      row.mark.replaceChildren(run.agent ? agentIcon(run.agent) : make("span", "glyph g-notes"));
       // The row says it all in words.
       row.mark.firstElementChild!.setAttribute("aria-hidden", "true");
     }
-    if (run.crew) setFigure(row.mark.firstElementChild as HTMLElement, run.state);
     if (current) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
     const says = JSON.stringify([run.name, run.project, title, shown.line, run.keys]);
     if (says === row.drawn) return;

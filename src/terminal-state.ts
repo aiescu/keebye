@@ -1,7 +1,7 @@
 // What the Terminals window says about a terminal. Pure: the app's answer and
 // the clock go in, words come out.
 
-import type { FigureId, FigureState } from "./figures";
+import type { FigureState } from "./figures";
 
 export type Agent = "claude" | "codex" | "shell";
 export type Access = "read" | "ask" | "auto";
@@ -44,9 +44,6 @@ export interface Terminal {
   prompt: string | null;
   draft: Draft | null;
   log: LogEntry[];
-  /** Who of the crew works here, and what the person calls them. */
-  crew: FigureId | null;
-  name: string | null;
   limits: Limits | null;
   /** When the hours are over, in Unix milliseconds. */
   endsAt: number | null;
@@ -64,12 +61,8 @@ export const planned = (plan: Plan): boolean => plan.keepGoing || plan.repeat !=
 
 export const AGENTS: Record<Agent, string> = { claude: "Claude Code", codex: "Codex", shell: "Shell" };
 
-/** Who works there, as the person calls it: the member of the crew, or else the program. */
-export const workerName = ({ name, agent }: Pick<Terminal, "name" | "agent">): string => name || AGENTS[agent];
-
-/** "Claude Code in keebye", or "Second Reader in keebye, with Claude Code", for a panel with the details. */
-export const whoWorks = (terminal: Terminal): string =>
-  `${workerName(terminal)} in ${placeName(terminal)}` + (terminal.name ? `, with ${AGENTS[terminal.agent]}` : "");
+/** "Claude Code in keebye", for a panel with the details. */
+export const whoWorks = (terminal: Terminal): string => `${AGENTS[terminal.agent]} in ${placeName(terminal)}`;
 
 export type Status = "unknown" | "resting" | "working" | "finished" | "needs" | "waiting" | "stopped" | "ended";
 

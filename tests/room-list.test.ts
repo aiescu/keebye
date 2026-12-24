@@ -7,7 +7,7 @@ import { wireList, type RunList } from "../src/room-list";
 import type { Run } from "../src/room-state";
 
 const run = (key: string, state: Run["state"], over: Partial<Run> = {}): Run => ({
-  key, kind: "terminal", id: key, name: key, project: "app", crew: null, agent: "claude", state, line: "", ...over,
+  key, kind: "terminal", id: key, name: key, project: "app", agent: "claude", state, line: "", ...over,
 });
 let box: HTMLElement, list: RunList, opened: string[], lost: number;
 const rows = () => [...box.querySelectorAll<HTMLButtonElement>("button.run")];
@@ -76,15 +76,6 @@ test("the sentence of a working run stays long enough to be read", () => {
   vi.setSystemTime(16_000);
   list.draw([run("a", "working", { line: "Editing" })], null);
   expect(says()).toBe("Editing");
-});
-
-test("a member of the crew stands in its row as its figure", () => {
-  list.draw([run("a", "working", { crew: "reader" })], null);
-  const figure = box.querySelector<HTMLElement>(".figure")!;
-  expect([figure.dataset.figure, figure.dataset.size, figure.dataset.state]).toEqual(["reader", "row", "working"]);
-  list.draw([run("a", "ready", { crew: "reader" })], null);
-  expect(box.querySelector(".figure")).toBe(figure);
-  expect(figure.dataset.state).toBe("ready");
 });
 
 test.each([true, false])("rows make room when one is added, with motion allowed: %s", allowed => {

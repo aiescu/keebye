@@ -27,11 +27,11 @@ const open = () => $<HTMLDialogElement>("#open-dialog").open;
 const rows = () => [...document.querySelectorAll<HTMLElement>("#open-list > li")];
 const words = (at: number) => [".open-name", ".open-where", ".open-line"].map(part => rows()[at].querySelector(part)!.textContent);
 const SITE: OpenRun = {
-  id: "r1", crew: "reader", name: "Second Reader", agent: "claude", access: "read", project: "/Users/ada/work/website", projectName: "website", state: "working",
+  id: "r1", agent: "claude", access: "read", project: "/Users/ada/work/website", projectName: "website", state: "working",
   openedAt: 1, lastAt: new Date(2026, 11, 22, 21, 40).getTime(), prompt: "Read what changed in the login", next: "resume", why: null, goesOn: true,
 };
-const SHOP: OpenRun = { ...SITE, id: "r2", crew: null, name: null, agent: "codex", projectName: "shop", state: "waiting", prompt: "Fix the tests. All of them.", next: "fresh", why: "Keebye does not know this Codex conversation. It opens a new one in the same folder.", goesOn: false };
-const GONE: OpenRun = { ...SITE, id: "r3", crew: null, name: null, projectName: "old", state: "finished", prompt: null, next: "blocked", why: "The folder is not there any more.", goesOn: false };
+const SHOP: OpenRun = { ...SITE, id: "r2", agent: "codex", projectName: "shop", state: "waiting", prompt: "Fix the tests. All of them.", next: "fresh", why: "Keebye does not know this Codex conversation. It opens a new one in the same folder.", goesOn: false };
+const GONE: OpenRun = { ...SITE, id: "r3", projectName: "old", state: "finished", prompt: null, next: "blocked", why: "The folder is not there any more.", goesOn: false };
 
 /** An event of the app, for everyone on the page who listens. */
 const tell = (name: string, payload: unknown = null) => { for (const [listens, hear] of bridge.listeners) if (listens === name) hear({ payload }); };
@@ -79,7 +79,7 @@ test("an empty Factory says what was open, and nothing goes on without a press",
   await click("#empty-open");
   expect(open()).toBe(true);
   expect($("#open-title").textContent).toBe("3 runs were open");
-  expect(words(0)).toEqual(["Second Reader", "website, last seen " + clock(SITE.lastAt, Date.now()), "It was working. It goes on where it stopped."]);
+  expect(words(0)).toEqual(["Read what changed in the login", "website, last seen " + clock(SITE.lastAt, Date.now()), "It was working. It goes on where it stopped."]);
   expect(words(1)).toEqual(["Fix the tests.", "shop, last seen " + clock(SITE.lastAt, Date.now()), "Keebye does not know this Codex conversation. It opens a new one in the same folder."]);
   expect(words(2)).toEqual(["Claude Code", "old, last seen " + clock(SITE.lastAt, Date.now()), "The folder is not there any more."]);
   expect(calls("runs_continue")).toEqual([]);
@@ -90,7 +90,7 @@ test("Continue opens the run in a pane, and the others stay to be decided", asyn
   app.left = [SITE, SHOP];
   await start();
   await click("#empty-open");
-  await click(button(rows()[0], "Continue Second Reader in website"));
+  await click(button(rows()[0], "Continue Read what changed in the login in website"));
   expect(calls("runs_continue")).toEqual([{ id: "r1", cols: 80, rows: 24 }]);
   expect(calls("terminals_open")).toEqual([]);
   expect(labels()).toEqual(["Claude Code in website, Resting"]);
@@ -133,11 +133,11 @@ test("a run that cannot go on says why and stays", async () => {
   app.refuse.runs_continue = "Claude Code is not installed any more.";
   await start();
   await click("#empty-open");
-  await click(button(rows()[0], "Continue Second Reader in website"));
+  await click(button(rows()[0], "Continue Read what changed in the login in website"));
   expect($("#open-problem").textContent).toBe("Claude Code is not installed any more.");
   expect(rows().length).toBe(1);
   expect(labels()).toEqual([]);
-  expect(button(rows()[0], "Continue Second Reader in website").hasAttribute("disabled")).toBe(false);
+  expect(button(rows()[0], "Continue Read what changed in the login in website").hasAttribute("disabled")).toBe(false);
 });
 
 test("after signing out nothing of the runs is left on the page", async () => {

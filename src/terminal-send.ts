@@ -1,11 +1,10 @@
 // "Send to several": one prompt for every agent that is ticked.
 
 import { deliberateReturn, preventHeldActivation } from "./activation";
-import { figure } from "./figures";
 import { calls } from "./terminal-calls";
 import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { agentIcon, type Pane } from "./terminal-pane";
-import { AGENTS, placeName, refusal, workerName } from "./terminal-state";
+import { AGENTS, placeName, refusal } from "./terminal-state";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
@@ -37,8 +36,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       tick.disabled = busy || !!refusal(terminal);
       tick.checked = ticked(pane);
       write(row.querySelector("small")!, pane.word);
-      write(row.querySelector("strong")!, terminal.name || placeName(terminal));
-      write(row.querySelector("strong + span")!, terminal.name ? placeName(terminal) : AGENTS[terminal.agent]);
+      write(row.querySelector("strong")!, placeName(terminal));
+      write(row.querySelector("strong + span")!, AGENTS[terminal.agent]);
     }
     for (const row of rows.values()) row.remove();
     const n = meant().length;
@@ -47,8 +46,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
   }
 
   function add(pane: Pane): HTMLElement {
-    const { id, crew } = pane.terminal!;
-    const row = make("label", "send-row"), tick = make("input"), names = make("span", "send-name"), mark = crew ? figure(crew, "resting", "row") : agentIcon(pane.agent);
+    const { id } = pane.terminal!;
+    const row = make("label", "send-row"), tick = make("input"), names = make("span", "send-name"), mark = agentIcon(pane.agent);
     row.dataset.id = id;
     tick.type = "checkbox";
     tick.onchange = () => { chosen.set(id, tick.checked); refresh(); };
@@ -67,7 +66,7 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       const why = refusal(terminal) ? "it has ended" : needsPerson(pane) ? "it needs you first"
         : terminal.draft ? "another prompt is still on its way" : pane.status === "waiting" ? "it waits for a limit"
         : "its input line is not free";
-      return `${workerName(terminal)} in ${placeName(terminal)} was skipped: ${why}.`;
+      return `${AGENTS[terminal.agent]} in ${placeName(terminal)} was skipped: ${why}.`;
     }).join(" ");
   }
 

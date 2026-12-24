@@ -197,7 +197,7 @@ test("the list stands as the app says, from the first look on", async () => {
   expect(state("terminal:t1")).toBe("resting");
   app.says("t1", "ready"); await start();
   expect(state("terminal:t1")).toBe("ready");
-  const news = { id: "t1", kind: "terminal", name: "Empty cart total", project: "keebye", crew: null, state: "needs_you", line: "Which currency?", since_ms: 0 };
+  const news = { id: "t1", kind: "terminal", name: "Empty cart total", project: "keebye", state: "needs_you", line: "Which currency?", since_ms: 0 };
   tell("factory-state", news); await settle();
   expect(state("terminal:t1")).toBe("needs_you");
   expect(row("terminal:t1")!.textContent).toContain("Which currency?");
@@ -216,7 +216,7 @@ test("what was said to one person is gone before the next one looks", async () =
   app.says("t1", "needs_you", "Delete the letter to Ada?"); await settle();
   expect(document.body.textContent).toContain("Delete the letter to Ada?");
   // The app says no more about terminals of somebody else.
-  app.stands = () => ({ id: "t9", kind: "terminal", name: "", project: "", crew: null, state: "resting", line: null, since_ms: 0 });
+  app.stands = () => ({ id: "t9", kind: "terminal", name: "", project: "", state: "resting", line: null, since_ms: 0 });
   app.auth = { ...app.auth, session_revision: 2, user: { email: "ben@example.com" } };
   tell("auth-state-changed", app.auth); await settle(1000);
   expect(document.body.textContent).not.toContain("Delete the letter to Ada?");

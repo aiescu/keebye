@@ -2,7 +2,7 @@
 // background: one state, one sentence. Pure: answers of the app and the clock
 // go in, words come out.
 
-import type { FigureId, FigureState } from "./figures";
+import type { FigureState } from "./figures";
 import { AGENTS, clock, placeName, plainTitle, stopWords, type Agent, type Terminal } from "./terminal-state";
 import type { Job } from "./tasks";
 
@@ -19,7 +19,6 @@ export interface Run {
   id: string;
   name: string;
   project: string;
-  crew: FigureId | null;
   agent: Agent | null;
   state: RunState;
   /** One useful sentence, or "". */
@@ -34,7 +33,6 @@ export interface News {
   kind: Run["kind"];
   name: string;
   project: string;
-  crew: FigureId | null;
   state: RunState;
   line: string | null;
   since_ms: number;
@@ -55,7 +53,7 @@ const told = (run: Run, news: News | undefined): Run =>
 const NO_MORE = { asks: "Waits for your answer", done: "Finished. Waits for your next prompt.", ended: "Finished" };
 
 export function terminalRun(terminal: Terminal, now: number, news?: News): Run {
-  const { agent, phase, plan } = terminal, name = terminal.name || plainTitle(terminal.title) || AGENTS[agent], project = placeName(terminal);
+  const { agent, phase, plan } = terminal, name = plainTitle(terminal.title) || AGENTS[agent], project = placeName(terminal);
   const state = news?.state ?? "resting";
   // The app may call the work by the title of the terminal, and the row says that already.
   const line = news?.line && ![name, project, AGENTS[agent]].includes(plainTitle(news.line)) ? news.line : "";
@@ -66,7 +64,7 @@ export function terminalRun(terminal: Terminal, now: number, news?: News): Run {
     waiting: () => phase.state === "waiting" && phase.until !== null ? "Continues at " + clock(phase.until * 1000, now) : line || "Continues after the reset",
     resting: () => !terminal.running ? terminal.exitCode ? "Ended with an error" : "Ended" : agent === "shell" ? "Shell" : news ? "Waits for a prompt" : "",
   };
-  return { key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project, crew: terminal.crew, agent, state, line: words[state]() };
+  return { key: "terminal:" + terminal.id, kind: "terminal", id: terminal.id, name, project, agent, state, line: words[state]() };
 }
 
 /** How many prompts Keebye sends when nobody has set a number. */
@@ -98,7 +96,7 @@ const ended = ({ state, summary }: Job): string =>
 
 export function jobRun(job: Job, { now, away = false, step = "", news }: JobView): Run {
   const say = (state: RunState, line: string): Run =>
-    ({ key: "task:" + job.id, kind: "task", id: job.id, name: first(askedFor(job)) || job.label, project: job.project ?? "", crew: null, agent: job.agent ?? null, state, line });
+    ({ key: "task:" + job.id, kind: "task", id: job.id, name: first(askedFor(job)) || job.label, project: job.project ?? "", agent: job.agent ?? null, state, line });
   // Looked at and put away. A question never goes away like that.
   if (away && (job.state === "done" || job.state === "failed" && !job.limit)) return say("resting", ended(job));
   return told(own(), news);

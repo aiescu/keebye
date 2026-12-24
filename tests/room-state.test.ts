@@ -7,22 +7,22 @@ const NOW = new Date(2026, 11, 23, 15, 0).getTime();
 const terminal = (over: Partial<Terminal> = {}): Terminal => ({
   id: "t1", agent: "claude", title: "✳ Search in the notes", project: "/work/field-notes", projectName: "field-notes", access: "ask",
   running: true, exitCode: null, plan: { keepGoing: false, repeat: null }, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [],
-  crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...over,
+  limits: null, endsAt: null, result: null, checking: false, problem: null, ...over,
 });
 const job = (state: Job["state"], over: Partial<Job> = {}): Job => ({
   id: "j1", label: "Check the sign-in…", project: "harbor-web", task: "Check the new sign-in flow. Is anything missing?", state,
   question: null, summary: null, updated_at: "2026-12-23T14:55:00Z", ...over,
 });
 const run = (key: string, state: Run["state"], over: Partial<Run> = {}): Run => ({
-  key, kind: "terminal", id: key, name: key, project: "app", crew: null, agent: "claude", state, line: "", ...over,
+  key, kind: "terminal", id: key, name: key, project: "app", agent: "claude", state, line: "", ...over,
 });
 
 const news = (state: Run["state"], line: string | null = null, over: Partial<News> = {}): News =>
-  ({ id: "t1", kind: "terminal", name: "Claude Code", project: "field-notes", crew: null, state, line, since_ms: 0, ...over });
+  ({ id: "t1", kind: "terminal", name: "Claude Code", project: "field-notes", state, line, since_ms: 0, ...over });
 
 test("a terminal is named by what it is about and stands where the app says", () => {
   expect(terminalRun(terminal(), NOW, news("needs_you", "Rebuild the index?"))).toMatchObject({
-    key: "terminal:t1", kind: "terminal", name: "Search in the notes", project: "field-notes", agent: "claude", crew: null,
+    key: "terminal:t1", kind: "terminal", name: "Search in the notes", project: "field-notes", agent: "claude",
     state: "needs_you", line: "Rebuild the index?",
   });
   // Before the program has a title of its own, its name has to do.
@@ -61,8 +61,6 @@ test("a row does not say its name twice", () => {
   const line = (over: Partial<Terminal>, said: string) => terminalRun(terminal(over), NOW, news("working", said)).line;
   expect(line({}, "Search in the notes")).toBe("");
   expect(line({ title: "field-notes", agent: "codex" }, "field-notes")).toBe("");
-  // Behind the name of one of the crew it says what the work is.
-  expect(line({ name: "Planner", crew: "planner" }, "Search in the notes")).toBe("Search in the notes");
 });
 
 test("a background task shows the question itself, its result or when it goes on", () => {
@@ -120,17 +118,16 @@ test("the sentence of a working run changes at most every fifteen seconds, every
   expect(calm(calm(undefined, says(""), 0), says("Reading"), 1_000).line).toBe("Reading");
 });
 
-test("a terminal a member of the crew works in carries its name, and why a check could not run", () => {
-  const crewed = { ...terminal(), crew: "reader", name: "Second Reader" } as const;
-  expect(terminalRun(crewed, NOW, news("working", "Your check runs"))).toMatchObject({ crew: "reader", name: "Second Reader", state: "working", line: "Your check runs" });
-  const stuck = { ...crewed, phase: { state: "stopped", reason: "checkFailed" }, problem: "Keebye did not find npm." } as const;
+test("a terminal says why its check could not run", () => {
+  expect(terminalRun(terminal(), NOW, news("working", "Your check runs"))).toMatchObject({ state: "working", line: "Your check runs" });
+  const stuck = { ...terminal(), phase: { state: "stopped", reason: "checkFailed" }, problem: "Keebye did not find npm." } as const;
   expect(terminalRun(stuck, NOW, news("needs_you", "Stopped at your check"))).toMatchObject({ state: "needs_you", line: "Keebye did not find npm." });
   expect(terminalRun({ ...stuck, problem: null }, NOW, news("needs_you", "Stopped at your check")).line).toBe("Stopped at your check");
 });
 
-const lookout = (...runs: Run[]) => report(runs).map(line => `${line.who} ${line.says}`.trim());
+const told = (...runs: Run[]) => report(runs).map(line => `${line.who} ${line.says}`.trim());
 
-test("the Lookout says of each run what came of it, what needs you first", () => {
+test("the report says of each run what came of it, what needs you first", () => {
   const runs = [
     run("Tests", "working", { line: "Run npm test" }), run("Writer", "ready", { line: "Three drafts of the post." }),
     run("Docs", "resting", { line: "Ended" }), run("Search in the notes", "needs_you", { line: "Rebuild the index?" }),
@@ -141,40 +138,40 @@ test("the Lookout says of each run what came of it, what needs you first", () =>
     { state: "working", who: "Tests", says: "is still working: Run npm test", key: "Tests" },
   ]);
   // Without a sentence of its own, the state is all there is to say.
-  expect(lookout(run("Import", "needs_you", { line: "Waits for your answer" }), run("Writer", "ready", { line: "Finished. Waits for your next prompt." }), run("Tests", "working")))
+  expect(told(run("Import", "needs_you", { line: "Waits for your answer" }), run("Writer", "ready", { line: "Finished. Waits for your next prompt." }), run("Tests", "working")))
     .toEqual(["Import needs you", "Writer is ready", "Tests is still working"]);
-  expect(lookout(run("Explain the test.", "ready", { line: "Finished" }))).toEqual(["Explain the test is ready"]);
+  expect(told(run("Explain the test.", "ready", { line: "Finished" }))).toEqual(["Explain the test is ready"]);
 });
 
-test("the Lookout calls it neither work nor ready when that is not so", () => {
+test("the report calls it neither work nor ready when that is not so", () => {
   // It has heard nothing, so it does not claim that something goes on.
   expect(report([run("Import", "working", { line: "No news for 4 minutes" })]))
     .toEqual([{ state: "resting", who: "Import", says: "has said nothing for 4 minutes", key: "Import" }]);
-  expect(lookout(run("Import", "ready", { line: "Did not finish. The tests did not pass." }), run("Docs", "ready", { line: "Did not finish." }), run("Notes", "ready", { line: "It did not finish" })))
+  expect(told(run("Import", "ready", { line: "Did not finish. The tests did not pass." }), run("Docs", "ready", { line: "Did not finish." }), run("Notes", "ready", { line: "It did not finish" })))
     .toEqual(["Import did not finish: The tests did not pass.", "Docs did not finish", "Notes did not finish"]);
   // Not in the green of a result.
   expect(report([run("Docs", "ready", { line: "Did not finish." })])[0].state).toBe("resting");
-  expect(lookout(run("Import", "waiting", { line: "Continues at 3:45 PM" }), run("Docs", "waiting", { line: "Waits for its limit to reset" }))).toEqual(["Import continues at 3:45 PM", "Docs waits for its limit to reset"]);
+  expect(told(run("Import", "waiting", { line: "Continues at 3:45 PM" }), run("Docs", "waiting", { line: "Waits for its limit to reset" }))).toEqual(["Import continues at 3:45 PM", "Docs waits for its limit to reset"]);
 });
 
 test("two of the same name are told apart by their project", () => {
-  const reader = (key: string, project: string) => run(key, "ready", { name: "Second Reader", project });
-  expect(lookout(reader("a", "harbor-api"), reader("b", "field-notes"), run("Import", "working")))
-    .toEqual(["Second Reader in harbor-api is ready", "Second Reader in field-notes is ready", "Import is still working"]);
+  const reader = (key: string, project: string) => run(key, "ready", { name: "Weekly report", project });
+  expect(told(reader("a", "harbor-api"), reader("b", "field-notes"), run("Import", "working")))
+    .toEqual(["Weekly report in harbor-api is ready", "Weekly report in field-notes is ready", "Import is still working"]);
   // One that rests is not named here.
-  expect(lookout(reader("a", "harbor-api"), { ...reader("b", "field-notes"), state: "resting" })).toEqual(["Second Reader is ready"]);
+  expect(told(reader("a", "harbor-api"), { ...reader("b", "field-notes"), state: "resting" })).toEqual(["Weekly report is ready"]);
 });
 
-test("the Lookout has three lines and says how many more there are", () => {
+test("the report has three lines and says how many more there are", () => {
   const [ask, done, busy] = (["needs_you", "ready", "working"] as const).map(state => (name: string) => run(name, state));
-  expect(lookout(busy("a"), ask("b"), done("c"), ask("d"), busy("e"), done("f"), run("g", "waiting"), run("h", "resting")))
+  expect(told(busy("a"), ask("b"), done("c"), ask("d"), busy("e"), done("f"), run("g", "waiting"), run("h", "resting")))
     .toEqual(["b needs you", "d needs you", "c is ready", "1 more is ready, 3 have not finished yet."]);
-  expect(lookout(ask("a"), ask("b"), ask("c"), ask("d"), ask("e"), done("f"), done("g"), busy("h")).pop()).toBe("2 more need you, 2 are ready, 1 has not finished yet.");
-  expect(lookout(done("a"), done("b"), done("c"))).toHaveLength(3);
+  expect(told(ask("a"), ask("b"), ask("c"), ask("d"), ask("e"), done("f"), done("g"), busy("h")).pop()).toBe("2 more need you, 2 are ready, 1 has not finished yet.");
+  expect(told(done("a"), done("b"), done("c"))).toHaveLength(3);
   expect(report([ask("a"), ask("b"), ask("c"), ask("d")]).pop()).toEqual({ state: "resting", who: "", says: "1 more needs you.", key: null });
 });
 
-test("with nothing to tell, the Lookout says that in one line", () => {
+test("with nothing to tell, the report says that in one line", () => {
   const nothing = [{ state: "resting", who: "", says: "Nothing needs you right now.", key: null }];
   expect(report([])).toEqual(nothing);
   expect(report([run("Docs", "resting", { line: "Waits for a prompt" })])).toEqual(nothing);

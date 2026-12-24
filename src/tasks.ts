@@ -1380,13 +1380,13 @@ export function createTasks(apply: Apply, room: Room) {
     if (!granted) return null;
     const typed = el<HTMLTextAreaElement>("task-input").value.trim();
     if (card.phase === "empty" && !waitingDraft) return !typed ? null
-      : { key: DRAFT, kind: "task", id: "draft", name: typed.split("\n")[0], project: "", crew: null, agent: null, state: "resting", line: "Not sent yet" };
+      : { key: DRAFT, kind: "task", id: "draft", name: typed.split("\n")[0], project: "", agent: null, state: "resting", line: "Not sent yet" };
     const words = card.phase === "empty" ? waitingDraft!.task : el<HTMLTextAreaElement>("task-text").value.trim() || card.source;
     const busy = card.phase === "composing" || card.phase === "starting";
     const project = findProject(el<HTMLSelectElement>("task-project").value);
     return {
       key: DRAFT, kind: "task", id: "draft", name: words.split("\n")[0] || "New task", project: card.phase === "empty" ? "" : project?.name ?? "",
-      crew: null, agent: null, state: busy ? "working" : "needs_you",
+      agent: null, state: busy ? "working" : "needs_you",
       line: card.phase === "composing" ? "Writing the task" : card.phase === "starting" ? "Starts in a moment" : card.phase === "failed" ? "Could not be written. Try again." : "Check it, then press Start",
     };
   }

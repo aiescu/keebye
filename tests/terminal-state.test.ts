@@ -8,7 +8,7 @@ const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, ho
 const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {}): Terminal => ({
   id: "a", agent: "claude", title: "", project: "/work/app", projectName: "app", access: "ask", running: true, exitCode: null,
   plan: NO_PLAN, phase, repeats: 0, prompt: null, draft: null, log: [],
-  crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
+  limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
 });
 const label = (t: Terminal, state?: RunState) => statusLabel(t, statusOf(t, state), now);
 

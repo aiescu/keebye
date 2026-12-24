@@ -49,7 +49,7 @@ export class FakeTerminals {
     const id = "t" + this.next++;
     const terminal: Terminal = {
       id, agent: "claude", title: "", project: this.projects[0]?.detail ?? "", projectName: this.projects[0]?.name ?? "", access: "ask",
-      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [], crew: null, name: null, limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
+      running: true, exitCode: null, plan: NO_PLAN, phase: { state: "off" }, repeats: 0, prompt: null, draft: null, log: [], limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
     };
     this.terminals.push(terminal);
     this.kept.set(id, { seq: screen ? 1 : 0, data: screen });
@@ -190,10 +190,10 @@ export class FakeTerminals {
 
   /** What the app decides from the screen of a terminal. The page only hears of it. */
   private said = new Map<string, [RunState, string | null]>();
-  stands({ id, agent, projectName: project, crew, name, running, phase, draft }: Terminal): News {
+  stands({ id, agent, projectName: project, running, phase, draft }: Terminal): News {
     const [state, line] = this.said.get(id) ?? (unsettled(draft) ? ["needs_you", "A prompt may not have arrived"]
       : [!running ? "resting" : phase.state === "needsYou" ? "needs_you" : phase.state === "waiting" ? "waiting" : "resting", null]);
-    return { id, kind: "terminal", name: name ?? AGENTS[agent], project, crew, state, line, since_ms: 0 };
+    return { id, kind: "terminal", name: AGENTS[agent], project, state, line, since_ms: 0 };
   }
 
   /** From now on the terminal stands like this. */

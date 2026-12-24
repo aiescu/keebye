@@ -1,7 +1,6 @@
 // What was open when Keebye ended. Each run goes on when someone presses
 // Continue, and not before.
 
-import { figure } from "./figures";
 import { calls, type OpenRun } from "./terminal-calls";
 import { describe, el, iconButton, make, showDialog, textButton, wireDialog, write } from "./terminal-dom";
 import { agentIcon } from "./terminal-pane";
@@ -15,7 +14,7 @@ const WAS: Record<OpenRun["state"], string> = {
 };
 
 const title = (n: number): string => n === 1 ? "1 run was open" : `${n} runs were open`;
-const nameOf = (run: OpenRun): string => run.name || firstSentence(run.prompt ?? "") || AGENTS[run.agent];
+const nameOf = (run: OpenRun): string => firstSentence(run.prompt ?? "") || AGENTS[run.agent];
 
 export interface OpenRunsOwner {
   /** Why no terminal more fits, or "". */
@@ -42,7 +41,7 @@ export function wireOpenRuns(owner: OpenRunsOwner): OpenRuns {
     const row = make("li"), text = make("div", "open-text"), mark = make("span", "run-mark");
     const name = make("strong", "open-name", nameOf(run)), called = `${nameOf(run)} in ${run.projectName}`;
     const go = textButton("Continue", "pill-button"), away = iconButton("close", "Remove " + called, "Forgets it here. The agent keeps its conversation.");
-    mark.append(run.crew ? figure(run.crew, "resting", "row") : agentIcon(run.agent));
+    mark.append(agentIcon(run.agent));
     mark.firstElementChild!.setAttribute("aria-hidden", "true");
     name.dir = "auto";
     text.append(name, make("span", "open-where", `${run.projectName}, last seen ${clock(run.lastAt, Date.now())}`),

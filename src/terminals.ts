@@ -15,7 +15,7 @@ import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
 import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
-import { handover, NO_PLAN, placeName, planned, workerName, type Agent, type Terminal } from "./terminal-state";
+import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
@@ -96,8 +96,8 @@ const owner: PaneOwner = {
   stands: id => news.get("terminal:" + id)?.state,
 };
 
-function addPane(agent: Agent, place: string, name: string | null): Pane {
-  const pane = new Pane(agent, { name, place }, { fontSize: 13, screenReader: recall(READER) === "on" }, owner);
+function addPane(agent: Agent, place: string): Pane {
+  const pane = new Pane(agent, place, { fontSize: 13, screenReader: recall(READER) === "on" }, owner);
   panes.push(pane);
   el("term-grid").append(pane.root);
   return pane;
@@ -210,10 +210,6 @@ function drawList(): void {
   ].map(run => { const at = order.indexOf(run.key); return at < 0 || at >= 9 ? run : { ...run, keys: keys(String(at + 1)) }; });
   el("runs").hidden = el("list-open").hidden = !runs.length && el("tasks-message").hidden && el("open-runs").hidden;
   list.draw(runs, keyOf(current));
-  for (const pane of panes) {
-    const run = runs.find(one => one.key === keyOf(pane));
-    if (run) pane.stand(run.crew, run.state);
-  }
 }
 
 /** In a small window the list lies over the panes while it is asked for. */
@@ -415,7 +411,7 @@ const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ ag
  */
 async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<string> {
   opening++;
-  const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder", null));
+  const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder"));
   current = made[0];
   layout();
   for (const pane of made) pane.view.fit();
@@ -575,7 +571,7 @@ function take(list: Terminal[]): void {
   for (const terminal of list) {
     const known = panes.find(pane => pane.terminal?.id === terminal.id);
     if (known) { known.update(terminal); continue; }
-    const pane = addPane(terminal.agent, placeName(terminal), terminal.name);
+    const pane = addPane(terminal.agent, placeName(terminal));
     pane.update(terminal);
     added.push(pane);
   }
@@ -760,7 +756,7 @@ const left = wireOpenRuns({
   }),
 });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
-const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && workerName(typing.terminal) : null, back);
+const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.terminal.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);

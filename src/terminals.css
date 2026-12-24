@@ -108,7 +108,6 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane-head { flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px 0 10px; border-bottom: 1px solid var(--hairline); color: var(--muted); cursor: default; user-select: none; -webkit-user-select: none; }
 .pane[data-current] .pane-head { background: var(--accent-soft); color: var(--ink); }
 .pane-head .app-icon { width: 16px; height: 16px; }
-.pane-head .figure { width: 24px; height: 24px; }
 /* One line high. A title with no room for a few words wraps out of sight instead of showing one letter. */
 .pane-head .pane-mark .glyph { width: 15px; height: 15px; }
 .pane-names { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; overflow: hidden; font-size: 12.5px; line-height: 18px; }
@@ -296,7 +295,6 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .send-row { display: flex; align-items: center; gap: 10px; min-height: 36px; margin-inline: -8px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
 .send-row:hover { background: var(--hover); }
 .send-row:has(:disabled) { cursor: default; background: none; }
-.send-row .figure { flex: none; width: 24px; height: 24px; margin: -3px; }
 .send-row > .send-name { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .send-row strong { color: var(--ink); font-weight: 600; }
 .send-row small { flex: none; color: var(--muted); font-size: 12px; }

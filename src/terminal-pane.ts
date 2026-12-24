@@ -4,11 +4,11 @@
 import { appIcon, terminalIcon } from "./app-icons";
 import { preventHeldActivation } from "./activation";
 import { calls, type Size } from "./terminal-calls";
-import { figure, setFigure, type FigureId, type FigureState } from "./figures";
+import type { FigureState } from "./figures";
 import { limitWords } from "./room-state";
 import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
-import { AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, workerName, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
 import { inTurn, OutputOrder, TerminalView } from "./terminal-view";
 import type { Place } from "./terminal-layout";
 
@@ -51,7 +51,6 @@ export class Pane {
   readonly body = make("div", "pane-body");
   readonly view: TerminalView;
   readonly order: OutputOrder;
-  private readonly mark = make("span", "pane-mark");
   readonly draftButton = textButton("Review draft", "pane-draft");
   readonly planButton = iconButton("loop", "Autonomous mode");
   readonly enlargeButton = iconButton("open-in-full", "Enlarge");
@@ -73,8 +72,8 @@ export class Pane {
   private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.failed(error); }), (a, b) => a + b);
   private readonly resize = inTurn<Size>(size => this.call(id => calls.resize(id, size)), (_, last) => last);
 
-  /** `first` names it until the app has answered. Only one of the crew has a name of its own. */
-  constructor(readonly agent: Agent, private readonly first: { name: string | null; place: string }, look: Look, private readonly owner: PaneOwner) {
+  /** `first` is where it opens, until the app has answered. */
+  constructor(readonly agent: Agent, private readonly first: string, look: Look, private readonly owner: PaneOwner) {
     this.root.setAttribute("role", "group");
     this.root.append(this.header(), this.body);
     for (const button of [this.planButton, this.moreButton]) button.setAttribute("aria-expanded", "false");
@@ -105,8 +104,9 @@ export class Pane {
     this.draftButton.onclick = () => this.review();
     if (this.agent !== "shell") buttons.append(this.planButton);
     buttons.append(this.enlargeButton, this.moreButton, this.closeButton);
-    this.mark.append(agentIcon(this.agent));
-    head.append(this.mark, names, this.chip, buttons);
+    const mark = make("span", "pane-mark");
+    mark.append(agentIcon(this.agent));
+    head.append(mark, names, this.chip, buttons);
     this.planButton.onclick = () => this.owner.openPlan(this, this.planButton);
     this.enlargeButton.onclick = () => this.owner.enlarge(this);
     this.moreButton.onclick = () => this.owner.openMenu(this, this.moreButton);
@@ -160,16 +160,6 @@ export class Pane {
     this.root.style.gridArea = `${place.row + 1} / ${place.col + 1} / span ${place.rows} / span ${place.cols}`;
   }
 
-  /** A member of the crew stands in front of its pane, as in the list. */
-  stand(crew: FigureId | null, state: FigureState): void {
-    if (!crew) return;
-    const there = this.mark.querySelector<HTMLElement>(".figure");
-    if (there?.dataset.figure === crew) return setFigure(there, state);
-    const picture = figure(crew, state, "row");
-    picture.setAttribute("aria-hidden", "true");
-    this.mark.replaceChildren(picture);
-  }
-
   setCurrent(on: boolean): void { this.root.toggleAttribute("data-current", on); }
 
   setEnlarged(on: boolean): void {
@@ -191,7 +181,7 @@ export class Pane {
     }
     this.chip.hidden = !label;
     hover(this.chip, STATUS_HINT[this.status]);
-    const name = terminal ? terminal.name : this.first.name, place = terminal ? placeName(terminal) : this.first.place;
+    const place = terminal ? placeName(terminal) : this.first;
     if (terminal) {
       const title = plainTitle(terminal.title);
       // Codex calls its terminal like the folder. The name of the agent says more than the same word twice.
@@ -200,15 +190,14 @@ export class Pane {
       this.planButton.toggleAttribute("data-on", on);
       describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planned(terminal.plan) || !on ? planHint(terminal.plan, terminal.repeats) : limitWords(terminal, now));
     }
-    // One of the crew is known by its name, a program by the project it works in.
     const work = this.work || AGENTS[this.agent], path = terminal ? terminal.project || "Your home folder" : place;
-    write(this.name, name || place);
-    write(this.title, name ? place : work);
-    hover(this.name, name ? `Works with ${AGENTS[this.agent]} in ${place}` : path);
-    hover(this.title, name ? path : work);
+    write(this.name, place);
+    write(this.title, work);
+    hover(this.name, path);
+    hover(this.title, work);
     this.showDraft(now);
     const unsent = this.draft && draftWords(this.draft, true).title;
-    const label2 = [`${name || AGENTS[this.agent]} in ${place}`, label, unsent].filter(Boolean).join(", ");
+    const label2 = [`${AGENTS[this.agent]} in ${place}`, label, unsent].filter(Boolean).join(", ");
     if (this.root.getAttribute("aria-label") !== label2) this.root.setAttribute("aria-label", label2);
     this.showEnded(this.status === "ended");
   }
@@ -263,7 +252,7 @@ export class Pane {
     const box = this.asking = make("div", "pane-ask");
     box.setAttribute("role", "alertdialog");
     const question = !running ? "Remove this terminal?" : this.agent === "shell" ? "End this shell and everything that runs in it?"
-      : `End ${workerName(this.terminal!)} in ${placeName(this.terminal!)}?` + (this.status === "working" ? " It is still working." : "");
+      : `End ${AGENTS[this.agent]} in ${placeName(this.terminal!)}?` + (this.status === "working" ? " It is still working." : "");
     const text = make("p", "", question + (this.draft ? " The prompt that was not sent goes with it." : ""));
     text.id = "ask-" + this.terminal!.id;
     box.setAttribute("aria-labelledby", text.id);
@@ -290,7 +279,7 @@ export class Pane {
     hover(again, "Start the same program in the same folder");
     again.onclick = () => this.owner.restart(this);
     remove.onclick = () => this.askToClose();
-    bar.append(make("p", "", workerName(this.terminal!) + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
+    bar.append(make("p", "", AGENTS[this.agent] + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
     this.root.append(bar);
   }
 
