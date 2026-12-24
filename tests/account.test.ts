@@ -43,21 +43,25 @@ test("without an answer of the service the page says which details are missing o
   expect(passWords(plan({ answered: null, details_from_ms: null })).note).toBe("");
   expect(passWords(plan({ answered: false, details_from_ms: null, date_ms: null, price: null })).note).toBe("Price and next date appear once Keebye reaches its server.");
   expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note).toContain(day(NOW - 3 * DAY));
-  // Pro is about to pause: that is more urgent than an old price.
-  expect(passWords(plan({ answered: false, check: "soon" })).note).toMatch(/^Connect to the internet before .* to keep Pro\.$/);
+  // Pro is about to pause: the line for offline use says so, and an old price can wait.
+  expect(passWords(plan({ answered: false, check: "soon" })).note).toBe("");
   // Free has neither a price nor a date to wait for.
   expect(passWords(free({ answered: false })).note).toBe("");
 });
 
-test("the proof of Pro and the sign-in are two clocks with two sentences", () => {
-  const fine = offlineWords(plan());
-  expect(fine.pro).toBe(`Work until ${day(NOW + 7 * DAY)}. Every check online keeps them for up to 7 more days.`);
-  expect(fine.signIn).toBe(`Lasts until ${day(NOW + 6 * DAY)}. Online it renews by itself.`);
-  expect(offlineWords(plan({ check: "soon" })).pro).toMatch(/^Only until .*Connect to the internet and check\.$/);
-  expect(offlineWords(plan({ check: "needed", status: "paused" })).pro).toMatch(/^Paused since .*Connect to the internet and check\.$/);
-  expect(offlineWords(plan({ check: "needed", status: "paused", pro_until_ms: null })).pro).toBe("Paused. Connect to the internet and check.");
-  expect(offlineWords(free()).pro).toBe("");
-  expect(offlineWords(plan({ pro_until_ms: null, signed_in_until_ms: null }))).toEqual({ pro: "", signIn: "" });
+test("one line says how long it works offline, by the clock that ends first", () => {
+  const on = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(ms);
+  // Without a sign-in nothing works, so Pro never lasts longer than that.
+  expect(offlineWords(plan({ signed_in_until_ms: NOW + 9 * DAY }))).toBe(`Pro works offline until ${on(NOW + 7 * DAY)}.`);
+  expect(offlineWords(plan())).toBe(`Pro works offline until ${on(NOW + 6 * DAY)}.`);
+  expect(offlineWords(plan({ signed_in_until_ms: null }))).toBe(`Pro works offline until ${on(NOW + 7 * DAY)}.`);
+  expect(offlineWords(plan({ check: "soon" }))).toMatch(/^Connect to the internet before .* to keep Pro\.$/);
+  // The card itself says that Pro is paused.
+  for (const state of [free(), plan({ check: "needed", status: "paused", action: "check_plan" }), plan({ pro_until_ms: null })]) {
+    expect(offlineWords(state)).toBe(`Dictation works offline until ${on(NOW + 6 * DAY)}.`);
+  }
+  expect(offlineWords(plan({ pro_until_ms: null, signed_in_until_ms: null }))).toBe("");
+  expect(offlineWords(free({ plan: "signed_out", action: "sign_in" }))).toBe("");
 });
 
 test("an answer of a later version is read as far as it is understood", () => {
@@ -159,7 +163,8 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   const account = page();
   account.render({ ...ada, premium_verification_required: true }, true); await settle();
   expect(buttons()).toEqual(["Check now"]);
-  expect(el("offline-pro").textContent).toMatch(/^Paused since/);
+  // The card has the button, so the line below has none.
+  expect(el("account-offline").textContent).toMatch(/^Dictation works offline until/);
   expect(el("pro-check").hidden).toBe(true);
   el("account-retry").click(); await settle();
   expect(calls("account_plan_refresh")).toHaveLength(1);
@@ -168,6 +173,26 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   el("account-retry").click(); await settle();
   expect(el("account-checked").textContent).toBe("Checked just now.");
   expect(buttons()).toEqual(["Manage plan"]);
+});
+
+test("Check now stands next to the line for offline use, for Pro only", async () => {
+  const account = page();
+  account.render(ada, true); await settle();
+  expect(el("account-offline").nextElementSibling).toBe(el("pro-check"));
+  expect(el("account-offline").textContent).toMatch(/^Pro works offline until/);
+  expect(el("pro-check").hidden).toBe(false);
+  el("pro-check").click(); await settle();
+  expect(calls("account_plan_refresh")).toHaveLength(1);
+  expect(el("account-checked").textContent).toBe("Checked just now.");
+  replies.account_plan_now = () => plan({ check: "soon", answered: null });
+  account.render({ ...ada, session_revision: 5 }, true); await settle();
+  expect(el("account-offline").dataset.tone).toBe("warn");
+  expect(el("pro-check").hidden).toBe(false);
+  replies.account_plan_now = () => free();
+  account.render({ ...ada, session_revision: 6 }, false); await settle();
+  expect(el("account-offline").textContent).toMatch(/^Dictation works offline until/);
+  expect(el("account-offline").dataset.tone).toBe("");
+  expect(el("pro-check").hidden).toBe(true);
 });
 
 test("signing out says what is lost and asks once", async () => {

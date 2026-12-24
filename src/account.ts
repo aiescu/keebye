@@ -75,6 +75,8 @@ export function planFromAuth(auth: AccountAuth, pro: boolean): AccountPlan {
 }
 
 const day = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" }).format(ms);
+/** For a day so near that its year goes without saying. */
+const nearDay = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(ms);
 const moment = (ms: number) => new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }).format(ms);
 
 function priceText({ plan, price }: AccountPlan): string {
@@ -101,8 +103,8 @@ export function passWords(plan: AccountPlan): PassWords {
       : "Connect to the internet to confirm your plan. Free dictation works.");
   }
   // Without an answer the page says what is missing instead of guessing.
-  const note = plan.check === "soon" && plan.pro_until_ms !== null ? `Connect to the internet before ${moment(plan.pro_until_ms)} to keep Pro.`
-    : plan.answered !== false ? ""
+  // A check that is due soon is more urgent, and `offlineWords` asks for it.
+  const note = plan.answered !== false || plan.check === "soon" ? ""
     : plan.details_from_ms === null ? "Price and next date appear once Keebye reaches its server."
     : `Keebye cannot reach its server. Price and date are from ${day(plan.details_from_ms)}.`;
   if (plan.status === "ends") return say(date ? "Ends on" : "", date || "Ending soon", "Then you are on Free. Dictation stays.", note);
@@ -111,17 +113,16 @@ export function passWords(plan: AccountPlan): PassWords {
   return say(date ? "Renews on" : "", date || "Active", price, note);
 }
 
-/** Two different clocks: the last confirmation of Pro, and the sign-in itself. */
-export function offlineWords(plan: AccountPlan): { pro: string; signIn: string } {
-  const until = plan.pro_until_ms;
-  return {
-    pro: !pays(plan) || plan.status === "payment_due" && until === null ? ""
-      : plan.check === "needed" ? `Paused${until === null ? "" : ` since ${moment(until)}`}. Connect to the internet and check.`
-      : until === null ? ""
-      : plan.check === "soon" ? `Only until ${moment(until)}. Connect to the internet and check.`
-      : `Work until ${day(until)}. Every check online keeps them for up to 7 more days.`,
-    signIn: plan.signed_in_until_ms === null ? "" : `Lasts until ${day(plan.signed_in_until_ms)}. Online it renews by itself.`,
-  };
+/**
+ * How long it goes on without a connection. The last confirmation of Pro and
+ * the sign-in run out on their own; what counts is the one that ends first.
+ */
+export function offlineWords(plan: AccountPlan): string {
+  if (plan.plan === "signed_out") return "";
+  const signIn = plan.signed_in_until_ms, pro = pays(plan) && plan.check !== "needed" ? plan.pro_until_ms : null;
+  if (pro === null) return signIn === null ? "" : `Dictation works offline until ${nearDay(signIn)}.`;
+  const until = Math.min(pro, signIn ?? pro);
+  return plan.check === "soon" ? `Connect to the internet before ${moment(until)} to keep Pro.` : `Pro works offline until ${nearDay(until)}.`;
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */
@@ -168,7 +169,6 @@ export function createAccount(report: (message: string) => void, reload: () => v
     write(byId("account-until"), words.until);
     line("account-more", words.more);
     line("account-note", words.note);
-    byId("account-note").dataset.tone = plan.check === "soon" ? "warn" : "";
     show("sign-in", plan.action === "sign_in");
     show("upgrade", plan.action === "upgrade");
     show("manage-plan", plan.action === "manage");
@@ -178,13 +178,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-words", auth.authenticated);
     if (!auth.authenticated) silence();
 
-    line("offline-pro", offline.pro);
-    show("offline-pro-row", offline.pro !== "");
-    byId("offline-pro").dataset.tone = plan.check === "fine" ? "" : "warn";
-    show("pro-check", plan.action !== "check_plan");
-    line("offline-sign-in", offline.signIn);
-    show("offline-sign-in-row", offline.signIn !== "");
-    show("account-offline", offline.pro !== "" || offline.signIn !== "");
+    line("account-offline", offline);
+    byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
+    show("pro-check", pays(plan) && offline !== "" && plan.action !== "check_plan");
 
     for (const id of ["account-leave", "sign-out-row"]) show(id, auth.authenticated);
     if (!auth.authenticated) askToLeave(false);
@@ -285,9 +281,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
       write(byId("account-plan"), "Account");
       write(byId("account-until"), "No answer");
       line("account-note", `Could not read your account: ${uiError(error)}`);
-      for (const id of ["account-name", "account-email", "account-when", "account-more", "account-checked"]) line(id, "");
+      for (const id of ["account-name", "account-email", "account-when", "account-more", "account-checked", "account-offline"]) line(id, "");
       silence();
-      for (const id of ["account-words", "account-offline", "account-leave", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
+      for (const id of ["account-words", "pro-check", "account-leave", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },

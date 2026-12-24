@@ -474,14 +474,10 @@
             </section>
           </div>
           <p id="account-note" class="hint account-line" role="status" hidden></p>
-          <p id="account-checked" class="hint account-line" role="status" hidden></p>
-          <section id="account-offline" class="group" aria-labelledby="offline-title" hidden>
-            <h2 id="offline-title" class="group-title">Without internet</h2>
-            <div class="group-list">
-              <div id="offline-pro-row" class="set-row" hidden><div class="set-copy"><span class="set-label">Pro features</span><p id="offline-pro" class="hint"></p></div><button id="pro-check" type="button" class="pill-button" data-hover="Asks the server for your plan now">Check now</button></div>
-              <div id="offline-sign-in-row" class="set-row" hidden><div class="set-copy"><span class="set-label">Your sign-in</span><p id="offline-sign-in" class="hint"></p></div></div>
-            </div>
-          </section>
+          <div class="account-foot">
+            <p id="account-offline" class="hint" hidden></p><button id="pro-check" type="button" class="quiet" hidden data-hover="Asks the server for your plan now">Check now</button>
+            <p id="account-checked" class="hint" role="status" hidden></p>
+          </div>
           <section id="account-leave" class="group" aria-label="Sign out" hidden>
             <div class="group-list">
               <div id="sign-out-row" class="set-row" hidden><div class="set-copy"><span id="sign-out-text" class="set-label" role="status">Sign out</span><p class="hint">Dictation stops until you sign in again. Open drafts are cleared and running tasks end. Your dictionary, history and settings stay on this computer.</p></div>

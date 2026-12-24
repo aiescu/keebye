@@ -156,7 +156,7 @@ The default Parakeet engine processes audio locally. While the microphone is act
 <details>
 <summary><b>Does it work offline?</b></summary>
 
-Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection. Pro features also need your plan checked online at least every seven days, or sooner when the plan ends. **Account** shows both dates.
+Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection. Pro features also need your plan checked online at least every seven days, or sooner when the plan ends. **Account** shows the date that comes first.
 </details>
 
 <details>
