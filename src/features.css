@@ -1,0 +1,24 @@
+/* What else Keebye does, on Home (features.ts): a list, and beside it one line and one button. */
+.features { container: features / inline-size; }
+.features-card { display: grid; grid-template-columns: 196px minmax(0, 1fr); border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; }
+.feature-list { display: grid; grid-auto-rows: 1fr; gap: 2px; padding: 8px; }
+.feature-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 33px; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; line-height: 1.3; text-align: start; white-space: normal; }
+.feature-list button:hover { color: var(--ink); background: var(--hover); }
+.feature-list button[aria-selected="true"] { color: var(--ink); background: var(--accent-soft); font-weight: 600; }
+.feature-list button:focus-visible { outline-offset: -2px; }
+.feature-pro { color: var(--faint); font-size: 12px; font-weight: 500; }
+.feature { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: center; padding: 8px 8px 0 0; }
+.feature > p { margin: 0; padding: 6px 0 6px 4px; color: var(--muted); font-size: 12.5px; line-height: 1.5; text-wrap: balance; }
+.feature > button { margin-right: 4px; }
+
+/* --- Narrow window ------------------------------------------------------------ */
+@container features (max-width: 620px) {
+  .features-card { grid-template-columns: minmax(0, 1fr); }
+  .feature-list { display: flex; flex-wrap: wrap; padding: 8px 8px 0; }
+  .feature { padding: 8px 8px 0; }
+}
+/* A contrast theme has no fills, so what is chosen, down or in front gets a line. */
+@media (forced-colors: active) {
+  .features-card { border: 1px solid CanvasText; }
+  .feature-list button[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

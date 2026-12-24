@@ -478,16 +478,12 @@ test("a paused history says so above the list, and the privacy note stays below 
 test("on Free, Home offers drafts only for the apps a Free account can use", async () => {
   backend.factory_target = false;
   await boot();
-  const row = el("home-talk-title").closest("aside")!;
-  const logos = () => row.querySelectorAll(".talk-apps > *").length;
   expect(el("home-talk-text").textContent).toBe("The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.");
-  expect(logos()).toBe(2);
   // The keys were left with coding tasks, which this account cannot start. That is no reason to name Pro here.
   backend.factory_target = true;
   events["settings-changed"]({ payload: null }); await settle();
   expect(el("home-talk-title").textContent).toBe("Draft by voice");
   expect(el("home-talk-text").textContent).toBe("The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.");
-  expect(logos()).toBe(2);
   chooseDestination("claude"); await settle();
   expect(el("home-talk-title").textContent).toBe("Draft in Claude");
   backend.factory_destination = "tasks";
@@ -1215,8 +1211,7 @@ test.each(["claude", "chatgpt", "tasks"] as const)("the %s shortcut follows Tap 
   expect(el("dictation-mode-hint").textContent).toMatch(/quick tap.*recording.*Hold.*Tap again.*Escape.*cancel/i);
   const stop = "Tap Right Command again";
   const tap = /Right Option.*then tap Right Command/;
-  expect(el("home-factory-keys").getAttribute("aria-label")).toMatch(tap);
-  expect(el("home-talk-text").textContent).toContain("Hold the first key");
+  expect(el("home-talk-text").textContent).toMatch(tap);
   expect(el("home-talk-text").textContent).toContain(stop);
   expect(el("start-shortcut-label").textContent).toMatch(/tap/i);
   expect(el("start-shortcut").getAttribute("aria-label")).toMatch(tap);

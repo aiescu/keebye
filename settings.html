@@ -100,14 +100,42 @@
               </li>
             </ul>
           </section>
-          <aside class="talk-hint" aria-labelledby="home-talk-title">
-            <span id="home-talk-icons" class="talk-apps" aria-hidden="true"></span>
-            <div class="talk-copy">
-              <h2 id="home-talk-title">Draft by voice</h2>
-              <p id="home-talk-text">Draft for ChatGPT or Claude.</p>
+          <!-- What else Keebye does (features.ts). Home is a tab panel itself, and what is written for pages asks for role="tab" and
+               role="tabpanel". So the tabs in here carry a second word. A screen reader takes the first one. -->
+          <section class="features" id="features" aria-labelledby="features-title">
+            <div class="today-head">
+              <h2 id="features-title">What else you can do</h2>
             </div>
-            <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Drafts</button>
-          </aside>
+            <div class="features-card">
+              <div class="feature-list" role="tablist group" aria-labelledby="features-title" aria-orientation="vertical">
+                <button type="button" id="feature-kee" role="tab button" aria-controls="feature-kee-panel" aria-selected="true" data-hover="A chat that gets things done"><span class="feature-name">Ask Kee</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-agents" role="tab button" aria-controls="feature-agents-panel" aria-selected="false" tabindex="-1" data-hover="Terminals side by side, answered by voice"><span class="feature-name">Run several agents</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-draft" role="tab button" aria-controls="feature-draft-panel" aria-selected="false" tabindex="-1" data-hover="A second shortcut that takes your words to another app"><span class="feature-name" id="home-talk-title">Draft by voice</span></button>
+                <button type="button" id="feature-name" role="tab button" aria-controls="feature-name-panel" aria-selected="false" tabindex="-1" data-hover="Puts a misheard name right for good"><span class="feature-name">Teach it a name</span></button>
+                <button type="button" id="feature-text" role="tab button" aria-controls="feature-text-panel" aria-selected="false" tabindex="-1" data-hover="Turns a short phrase into a longer text"><span class="feature-name">Insert a saved text</span></button>
+              </div>
+              <div id="feature-kee-panel" class="feature" role="tabpanel group" aria-labelledby="feature-kee">
+                <p>Say or write what you need. Kee gets it done with your Claude Code or Codex.</p>
+                <button type="button" class="pill-button" data-open-factory data-hover="Opens the Factory, where Kee waits for a message">Open Kee</button>
+              </div>
+              <div id="feature-agents-panel" class="feature" role="tabpanel group" aria-labelledby="feature-agents" hidden>
+                <p>Up to nine terminals side by side. Click the one that needs you and answer by voice.</p>
+                <button type="button" class="pill-button" data-open-factory data-hover="Opens the window with your terminals and tasks">Open the Factory</button>
+              </div>
+              <div id="feature-draft-panel" class="feature" role="tabpanel group" aria-labelledby="feature-draft" hidden>
+                <p id="home-talk-text">Draft for ChatGPT or Claude.</p>
+                <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Drafts</button>
+              </div>
+              <div id="feature-name-panel" class="feature" role="tabpanel group" aria-labelledby="feature-name" hidden>
+                <p>Write once how a name is spelled. From the next dictation on, Keebye gets it right.</p>
+                <button type="button" class="pill-button" data-navigate="dictionary" data-focus="dict-from" data-hover="Opens the dictionary at a new word">Add a name</button>
+              </div>
+              <div id="feature-text-panel" class="feature" role="tabpanel group" aria-labelledby="feature-text" hidden>
+                <p>Save a text under a short phrase. Say only the phrase, and the whole text lands at your cursor.</p>
+                <button type="button" class="pill-button" data-navigate="dictionary" data-focus="snippet-trigger" data-hover="Opens the dictionary at a new voice snippet">Add a snippet</button>
+              </div>
+            </div>
+          </section>
           <section class="today" aria-labelledby="home-today-title">
             <div class="today-head">
               <h2 id="home-today-title">Today</h2>

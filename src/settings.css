@@ -1,6 +1,7 @@
 @import './theme.css';
 @import './correction.css';
 @import './dictation-check.css';
+@import './features.css';
 /* The dashboard window. Built from theme.css tokens. The layout follows
    OpenWhispr's control panel (MIT, see THIRD_PARTY_NOTICES.md). The window
    owns the outer corners. The toolbar and pages share one flat surface. */
@@ -271,15 +272,6 @@ input.switch:disabled { opacity: .4; cursor: default; }
 [data-done] > .first-mark { border: 0; background: var(--success); mask: url("/icons/ui/check-circle.png") center / contain no-repeat; }
 .first-steps [data-done] h3 { color: var(--muted); font-weight: 500; }
 
-/* Factory in one row: where a draft goes, and the keys that start one. */
-.talk-hint { display: flex; align-items: center; gap: 14px; padding: 11px 12px 11px 16px; border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); }
-.talk-apps { flex: none; display: flex; gap: 2px; }
-.talk-apps .app-icon { width: 28px; height: 28px; }
-.talk-apps .app-icon[src$="/claude-code.png"], .talk-apps .app-icon[src$="/codex.png"] { width: 23px; height: 23px; margin: 2.5px; }
-.talk-copy { flex: 1; min-width: 0; }
-.talk-hint h2 { margin: 0; font: 600 14px/1.4 var(--font-text); letter-spacing: 0; }
-.talk-hint p { margin: 1px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
-.talk-hint button { flex: none; }
 .today-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 0 0 8px 2px; }
 .today-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .today-head button { margin-left: auto; }
@@ -328,7 +320,6 @@ input.switch:disabled { opacity: .4; cursor: default; }
 .key-combo { display: inline-flex; align-items: center; gap: 4px; }
 .key-combo .plus { color: var(--faint); font-size: 11px; }
 .key-combo.compact { vertical-align: middle; margin: 0 2px; }
-#home-factory-keys { vertical-align: middle; margin-right: 8px; }
 
 /* --- Insights ---------------------------------------------------------------- */
 .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }
@@ -597,8 +588,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
     .ready-actions { flex-direction: row; max-width: none; width: 100%; justify-content: flex-start; }
   }
 }
-/* The words matter more here than three icons of apps they already name. */
-@media (max-width: 780px) { .talk-apps:has(.app-icon + .app-icon) { display: none; } }
 @media (max-width: 700px) {
   .today-stats { order: 1; flex-basis: 100%; }
   #sidebar-toggle { display: none; }
@@ -620,7 +609,6 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
 }
 @media (max-width: 420px) {
   .home-head { padding: 12px; }
-  #home-factory-keys { flex-wrap: wrap; }
 }
 .group-list.dev-block > * { border-top: 0; }
 .group-list.dev-block > .command { border-top: 1px solid var(--line); }

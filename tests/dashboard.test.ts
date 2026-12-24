@@ -736,11 +736,10 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
   home.renderHomeSettings({ ...prefs, factory_target: true }, false);
   expect(el('home-talk-title').textContent).toBe('Draft in Claude');
-  expect(el('home-factory-keys').getAttribute('aria-label')).toMatch(/Right Option.*then.*Right Command/);
-  expect(el('home-talk-text').textContent).toMatch(/then/i);
+  expect(el('home-talk-text').textContent).toBe('Hold Right Option, then Right Command and speak. Review before sending.');
 });
 
-test('the row for drafts reads as a finished sentence before the settings arrive', () => {
+test('the line for drafts reads as a finished sentence before the settings arrive', () => {
   expect(el('home-talk-title').textContent).toBe('Draft by voice');
   expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT or Claude.');
 });
@@ -751,9 +750,9 @@ test('settings that cannot be read are no reason to ask for different keys', asy
   expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT or Claude.');
 });
 
-test('the row for drafts comes before the list, which can be long', async () => {
+test('the line for drafts comes before the list, which can be long', async () => {
   await boot();
-  const row = el('home-talk-title').closest('aside')!;
+  const row = el('home-talk-title').closest('section')!;
   expect(row.compareDocumentPosition(el('home-recent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
@@ -772,23 +771,4 @@ test('an overdue Pro check is named on Home instead of a coding task that would 
   home.renderHomeSettings(prefs, false);
   home.renderHomeAccount({ ...signedIn, plan_label: 'Pro' });
   expect(row()[0]).toBe('Start a coding task');
-});
-
-test('the draft card shows available apps and follows the selected destination', async () => {
-  const home = await boot();
-  const logos = () => [...document.querySelectorAll<HTMLImageElement>('.talk-apps img')]
-    .map(icon => icon.getAttribute('src')?.split('/').pop());
-  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: true };
-  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(logos()).toEqual(['chatgpt.png', 'claude.png']);
-  home.renderHomeSettings(prefs, false);
-  expect(logos()).toEqual(['claude.png']);
-  home.renderHomeSettings({ ...prefs, factory_destination: 'chatgpt' }, false);
-  expect(logos()).toEqual(['chatgpt.png']);
-  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'codex' }, false);
-  expect(logos()).toEqual(['codex.png']);
-  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'claude' }, false);
-  expect(logos()).toEqual(['claude-code.png']);
-  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(logos()).toEqual(['chatgpt.png', 'claude.png']);
 });

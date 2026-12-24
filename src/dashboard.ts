@@ -3,11 +3,10 @@ import { afterPress, released } from "./press";
 import { isCanary } from "./canary";
 import { ENGINE_NAMES } from "./engine-names";
 import { correctionButton, syncCorrectionSession } from "./correction";
-import { appIcon, appLabel, destinationIcon, glyph } from "./app-icons";
+import { appLabel, glyph } from "./app-icons";
 import { isPro } from "./pro";
 import { appName } from "./app-name";
-import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAltGr, shortcutOrder, tapStopHint } from "./factory-route";
-import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
+import { formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { HOME_REASONS, modelProblem, SECURE_INPUT_HINT, UNKNOWN, type Availability, type SpeechModel } from "./dictation-words";
@@ -16,6 +15,7 @@ import { copyShortcut, copyText, firstWords } from "./copy";
 import { countChange, glide } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { landedBefore, renderFirstSteps, wireFirstSteps } from "./first-steps";
+import { renderFeaturePlan, renderFeatures, wireFeatures } from "./features";
 import { giveWay, wireDashboardStage } from "./stage";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -146,59 +146,8 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
     : "History is paused. Dictations saved earlier stay here.";
   // A pause explains why the list stopped growing, so it goes above it.
   note.parentElement!.querySelector(historyPaused ? ".today-head" : ".today-card")!.after(note);
-  renderTalkHint(failed ? null : settings);
+  renderFeatures(failed ? null : settings);
   if (!failed) renderFirstSteps(settings);
-}
-
-/** The two keys for a draft as keycaps, in the order they are pressed. */
-function factoryKeycaps(settings: Settings): HTMLElement {
-  const keys = document.createElement("span");
-  keys.id = "home-factory-keys";
-  keys.className = "key-combo";
-  keys.setAttribute("role", "img");
-  keys.setAttribute("aria-label", shortcutOrder(settings));
-  keys.dataset.hover = `${factoryKeys(settings)[0]} first. The other way round starts a normal dictation.`;
-  const [modifier, hotkey] = factoryKeys(settings);
-  const kbd = (label: string) => { const node = document.createElement("kbd"); node.textContent = label; return node; };
-  const then = document.createElement("span"); then.className = "plus"; then.textContent = "then";
-  keys.append(kbd(modifier), then, kbd(hotkey));
-  return keys;
-}
-
-let talkSettings: Settings | null = null;
-/** Signed in without Pro, which coding tasks need, or with an online check of Pro that is overdue. */
-let codingNeedsPro = false;
-let proCheckDue = false;
-
-/** Home's row for drafts: the gesture as keycaps, or what to do instead. */
-function renderTalkHint(settings: Settings | null): void {
-  talkSettings = settings;
-  const text = byId("home-talk-text");
-  const dest = settings?.factory_destination;
-  const target = isDestination(dest) ? destinations[dest] : "Factory";
-  const unavailable = settings && shortcutFailure(settings);
-  const locked = codingNeedsPro && dest === "tasks";
-  const usable = !locked && !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
-  const logos = byId("home-talk-icons");
-  setHover("home-talk-icons", !usable ? "Apps that can take a spoken draft" : dest === "tasks" ? "The coding agent that gets your task" : `Your drafts go to ${target}`);
-  if (usable && isDestination(dest)) {
-    logos.replaceChildren(destinationIcon(dest, settings.task_agent));
-  } else {
-    logos.replaceChildren(appIcon("chatgpt"), appIcon("claude"));
-  }
-  byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
-  if (usable) {
-    text.replaceChildren(factoryKeycaps(settings),
-      settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
-      tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
-  } else {
-    text.replaceChildren(!settings ? "Draft for ChatGPT or Claude."
-      : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
-      : locked && proCheckDue && settings.factory_target ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
-      : locked || !settings.factory_target ? "The draft shortcut is off. Turn it on to draft for ChatGPT or Claude."
-      : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
-      : "Choose two different keys in Drafts to dictate a draft.");
-  }
 }
 
 async function refreshSavedSummary(): Promise<void> {
@@ -210,7 +159,7 @@ async function refreshSavedSummary(): Promise<void> {
     if (generation !== summaryGeneration) return;
     savedSpeech = undefined;
     shortcutWarning = "";
-    renderTalkHint(null);
+    renderFeatures(null);
     byId("home-hotkey").textContent = "—";
     setHover("home-hotkey", "");
     byId("home-instruction").textContent = "";
@@ -243,9 +192,8 @@ export function renderHomeAccount(auth: HomeAuth, paymentDue = false): void {
     cloud: verified && auth.capabilities?.cloudStt === true,
   };
   renderSpeechRoute();
-  proCheckDue = auth.authenticated && auth.premium_verification_required === true;
-  codingNeedsPro = auth.authenticated && (proCheckDue || !isPro(auth));
-  renderTalkHint(talkSettings);
+  const proCheckDue = auth.authenticated && auth.premium_verification_required === true;
+  renderFeaturePlan(auth);
   const name = auth.authenticated ? displayName(auth.user?.name?.trim() ?? "") : "";
   const first = name.split(/\s+/)[0];
   write(byId("sidebar-name"), name || (auth.authenticated ? "Your account" : "Sign in"));
@@ -649,6 +597,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   }
   byId("home-status-action").addEventListener("keydown", preventHeldActivation);
   wireFirstSteps();
+  wireFeatures(reportError);
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
   const railTexts = tabs.map(button => [button, button.getAttribute("aria-label") ?? "", button.dataset.hover ?? ""] as const);

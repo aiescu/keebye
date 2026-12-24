@@ -66,7 +66,7 @@ test("a long address wraps on Account at every width", () => {
 });
 test("keycaps sit in the middle of their sentence", () => {
   const css = read("settings.css");
-  for (const name of [".key-combo.compact {", "#home-factory-keys { vertical"]) expect(rule(css, name)).toContain("vertical-align: middle");
+  expect(rule(css, ".key-combo.compact {")).toContain("vertical-align: middle");
 });
 test("the pass in Account keeps its answer readable: paper for a plan that waits, the sky for one that runs", () => {
   const css = read("account.css");
