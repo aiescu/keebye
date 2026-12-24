@@ -13,11 +13,11 @@ use keebye_core::agent::Access;
 use keebye_core::chat::record::{Folder, Row};
 use keebye_core::chat::standing::{Cut, State};
 use keebye_core::chat::turn::Moment;
-use keebye_core::chat::{Action, Item, Works};
+use keebye_core::chat::{Action, Item, Tone, Works};
 use keebye_core::owner::Account;
-use keebye_core::run_state::RunState;
+use keebye_core::run_state::{RunState, Why};
 
-use super::desk::{Around, Desk, Message, Place, Told, NOT_KEPT, SIGNED_OUT};
+use super::desk::{Around, Desk, Message, Place, Told, NOT_KEPT, NOT_SAVED, SIGNED_OUT};
 use super::{News, CHAT, CHATS, NEED_PRO};
 use crate::db::tests::{meddle, mem_db};
 use crate::db::Db;
@@ -57,6 +57,8 @@ pub(super) struct Stage {
     pub sent: Mutex<Vec<serde_json::Value>>,
     /// How the chats stood last, for the notices.
     stood: Mutex<HashMap<String, RunState>>,
+    /// Why the last one of them needs the person.
+    why: Mutex<Option<Why>>,
     /// The database is not open yet.
     closed: AtomicBool,
     /// The folder has Git.
@@ -128,6 +130,7 @@ impl Around for Seen {
         match told {
             Told::Chat(row, items, report) => {
                 stood.insert(report.id, report.state);
+                *self.0.why.lock().unwrap() = report.why;
                 let mut all = self.0.told.lock().unwrap();
                 all.push((Instant::now(), *row, items));
             }
@@ -167,6 +170,7 @@ impl Stage {
             told: Mutex::default(),
             sent: Mutex::default(),
             stood: Mutex::default(),
+            why: Mutex::default(),
             closed: AtomicBool::new(false),
             git: AtomicBool::new(true),
             unkept: Mutex::default(),
@@ -777,6 +781,49 @@ fn what_could_not_be_read_is_read_again_and_not_written_over() {
         assert_eq!(later.rows().unwrap().len(), 1);
         assert_eq!(choose().unwrap().note, "I am a nurse.");
     }
+}
+
+#[test]
+fn a_chat_that_could_not_be_saved_says_so_once_and_is_saved_with_the_next_change() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let unsaved = |desk: &Desk, id: &str| {
+        let said = |item: &Item| matches!(item, Item::Note { text, .. } if text == NOT_SAVED);
+        items(desk, id).iter().filter(|item| said(item)).count()
+    };
+    stage.plays("question");
+    let id = desk.send(stage.message("Fix the label")).unwrap().0.id;
+    until("asks", || stage.stood(&id) == Some(RunState::NeedsYou));
+    meddle(&stage.db, "ALTER TABLE agent_chats RENAME TO away");
+    desk.send(again(&id, &stage, "The first one")).unwrap();
+    until("said", || unsaved(&desk, &id) == 1);
+    let ready = row(&desk, &id);
+    assert_eq!((ready.state, ready.seen), (State::Ready, false));
+    // The page has it too, below the answer.
+    let (_, told) = stage.last_told();
+    assert!(
+        matches!(&told[..], [Item::Note { tone: Tone::Problem, text, action: None, .. }] if text == NOT_SAVED)
+    );
+    desk.rename(&id, "The label").unwrap();
+    assert_eq!(unsaved(&desk, &id), 1);
+    meddle(&stage.db, "ALTER TABLE away RENAME TO agent_chats");
+    desk.chat(&id, true).unwrap();
+    let later = stage.desk();
+    assert_eq!(words(&later, &id).len(), 4);
+    assert_eq!(row(&later, &id).title, "The label");
+}
+
+#[test]
+fn a_question_stays_one_when_the_chat_could_not_be_saved() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    desk.rows().unwrap();
+    stage.plays("question");
+    meddle(&stage.db, "ALTER TABLE agent_chats RENAME TO away");
+    let id = desk.send(stage.message("Fix the label")).unwrap().0.id;
+    let noted = || matches!(items(&desk, &id).last(), Some(Item::Note { .. }));
+    until("said", noted);
+    assert_eq!(*stage.why.lock().unwrap(), Some(Why::Question));
 }
 
 #[test]

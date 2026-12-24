@@ -18,7 +18,7 @@ use keebye_core::agent::{Access, NAME};
 use keebye_core::chat::record::{reopen, Folder, Head, Row, PREFIX};
 use keebye_core::chat::standing::{self, after, interrupted, Cut, Standing, State, Who};
 use keebye_core::chat::turn::{End, Moment};
-use keebye_core::chat::{title, Item, Log, Works};
+use keebye_core::chat::{title, Item, Log, Tone, Works};
 use keebye_core::owner::Account;
 use keebye_core::run_state::{of_chat, Report, RunKind};
 use keebye_core::task_limit::{Limit, Next, Tries};
@@ -40,6 +40,9 @@ const NOT_READ: &str = "This chat could not be opened. Try again in a moment.";
 const NOT_DELETED: &str = "This chat could not be deleted. Try again in a moment.";
 pub(super) const NOT_KEPT: &str =
     "Keebye cannot open its saved data right now. Try again in a moment.";
+
+pub(super) const NOT_SAVED: &str =
+    "Keebye could not save this chat just now. It tries again with the next change in it.";
 
 /// Most characters of one message.
 const MOST_MESSAGE: usize = 20_000;
@@ -133,6 +136,8 @@ pub(super) struct Chat {
     shown: Option<Row>,
     /// The number of the row that all pages were told of.
     told: u64,
+    /// It could not be written down the last time, and says so.
+    unsaved: bool,
 }
 
 /// Something goes on in a chat.
@@ -151,6 +156,7 @@ impl Chat {
             log,
             shown: None,
             told: 0,
+            unsaved: false,
             work: None,
             tries: Tries::default(),
             limit: None,
@@ -170,7 +176,10 @@ impl Chat {
 
     fn report(&self, name: &str, now: &Moment) -> Report {
         let row = &self.head.row;
-        let last = self.log.as_ref().and_then(|log| log.items().last());
+        let items = self.log.as_ref().map_or(&[][..], Log::items);
+        // A note without a button only tells something.
+        let told = |item: &&Item| matches!(item, Item::Note { action: None, .. });
+        let last = items.iter().rev().find(|item| !told(item));
         let asks = matches!(last, Some(Item::Agent { .. }));
         let (standing, line) = of_chat(row, asks, now.unix, now.utc_offset);
         let project = row.project.as_ref().map(|project| project.name.clone());
@@ -462,12 +471,12 @@ impl Desk {
         }
     }
 
-    /// Writes a chat down as it is now.
+    /// Writes a chat down as it is now, or says in it that this was not possible.
     pub fn save(&self, id: &str) {
         let Some(db) = self.around.db() else {
             return;
         };
-        let _saving = lock(&self.saving);
+        let saving = lock(&self.saving);
         // A copy, so that nobody waits for the disk.
         let kept = {
             let mut inner = self.inner();
@@ -475,9 +484,30 @@ impl Desk {
             let copy = |chat: &mut Chat| Chat::new(chat.head.clone(), chat.log.clone());
             owner.zip(inner.find(id).map(copy))
         };
-        if let Some((owner, chat)) = kept {
-            chat.keep(&owner, &db);
+        let Some((owner, chat)) = kept else {
+            return;
+        };
+        let saved = chat.keep(&owner, &db);
+        drop(saving);
+        if self.failed_to_save(id, !saved) {
+            self.publish(id);
         }
+    }
+
+    /// Returns whether the chat has a note about it now. It gets one until it
+    /// is saved again, and none during work, which ends with a save.
+    fn failed_to_save(&self, id: &str, failed: bool) -> bool {
+        let mut inner = self.inner();
+        let Some(chat) = inner.find(id) else {
+            return false;
+        };
+        if !failed {
+            chat.unsaved = false;
+        } else if !chat.works() && !std::mem::replace(&mut chat.unsaved, true) {
+            chat.log().note(Tone::Problem, NOT_SAVED, None);
+            return true;
+        }
+        false
     }
 
     /// Tells the page what is new in a chat, if anything is.
@@ -880,13 +910,16 @@ impl Desk {
 }
 
 impl Chat {
-    fn keep(&self, owner: &Account, db: &Db) {
+    /// Returns whether everything in it is written down.
+    fn keep(&self, owner: &Account, db: &Db) -> bool {
         let Some(log) = &self.log else {
-            return;
+            return true;
         };
-        if let Err(error) = db.save_chat(owner.person(), &self.head, log.items()) {
+        let kept = db.save_chat(owner.person(), &self.head, log.items());
+        if let Err(error) = &kept {
             eprintln!("keebye: a chat was not written down: {error}");
         }
+        kept.is_ok()
     }
 
     /// What to do at the limit where the chat stands. After a restart nobody
