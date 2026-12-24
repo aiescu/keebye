@@ -97,6 +97,13 @@ test("the other pages keep their lines too, and the chips of the languages stay 
   // An id outweighs the list, so this one is named beside it.
   expect(lines()).toMatch(/\), \[role="tabpanel"\] #custom-hotkey-controls p \{ margin-inline-end: var\(--spare\); \}/);
 });
+test("the words of the dictionary keep their columns, and only the one with the buttons takes the room the sidebar leaves", () => {
+  const [, most, less, rest] = /#dict-table th:not\(:last-child\) \{ width: calc\(\(min\((\d+)px, 100vw - (\d+)px\) - (\d+)px\) \/ 2\); \}/.exec(lines())!.map(Number);
+  // As wide as beside the open sidebar, less the buttons and the edge of the list.
+  expect([most, less]).toEqual([px('[role="tabpanel"] > *', "max-width"), Number(/100vw \+ (\d+)px/.exec(lines())![1])]);
+  expect(rest).toBe(px("th:last-child, td:last-child", "width") + 2);
+  expect(lines()).toContain("#dict-table :is(th, td):last-child { width: auto; }");
+});
 
 // --- Colors --------------------------------------------------------------------------------------
 type Rgb = number[];
