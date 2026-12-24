@@ -110,7 +110,8 @@ function renderFactory(): void {
   const parts = [open && (open === 1 ? "1 terminal is open" : `${open} terminals are open`),
     tasks && (tasks === 1 ? "1 task is in the background" : `${tasks} tasks are in the background`),
     needs && need, waiting && (waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`)].filter(Boolean);
-  setHover("open-factory", parts.length ? parts.join(", ") + "." : "Opens your agents, in terminals and in the background");
+  const text = parts.length ? parts.join(", ") + "." : "Opens your agents, in terminals and in the background";
+  setHover("open-factory", document.body.dataset.collapsed === "true" ? `Factory. ${text}` : text);
 }
 
 async function refreshJobs(): Promise<void> {
@@ -662,6 +663,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     toggle.dataset.hover = compact ? "Show the page names" : "Show only icons in the sidebar";
     // Without the names beside the icons the text says which page it is.
     for (const [button, name, text] of railTexts) button.dataset.hover = compact ? `${name}. ${text}` : text;
+    renderFactory();
     const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
     if (selected) moveIndicator(selected);
     const way = before - (moving[0]?.getBoundingClientRect().left ?? 0);

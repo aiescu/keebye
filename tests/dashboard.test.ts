@@ -108,6 +108,7 @@ test('without the names in the sidebar the hover text says which page it is', as
   expect(el('sidebar-toggle').dataset.hover).toBe('Show only icons in the sidebar');
   el('sidebar-toggle').click();
   expect(el('tab-insights').dataset.hover).toBe('Insights. Your words, pace and streak from the last 30 days');
+  expect(el('open-factory').dataset.hover).toBe('Factory. Opens your agents, in terminals and in the background');
   expect(el('tab-invite').dataset.hover).toBe('Invite friends. A message about Keebye that you send yourself');
   expect(el('sidebar-toggle').dataset.hover).toBe('Show the page names');
   el('sidebar-toggle').click();
