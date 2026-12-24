@@ -1784,6 +1784,7 @@ pub fn revoke_superseded(scope: Scope) {
 }
 
 pub(crate) mod command;
+pub(crate) mod exchange;
 pub(crate) mod process;
 mod runner;
 mod verification;
