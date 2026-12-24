@@ -33,6 +33,10 @@
   --nav-home: #4a9cf024;
   --nav-home-open: #4a9cf038;
   --nav-home-edge: #4a9cf030;
+  /* The Factory's button. The evening inside it is the blue of the open Home, so the button shows the hour before. */
+  --nav-sky: radial-gradient(ellipse 34% 44% at 100% 110%, #f6bd94 0%, #e59aa2a6 38%, transparent 88%),
+             radial-gradient(ellipse 60% 100% at 92% 108%, #6a5bbd 0%, transparent 88%),
+             linear-gradient(120deg, #142a63, #2a4099 66%, #4a4fb2);
   --track: #70829a;
   --switch-on: var(--accent);
   --switch-knob: var(--accent-ink);
@@ -111,6 +115,7 @@
     --nav-home: #2f74e01f;
     --nav-home-open: #2f74e038;
     --nav-home-edge: #2f74e030;
+    --nav-sky: var(--sky-wide);
     --track: #8d9cb6;
     --switch-on: #3478e5;
     --switch-knob: #fff;

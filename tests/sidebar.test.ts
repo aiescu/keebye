@@ -146,9 +146,29 @@ test.each([["night", night], ["day", day]])("Home has a blue of its own, clearly
   expect(value("#tab-home .glyph", "color")).toBe("var(--accent)");
 });
 
+/** What a theme writes for a name, with the names in it written out. */
+const sky = (half: string, name: string): string => new RegExp(`--${name}: ([^;]+);`).exec(half)![1].replace(/var\(--([\w-]+)\)/g, (_, other) => sky(half, other));
+/** The colors of the Factory's field without its first layer, the peach in the corner, away from the words. */
+const underWords = (half: string) => sky(half, "nav-sky").split("-gradient(").slice(2).flatMap(layer => layer.match(/#[0-9a-f]{6}\b/g) ?? []);
+/** How far two colors are apart for the eye (OKLab). At .02 to .03 two fields under each other look the same. */
+const apart = (a: Rgb, b: Rgb) => {
+  const lab = (color: Rgb) => {
+    const [r, g, b] = color.map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4);
+    const [l, m, s] = [.4122 * r + .5363 * g + .0515 * b, .2119 * r + .6807 * g + .1074 * b, .0883 * r + .2817 * g + .63 * b].map(Math.cbrt);
+    return [.2105 * l + .7936 * m - .0041 * s, 1.978 * l - 2.4286 * m + .4506 * s, .0259 * l + .7828 * m - .8087 * s];
+  };
+  const [x, y] = [lab(a), lab(b)];
+  return Math.hypot(...x.map((part, i) => part - y[i]));
+};
+test.each([["night", night], ["day", day]])("the Factory does not look like the open Home above it: %s", (_, half) => {
+  const color = (name: string) => token(half, name), home = on(color("nav-home-open"), on(color("accent-soft"), rgb(color("window"))));
+  // The evening inside the Factory has the blue of Home, so its button has colors of its own by night.
+  for (const other of underWords(half)) expect(apart(home, rgb(other)), other).toBeGreaterThan(.08);
+});
+
 test("the Factory shows a piece of its own sky, and its name and number can be read on it", () => {
   const factory = "#open-factory", image = value(factory, "background-image");
-  expect(image).toBe("var(--sky-wide)");
+  expect(image).toBe("var(--nav-sky)");
   // It grows and shrinks with the field, so the last light stays in its right corner.
   // One pixel more on both sides: WebKit rounds the picture, and its other end would show as a line along the edge.
   expect(value(factory, "background-size")).toMatch(/^calc\(100% \+ 1px\) /);
@@ -157,11 +177,8 @@ test("the Factory shows a piece of its own sky, and its name and number can be r
   expect(value("#open-factory .glyph", "color")).toBe("#fff");
   expect(value("#open-factory:hover:not(:disabled)", "background-image")).toContain(image);
   for (const half of [night, day]) {
-    // The first layer is the peach in the corner, away from the words. Everything else lies under them.
-    const [, ...layers] = /--sky-wide: ([^;]+);/.exec(half)![1].split("-gradient(").slice(1);
-    const colors = layers.flatMap(layer => layer.match(/#[0-9a-f]{6}\b/g) ?? []);
-    expect(colors.length).toBeGreaterThan(3);
-    for (const color of colors) expect(contrast(rgb("#ffffff"), rgb(color)), color).toBeGreaterThanOrEqual(4.5);
+    expect(underWords(half).length).toBeGreaterThan(3);
+    for (const color of underWords(half)) expect(contrast(rgb("#ffffff"), rgb(color)), color).toBeGreaterThanOrEqual(4.5);
   }
   const amber = value(factory, "--amber"), ink = value(factory, "--amber-ink");
   // The sky is dark by day too, so the number keeps the light amber of the night.
