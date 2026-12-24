@@ -255,8 +255,9 @@ export function wireKee(owner: KeeOwner): Kee {
       if ((chat?.id ?? null) === current) {
         current = answer.id;
         follows = true;
-        field.set("");
+        // First the place, then the height of the text in it.
         draw();
+        field.set("");
         if (!chat) land(from);
       }
       owner.changed();

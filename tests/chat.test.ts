@@ -197,6 +197,14 @@ test("Browse picks a folder and sends nothing yet", async () => {
   expect(calls("agent_send")).toEqual([]);
 });
 
+test("the field is as low as its text again when the first message is on its way", async () => {
+  // The first page leaves more room for it than a chat does.
+  vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(() => view() === "chat" ? 48 : 88);
+  await start();
+  await say("Hello");
+  expect([view(), field().style.height]).toEqual(["chat", "48px"]);
+});
+
 test("where changes cannot be taken back, the page says so as soon as Kee may make some", async () => {
   const line = () => $("#kee-forever").hidden ? "" : $("#kee-forever").textContent, says = "What Kee changes in this folder cannot be taken back, so keep a copy.";
   app.kee.picked = { id: "p9", name: "recipes", detail: "/Users/ada/recipes", git: false };
