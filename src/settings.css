@@ -577,11 +577,19 @@ td button { min-height: 26px; padding: 2px 10px; font-size: 12px; border-radius:
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .home-head::before { opacity: .62; }
 }
+/* Beside the open sidebar the buttons of the banner stand under its words, beside the folded one at their right. They
+   change over in the middle of the way. --near is 0 at rest and 44px there: the buttons are out of sight at that
+   moment, and the words and the height of the banner have come to meet the other arrangement. */
 @media (min-width: 701px) and (max-width: 830px) {
-  body:not([data-collapsed="true"]) .home-head { padding: 18px; gap: 14px; }
-  body:not([data-collapsed="true"]) .ready-strip { flex-wrap: wrap; }
-  body:not([data-collapsed="true"]) .ready-actions {
-    flex-direction: row; max-width: none; width: 100%; justify-content: flex-start;
+  .home-head { --near: max(0px, 44px - max(100cqw - 100vw + 186px, 100vw - 100cqw - 186px)); padding: calc(20px - var(--near) / 22) calc(24px - var(--near) * 3 / 22); }
+  .ready-strip { padding-bottom: calc(var(--near) * .43); }
+  .keycap, .ready-copy { margin-bottom: calc(var(--near) * .55); }
+  .ready-actions { opacity: calc(1 - tan(atan2(var(--near), 44px))); }
+  @container (max-width: calc(100vw - 186px)) {
+    .home-head { padding: 18px; }
+    .ready-strip { flex-wrap: wrap; padding-bottom: 0; }
+    .keycap, .ready-copy { margin-bottom: 0; }
+    .ready-actions { flex-direction: row; max-width: none; width: 100%; justify-content: flex-start; }
   }
 }
 /* The words matter more here than three icons of apps they already name. */

@@ -104,6 +104,19 @@ test("the words of the dictionary keep their columns, and only the one with the 
   expect(rest).toBe(px("th:last-child, td:last-child", "width") + 2);
   expect(lines()).toContain("#dict-table :is(th, td):last-child { width: auto; }");
 });
+test("in a narrow window the banner changes its arrangement on the way and not at the click", () => {
+  // It asks for the room it has. The state of the sidebar is known before anything has moved.
+  expect(css.split("\n").filter(line => line.includes("data-collapsed") && /home-|ready-|keycap/.test(line))).toEqual([]);
+  const from = css.indexOf("@media (min-width: 701px) and (max-width: 830px) {"), narrow = css.slice(from, css.indexOf("\n}\n", from));
+  const turn = Number(/@container \(max-width: calc\(100vw - (\d+)px\)\) \{/.exec(narrow)![1]);
+  const [, reach, middle] = /--near: max\(0px, (\d+)px - max\(100cqw - 100vw \+ (\d+)px, 100vw - 100cqw - \2px\)\);/.exec(narrow)!.map(Number);
+  expect(middle).toBe(turn);
+  // At rest it is far enough from there that nothing fades or leans, with a scroll bar that takes room and without one.
+  for (const bar of [0, 17]) for (const [side, sign] of [[px(".sidebar", "width"), 1], [px(`${FOLDED} .sidebar`, "width"), -1]])
+    expect(sign * (side + 2 * px(".page", "--gutter") + 2 + bar - turn), `${side} ${bar}`).toBeGreaterThanOrEqual(reach);
+  // The buttons are out of sight where they change their place.
+  expect(narrow).toContain(`.ready-actions { opacity: calc(1 - tan(atan2(var(--near), ${reach}px))); }`);
+});
 
 // --- Colors --------------------------------------------------------------------------------------
 type Rgb = number[];
