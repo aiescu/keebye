@@ -36,6 +36,11 @@ pub struct Row {
     /// then a chat that needs them says so.
     #[serde(default = "yes")]
     pub seen: bool,
+    /// Grows with every change while Keebye runs. An answer to the page and an
+    /// event can overtake each other, and the row with the larger number is the
+    /// later one.
+    #[serde(default)]
+    pub change: u64,
 }
 
 fn yes() -> bool {
@@ -120,6 +125,7 @@ mod tests {
                 keep_going: true,
                 retry_at: None,
                 seen: false,
+                change: 7,
             },
             session: Some("0f7c2f5e-6a3b-4c1d-9e8f-1a2b3c4d5e6f".into()),
             told: None,
@@ -133,7 +139,7 @@ mod tests {
             "project": {"id": "/code/site", "name": "site", "path": "~/code/site"},
             "works": "claude", "access": "read", "state": "working", "line": "Reading a.css",
             "updatedAt": "2026-12-24T09:00:00Z", "keepGoing": true, "retryAt": null,
-            "seen": false,
+            "seen": false, "change": 7,
         });
         assert_eq!(serde_json::to_value(head().row).unwrap(), sent);
         let kept = serde_json::to_string(&head()).unwrap();

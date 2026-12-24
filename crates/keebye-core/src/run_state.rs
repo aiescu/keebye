@@ -1074,6 +1074,7 @@ mod tests {
             keep_going: false,
             retry_at: retry_at.map(Into::into),
             seen: false,
+            change: 0,
         };
         let of = |row: &Row, asks, seen| {
             let row = Row {

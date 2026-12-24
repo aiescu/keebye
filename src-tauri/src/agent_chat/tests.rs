@@ -197,6 +197,12 @@ impl Stage {
         self.stop.store(i64::MAX, Ordering::SeqCst);
     }
 
+    fn last_told(&self) -> (Row, Vec<Item>) {
+        let told = self.told.lock().unwrap();
+        let (_, row, items) = told.last().unwrap();
+        (row.clone(), items.clone())
+    }
+
     fn stood(&self, id: &str) -> Option<RunState> {
         self.stood.lock().unwrap().get(id).copied()
     }
@@ -601,6 +607,34 @@ fn an_answer_grows_on_the_page_but_not_too_often() {
     assert_eq!(seen.last(), Some(&("Finished the request.", true)));
     let took = told.last().unwrap().0 - told[0].0;
     assert!((told.len() as u128) < 6 + took.as_millis() / 80);
+}
+
+#[test]
+fn of_two_rows_of_a_chat_the_later_one_can_be_told() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let sent = desk.send(stage.message("Hello")).unwrap().0;
+    let id = sent.id.clone();
+    let done = settled(&desk, &id);
+    assert!(sent.change > 0 && done.change > sent.change);
+    // Without a change it stays the same, whoever asks.
+    assert_eq!(row(&desk, &id), done);
+    assert_eq!(desk.chat(&id, false).unwrap().0, done);
+    until("told", || stage.last_told().0 == done);
+    let named = desk.rename(&id, "The form").unwrap();
+    assert!(named.change > done.change);
+    assert_eq!(stage.last_told().0, named);
+    {
+        let told = stage.told.lock().unwrap();
+        let changes: Vec<_> = told.iter().map(|(_, row, _)| row.change).collect();
+        assert!(changes.is_sorted(), "{changes:?}");
+    }
+    // The page stays open while somebody else signs in and out again.
+    let ana = stage.who.lock().unwrap().clone();
+    stage.signs_in(None);
+    desk.leave(Cut::SignedOut);
+    stage.signs_in(ana);
+    assert!(row(&desk, &id).change > named.change);
 }
 
 #[test]

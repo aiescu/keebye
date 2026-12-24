@@ -188,6 +188,7 @@ mod tests {
                 keep_going: false,
                 retry_at: None,
                 seen: true,
+                change: 0,
             },
             session: None,
             told: None,

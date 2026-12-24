@@ -97,6 +97,8 @@ pub(super) struct Desk {
     /// Nor write it down.
     saving: Mutex<()>,
     count: AtomicU64,
+    /// Counts the changes of all rows. It outlives a sign-out, like the page.
+    changes: AtomicU64,
 }
 
 #[derive(Default)]
@@ -117,8 +119,10 @@ pub(super) struct Chat {
     pub tries: Tries,
     /// The limit at which it stands.
     pub limit: Option<Limit>,
-    /// The row that the page knows.
-    told: Option<Row>,
+    /// The row as somebody got it last. See [`Desk::shown`].
+    shown: Option<Row>,
+    /// The number of the row that all pages were told of.
+    told: u64,
 }
 
 /// Something goes on in a chat.
@@ -133,9 +137,10 @@ pub(super) struct Work {
 impl Chat {
     fn new(head: Head, log: Option<Log>) -> Self {
         Self {
-            told: Some(head.row.clone()),
             head,
             log,
+            shown: None,
+            told: 0,
             work: None,
             tries: Tries::default(),
             limit: None,
@@ -248,6 +253,7 @@ impl Desk {
             telling: Mutex::default(),
             saving: Mutex::default(),
             count: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         })
     }
 
@@ -295,6 +301,17 @@ impl Desk {
             }
             Ok(())
         })
+    }
+
+    /// The row of a chat for whoever asks. It gets a new number when it is not
+    /// the one that was given away last.
+    fn shown(&self, chat: &mut Chat) -> Row {
+        let row = &mut chat.head.row;
+        if chat.shown.as_ref() != Some(row) {
+            row.change = self.changes.fetch_add(1, Ordering::Relaxed) + 1;
+            chat.shown = Some(row.clone());
+        }
+        row.clone()
     }
 
     /// Tells how all chats stand, after whatever is being told of one.
@@ -465,12 +482,12 @@ impl Desk {
             }
             let items = chat.log.as_mut().map(Log::take_changed);
             let items = items.unwrap_or_default();
-            if items.is_empty() && chat.told.as_ref() == Some(&chat.head.row) {
+            let row = self.shown(chat);
+            if items.is_empty() && chat.told == row.change {
                 return false;
             }
-            chat.told = Some(chat.head.row.clone());
-            let report = chat.report(&name, &now);
-            Told::Chat(Box::new(chat.head.row.clone()), items, report)
+            chat.told = row.change;
+            Told::Chat(Box::new(row), items, chat.report(&name, &now))
         };
         self.around.tell(told);
         true
@@ -486,8 +503,8 @@ impl Desk {
 
     pub fn rows(&self) -> Result<Vec<Row>, String> {
         self.open(|inner, _| {
-            let row = |chat: &Chat| chat.head.row.clone();
-            Ok(inner.chats.iter().map(row).collect())
+            let rows = inner.chats.iter_mut().map(|chat| self.shown(chat));
+            Ok(rows.collect())
         })
     }
 
@@ -500,7 +517,7 @@ impl Desk {
                 chat.head.row.state = State::Resting;
             }
             let items = chat.log().items().to_vec();
-            Ok((news, (chat.head.row.clone(), items)))
+            Ok((news, (self.shown(chat), items)))
         })?;
         if news {
             self.publish_and_save(id);
@@ -537,6 +554,7 @@ impl Desk {
                     keep_going: false,
                     retry_at: None,
                     seen: true,
+                    change: 0,
                 };
                 let head = Head {
                     row,
@@ -564,7 +582,7 @@ impl Desk {
         }
         self.open_chat(&id, |chat, _| {
             let items = chat.log().items().to_vec();
-            Ok((chat.head.row.clone(), items))
+            Ok((self.shown(chat), items))
         })
     }
 
@@ -600,7 +618,7 @@ impl Desk {
                 chat.stand(|log| Standing::working(log));
             }
             inner.touch(id, now);
-            let row = inner.find(id).map(|chat| chat.head.row.clone());
+            let row = inner.find(id).map(|chat| self.shown(chat));
             Ok((row.ok_or(GONE)?, owner, waited))
         })?;
         if let Some(cancel) = waited.and_then(|work| work.cancel) {
@@ -679,7 +697,7 @@ impl Desk {
             if work.is_some() {
                 chat.stand(|log| standing::stopped(log, &name));
             }
-            Ok((chat.head.row.clone(), work))
+            Ok((self.shown(chat), work))
         })?;
         if let Some(work) = work {
             if let Some(cancel) = work.cancel {
@@ -747,7 +765,7 @@ impl Desk {
                     until = Some(at);
                 }
             }
-            Ok((chat.head.row.clone(), waited, until))
+            Ok((self.shown(chat), waited, until))
         })?;
         if let Some(cancel) = waited.and_then(|work| work.cancel) {
             cancel.stop();
@@ -763,7 +781,7 @@ impl Desk {
         let called = title(called);
         let row = self.open_chat(id, |chat, _| {
             chat.head.row.title = called;
-            Ok(chat.head.row.clone())
+            Ok(self.shown(chat))
         })?;
         self.publish_and_save(id);
         Ok(row)
