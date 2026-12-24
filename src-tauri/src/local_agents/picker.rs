@@ -18,6 +18,8 @@ pub(crate) mod windows;
 
 const PREFIX: &str = "chosen:";
 const MAX_CHOICES: usize = 32;
+/// Folders of earlier chats in the list, besides the ones that are there anyway.
+const MOST_EARLIER: usize = 20;
 pub(super) const INVALID: &str = "Choose the root of a local Git repository or linked worktree.";
 pub(super) const NEEDS_GIT: &str =
     "This folder has no Git, so only a chat can work in it. Choose a Git project.";
@@ -268,7 +270,7 @@ pub fn list(scope: Option<Scope>, discovered: Vec<Project>) -> Vec<ProjectOption
     list_of(Kind::Checkout, scope, discovered)
 }
 
-pub(crate) fn list_of(
+pub(super) fn list_of(
     kind: Kind,
     scope: Option<Scope>,
     discovered: Vec<Project>,
@@ -299,6 +301,33 @@ pub(crate) fn list_of(
     result
 }
 
+/// All that a new chat can work in: what was chosen since the sign-in, then the
+/// folders of `earlier` chats, then the projects. The person chose those folders
+/// too, but the choices are forgotten when Keebye closes.
+pub(crate) fn for_chats(
+    scope: Option<Scope>,
+    discovered: Vec<Project>,
+    earlier: &[String],
+) -> Vec<ProjectOption> {
+    let mut all = list_of(Kind::Any, scope, discovered);
+    let chosen = |one: &&ProjectOption| one.project.id.starts_with(PREFIX);
+    let at = all.iter().take_while(chosen).count();
+    let again: Vec<_> = earlier
+        .iter()
+        .filter(|path| !all.iter().any(|one| one.detail == **path))
+        // Like for the projects, no program is started for a list.
+        .filter_map(|path| validate_any_with(Path::new(path), None).ok())
+        .map(|Picked(repo)| ProjectOption {
+            project: project_at(&repo.dir),
+            detail: repo.dir.to_string_lossy().into_owned(),
+            git: repo.git,
+        })
+        .take(MOST_EARLIER)
+        .collect();
+    all.splice(at..at, again);
+    all
+}
+
 /// A folder that one of Factory's terminals or a chat works in.
 #[derive(Clone)]
 pub(crate) struct Folder(Repository);
@@ -325,12 +354,12 @@ impl Folder {
 /// `wanted` is the ID or the path of a project in [`list`]. Any other path is
 /// refused, so a page cannot name a folder of its own.
 pub(crate) fn folder(scope: Scope, wanted: &str) -> Result<Folder, String> {
-    folder_in(Kind::Checkout, scope, wanted, super::projects())
+    folder_in(Kind::Checkout, scope, wanted, super::projects(), &[])
 }
 
-/// The same for a chat, from all that is in [`list_of`].
-pub(crate) fn any_folder(scope: Scope, wanted: &str) -> Result<Folder, String> {
-    folder_in(Kind::Any, scope, wanted, super::projects())
+/// The same for a chat, from all that is in [`for_chats`].
+pub(crate) fn any_folder(scope: Scope, wanted: &str, earlier: &[String]) -> Result<Folder, String> {
+    folder_in(Kind::Any, scope, wanted, super::projects(), earlier)
 }
 
 pub(super) fn folder_in(
@@ -338,15 +367,19 @@ pub(super) fn folder_in(
     scope: Scope,
     wanted: &str,
     discovered: Vec<Project>,
+    earlier: &[String],
 ) -> Result<Folder, String> {
     let gone = match kind {
         Kind::Checkout => "This project is no longer in the list. Choose it again.",
         Kind::Any => "This folder is no longer in the list. Choose it again.",
     };
-    let option = list_of(Kind::Any, Some(scope), discovered)
+    let listed = list_of(Kind::Any, Some(scope), discovered)
         .into_iter()
-        .find(|option| option.project.id == wanted || option.detail == wanted)
-        .ok_or(gone)?;
+        .find(|option| option.project.id == wanted || option.detail == wanted);
+    let Some(option) = listed else {
+        let path = earlier.iter().find(|path| *path == wanted).ok_or(gone)?;
+        return reopen_any(Path::new(path));
+    };
     if kind == Kind::Checkout && !option.git {
         return Err(NEEDS_GIT.into());
     }

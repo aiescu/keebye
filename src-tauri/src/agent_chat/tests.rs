@@ -794,6 +794,40 @@ fn chats_come_as_soon_as_the_database_is_open() {
 }
 
 #[test]
+fn the_folders_of_the_chats_are_known_after_a_restart_to_their_owner_only() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let project = stage.project().to_string_lossy().into_owned();
+    let papers = stage.root.join("papers").to_string_lossy().into_owned();
+    let message = |text: &str, path: Option<&String>| Message {
+        project: path.map(|path| Folder {
+            id: path.clone(),
+            name: "papers".into(),
+            path: path.clone(),
+            git: false,
+        }),
+        ..stage.message(text)
+    };
+    for path in [Some(&papers), Some(&project), None, Some(&papers)] {
+        let id = desk.send(message("Hello", path)).unwrap().0.id;
+        settled(&desk, &id);
+        // The next one is later.
+        stage.clock.fetch_add(60, Ordering::SeqCst);
+    }
+    until("is saved", || Arc::strong_count(&desk) == 1);
+    let later = stage.desk();
+    // The one used last comes first, and none comes twice.
+    assert_eq!(later.folders().unwrap(), [papers, project]);
+    let ana = stage.who.lock().unwrap().clone();
+    stage.signs_in(Some(Account::new("ben@example.com".into(), Some(4))));
+    assert!(later.folders().unwrap().is_empty());
+    stage.signs_in(None);
+    assert_eq!(later.folders(), Err(SIGNED_OUT.into()));
+    stage.signs_in(ana);
+    assert_eq!(later.folders().unwrap().len(), 2);
+}
+
+#[test]
 fn what_could_not_be_read_is_read_again_and_not_written_over() {
     let stage = Stage::new();
     let desk = stage.desk();

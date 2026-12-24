@@ -188,7 +188,7 @@ fn a_terminal_opens_only_in_a_listed_folder_that_is_still_the_same() {
     let path = extra(&sandbox, "chosen");
     let chosen = picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
     let discovered = || vec![sandbox.project.clone()];
-    let folder = |wanted: &str| picker::folder_in(Kind::Checkout, who, wanted, discovered());
+    let folder = |wanted: &str| picker::folder_in(Kind::Checkout, who, wanted, discovered(), &[]);
     for (wanted, dir) in [
         (&chosen.project.id, &chosen.detail),
         (&chosen.detail, &chosen.detail),
@@ -398,7 +398,7 @@ fn a_folder_without_git_is_for_chats_only() {
         listed(Kind::Any),
         [(chosen.project.id.clone(), false), project]
     );
-    let folder = |kind, wanted: &str| picker::folder_in(kind, who, wanted, discovered());
+    let folder = |kind, wanted: &str| picker::folder_in(kind, who, wanted, discovered(), &[]);
     for wanted in [&chosen.project.id, &chosen.detail] {
         assert_eq!(folder(Kind::Any, wanted).unwrap().dir(), papers);
         // A terminal says what it needs, and not that the folder is gone.
@@ -418,4 +418,52 @@ fn a_folder_without_git_is_for_chats_only() {
     fs::rename(&papers, sandbox.root.join("previous")).unwrap();
     fs::rename(&other, &papers).unwrap();
     assert!(folder(Kind::Any, &chosen.project.id).is_err());
+}
+
+#[test]
+fn a_folder_of_an_earlier_chat_needs_no_second_choice() {
+    use folders::{HOME, MISSING};
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let make = |name: String| {
+        let path = sandbox.root.join(name);
+        fs::create_dir(&path).unwrap();
+        text(&path)
+    };
+    let papers = make("My papers".into());
+    let gone = text(&sandbox.root.join("gone"));
+    let home = text(&dirs::home_dir().unwrap());
+    let project = &sandbox.project.id;
+    let earlier = [&papers, &gone, &home, project].map(String::clone);
+    let discovered = || vec![sandbox.project.clone()];
+    let listed = |earlier: &[String]| -> Vec<_> {
+        let list = picker::for_chats(Some(who), discovered(), earlier);
+        list.into_iter()
+            .map(|one| (one.project.id, one.git))
+            .collect()
+    };
+    // One that is gone or refused is left out, and none comes twice.
+    let known = (project.clone(), true);
+    assert_eq!(listed(&earlier), [(papers.clone(), false), known.clone()]);
+    let folder = |wanted: &str, earlier: &[String]| {
+        let found = picker::folder_in(Kind::Any, who, wanted, discovered(), earlier);
+        found.map(|folder| (text(folder.dir()), folder.git()))
+    };
+    assert_eq!(folder(&papers, &earlier), Ok((papers.clone(), false)));
+    assert_eq!(folder(&gone, &earlier), Err(MISSING.into()));
+    assert_eq!(folder(&home, &earlier), Err(HOME.into()));
+    // Without such a chat it is a path that a page made up.
+    assert!(folder(&papers, &[]).is_err());
+    // Chosen again, it is still one folder, also for a page with the old list.
+    let path = Some(PathBuf::from(&papers));
+    let chosen = picker::finish(who, None, Kind::Any, Ok(path), || Ok(()));
+    let chosen = chosen.unwrap().unwrap().project.id;
+    assert_eq!(listed(&earlier), [(chosen, false), known]);
+    assert!(folder(&papers, &earlier).is_ok());
+    // The ones used last are enough.
+    let many: Vec<_> = (0..23).map(|n| make(format!("folder {n}"))).collect();
+    let listed = listed(&many);
+    assert_eq!(listed.len(), 22);
+    assert_eq!((&listed[1].0, &listed[20].0), (&many[0], &many[19]));
 }

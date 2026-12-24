@@ -392,8 +392,8 @@ pub async fn agent_choose(
     .await
 }
 
-/// The folders that a new chat can work in: the projects on this computer, and
-/// what the person chose since they signed in.
+/// The folders that a new chat can work in: the projects on this computer, what
+/// the person chose since they signed in, and where their chats work.
 #[tauri::command]
 pub async fn agent_folders(
     app: AppHandle,
@@ -401,7 +401,13 @@ pub async fn agent_folders(
 ) -> Result<Vec<ProjectOption>, String> {
     admit(&webview)?;
     let scope = work_scope(&app);
-    Ok(picker::list_of(Kind::Any, scope, local_agents::projects()))
+    away(app, move |desk| {
+        // Signed out there are none.
+        let earlier = desk.folders().unwrap_or_default();
+        let projects = local_agents::projects();
+        Ok(picker::for_chats(scope, projects, &earlier))
+    })
+    .await
 }
 
 /// The system's dialog. It is the only way to a folder that is not listed.
@@ -461,7 +467,8 @@ pub async fn agent_send(
             let first = *found.first().ok_or(NO_AGENT)?;
             message.works = works(desk.own()?.works, &found).unwrap_or(first);
             let project = project.filter(|project| !project.is_empty());
-            let folder = project.map(|project| picker::any_folder(scope, &project));
+            let earlier = desk.folders()?;
+            let folder = project.map(|project| picker::any_folder(scope, &project, &earlier));
             message.project = folder.transpose()?.map(|folder| {
                 let path = folder.dir().to_string_lossy().into_owned();
                 Folder {

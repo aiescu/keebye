@@ -554,6 +554,24 @@ impl Desk {
         })
     }
 
+    /// Where the chats of the person work, each folder once and the one used
+    /// last first.
+    pub fn folders(&self) -> Result<Vec<String>, String> {
+        self.open(|inner, _| {
+            let mut paths: Vec<String> = Vec::new();
+            for project in inner
+                .chats
+                .iter()
+                .filter_map(|c| c.head.row.project.as_ref())
+            {
+                if !paths.contains(&project.path) {
+                    paths.push(project.path.clone());
+                }
+            }
+            Ok(paths)
+        })
+    }
+
     /// A chat to look at. Once the person has `seen` it, nothing in it is new
     /// any more.
     pub fn chat(&self, id: &str, seen: bool) -> Result<(Row, Vec<Item>), String> {
