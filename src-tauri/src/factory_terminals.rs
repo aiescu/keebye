@@ -960,7 +960,8 @@ pub async fn terminals_choose_project(
     app: AppHandle,
     webview: tauri::Webview,
 ) -> Result<Option<ProjectOption>, String> {
-    crate::factory_tasks::choose_project(app, webview, None, admit_work).await
+    let kind = picker::Kind::Checkout;
+    crate::factory_tasks::choose_folder(app, webview, None, kind, admit_work).await
 }
 
 #[tauri::command]

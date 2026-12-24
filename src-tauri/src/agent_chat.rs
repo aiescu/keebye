@@ -404,6 +404,15 @@ pub async fn agent_folders(
     Ok(picker::list_of(Kind::Any, scope, local_agents::projects()))
 }
 
+/// The system's dialog. It is the only way to a folder that is not listed.
+#[tauri::command]
+pub async fn agent_choose_folder(
+    app: AppHandle,
+    webview: tauri::Webview,
+) -> Result<Option<ProjectOption>, String> {
+    crate::factory_tasks::choose_folder(app, webview, None, Kind::Any, admit_work).await
+}
+
 #[tauri::command]
 pub async fn agent_chats(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Row>, String> {
     admit(&webview)?;

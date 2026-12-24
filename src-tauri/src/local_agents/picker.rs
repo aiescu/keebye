@@ -31,6 +31,23 @@ pub(crate) enum Kind {
     Any,
 }
 
+/// What the system's own dialog says: the button, and what to do.
+impl Kind {
+    pub(crate) fn button(self) -> &'static str {
+        match self {
+            Self::Checkout => "Choose project",
+            Self::Any => "Choose folder",
+        }
+    }
+
+    pub(crate) fn request(self) -> &'static str {
+        match self {
+            Self::Checkout => "Choose the root folder of a local Git repository or worktree.",
+            Self::Any => "Choose the folder to work in.",
+        }
+    }
+}
+
 static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Held by the modal itself, then its caller through validation. Even an

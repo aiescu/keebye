@@ -409,15 +409,16 @@ pub async fn tasks_choose_project(
     webview: tauri::Webview,
     draft_id: Option<String>,
 ) -> Result<Option<picker::ProjectOption>, String> {
-    choose_project(app, webview, draft_id, gate_work).await
+    choose_folder(app, webview, draft_id, picker::Kind::Checkout, gate_work).await
 }
 
 /// The folder dialog over the window that asks for it. `gate` says whether
 /// that window may still choose, and for whom.
-pub(crate) async fn choose_project(
+pub(crate) async fn choose_folder(
     app: AppHandle,
     webview: tauri::Webview,
     draft_id: Option<String>,
+    kind: picker::Kind,
     gate: fn(&AppHandle, &tauri::Webview) -> Result<local_agents::Scope, String>,
 ) -> Result<Option<picker::ProjectOption>, String> {
     let scope = gate(&app, &webview)?;
@@ -444,7 +445,7 @@ pub(crate) async fn choose_project(
         };
         // SAFETY: the live settings window owns this pointer, borrowed
         // synchronously on the main thread while attaching the sheet.
-        unsafe { picker::macos::begin(parent, complete) };
+        unsafe { picker::macos::begin(parent, kind, complete) };
     })
     .map_err(|_| picker::UNAVAILABLE)?;
 
@@ -457,14 +458,13 @@ pub(crate) async fn choose_project(
                 if !active() {
                     return complete(Err(SESSION_CHANGED.into()));
                 }
-                complete(picker::windows::pick(parent));
+                complete(picker::windows::pick(parent, kind));
             })
             .map_err(|_| picker::UNAVAILABLE)?;
     }
     let (lease, result) = receiver.await.map_err(|_| picker::UNAVAILABLE)?;
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
-        let kind = picker::Kind::Checkout;
         picker::finish(scope, draft_id.as_deref(), kind, result, || {
             if gate(&app, &webview)? != scope {
                 return Err(SESSION_CHANGED.to_owned());
