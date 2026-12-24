@@ -674,3 +674,59 @@ test('a refused press never covers what is already on the screen', async () => {
   events['press-refused']({ payload: null });
   expect(label()).toBe('No sound detected');
 });
+
+test('when dictation stops working the pill says so once, if it lasts', async () => {
+  let speech = { model: 'canary', status: 'ready' };
+  ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? speech
+    : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: true, reason: 'ready' });
+  await boot();
+  // Another shortcut was chosen: there is none for a moment.
+  available('shortcut');
+  await vi.advanceTimersByTimeAsync(1000);
+  available('ready');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(pill().dataset.mode).toBe('status');
+  // Access was taken away. No key press reaches Keebye any more.
+  available('permissions');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(pill().dataset.mode).toBe('message');
+  expect(label()).toBe('Allow access in Settings');
+  await vi.advanceTimersByTimeAsync(3000);
+  available('permissions');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(pill().dataset.mode).toBe('status');
+  available('ready');
+  // A download that failed is not simply over.
+  speech = { ...speech, status: 'error' };
+  events['model-status']({ payload: null });
+  await settle();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(pill().dataset.mode).toBe('message');
+  expect(label()).toContain('Speech model unavailable');
+});
+
+test.each(['permissions', 'signed_out'])('what was never set up (%s) is left to the setup', async (reason) => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? { status: 'error' }
+    : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: false, reason });
+  await boot();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(pill().dataset.mode).toBe('status');
+});
+
+test('a dictation that is cut off says why, whichever arrives first', async () => {
+  await boot();
+  for (const idleFirst of [true, false]) {
+    state('recording');
+    if (idleFirst) state('idle');
+    available('secure_input');
+    state('idle');
+    expect(label()).toBe('Paused for secure input');
+    expect(pill().dataset.mode).toBe('message');
+    await vi.advanceTimersByTimeAsync(3000);
+    available('ready');
+  }
+  // A password field long after a dictation is nobody's news.
+  available('secure_input');
+  events['secure-input-active']({ payload: { culprit: null } });
+  expect(pill().dataset.mode).toBe('status');
+});

@@ -77,9 +77,18 @@ function accessLost(value: Availability): boolean {
   return !value.available && ["signed_out", "permissions", "secure_input", "disabled", "shortcut"].includes(value.reason);
 }
 
+// These end a recording. A pause from the menu lets it finish. The event and
+// the end of the recording can arrive in either order, a moment apart.
+const CUT_MS = 300;
+let endedAt = -Infinity;
+const listening = () => pipeline === "recording" || pipeline === "connecting";
+
 function applyAvailability(value: Availability): void {
   availability = value;
-  if (accessLost(value)) blockPreview();
+  if (!accessLost(value)) return;
+  blockPreview();
+  const cut = listening() || performance.now() - endedAt < CUT_MS;
+  if (cut && value.reason !== "disabled" && messageTimer === undefined) showMessage(trouble(), "warn");
 }
 
 let recordedAt = 0;
@@ -109,6 +118,31 @@ function trouble(): string {
   if (model === "downloading") return `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
   if (model === "error") return modelAdvice ?? "Speech model unavailable. Open Settings to download or retry.";
   return "";
+}
+
+// Without access or a shortcut no press gets here to be answered, and a failed
+// download is not simply over. Say it once, if it lasts: choosing another
+// shortcut has none for a moment. What never worked is the business of setup.
+const LASTING_MS = 2000;
+let worked = false;
+let told = false;
+let troubleTimer: number | undefined;
+
+function watchTrouble(): void {
+  const dead = availability.available ? model === "error"
+    : availability.reason === "permissions" || availability.reason === "shortcut";
+  if (!dead) {
+    clearTimeout(troubleTimer);
+    troubleTimer = undefined;
+    told = false;
+    worked ||= availability.available && model !== undefined;
+  } else if (worked && !told && troubleTimer === undefined) {
+    troubleTimer = window.setTimeout(() => {
+      troubleTimer = undefined;
+      told = true;
+      if (messageTimer === undefined) showMessage(trouble(), "warn");
+    }, LASTING_MS);
+  }
 }
 
 /** Render the model resting state (idle pipeline, no active message). */
@@ -195,6 +229,7 @@ function showMessage(text: string, tone: "error" | "warn" | "ok"): void {
 
 /** Re-render the persistent state unless a transient message is showing. */
 function refresh(): void {
+  watchTrouble();
   if (messageTimer === undefined) render();
 }
 
@@ -257,6 +292,7 @@ function applyPipeline({ state, destination: target, elapsedMs = 0 }: PipelineSn
     preview.textContent = "";
     clearMeter();
   }
+  if (state === "idle" && listening()) endedAt = performance.now();
   pipeline = state;
   destination = state === "recording" && isCaption(target) ? target : undefined;
   pill.dataset.state = state;
@@ -401,6 +437,8 @@ void listenWithRecovery<{ rest: boolean }>("inject-fallback", (event) => {
 
 void listenWithRecovery<{ culprit: string | null }>("secure-input-active", (event) => {
   blockPreview();
+  // Every password field turns it on. It is news only during a dictation.
+  if (!listening()) return;
   const who = event.payload.culprit ? ` (${event.payload.culprit})` : "";
   showMessage(`Dictation paused: secure input on${who}`, "warn");
 });
