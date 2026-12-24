@@ -115,6 +115,10 @@ fn main() {
         thread::sleep(Duration::from_secs(30));
         process::exit(2);
     }
+    if scenario == "lost" && resume {
+        eprintln!("No conversation found with session ID: 019fe8f3");
+        process::exit(1);
+    }
     if scenario == "failure" || resume && scenario == "review-failure" {
         eprintln!("Authentication required for example-private-address");
         process::exit(1);
@@ -136,6 +140,17 @@ fn main() {
     }
     if let Some(case) = scenario.strip_prefix("limit-") {
         limit(case, visits, claude);
+    }
+    if scenario == "pieces" {
+        println!(
+            r#"{{"type":"stream_event","event":{{"type":"content_block_start","content_block":{{"type":"text"}}}}}}"#
+        );
+        for piece in ["Finished ", "the ", "request."] {
+            println!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{piece}"}}}}}}"#
+            );
+            thread::sleep(Duration::from_millis(250));
+        }
     }
     if scenario == "outside" || resume && scenario == "review-outside" {
         if claude {
