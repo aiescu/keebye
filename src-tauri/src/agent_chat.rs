@@ -4,3 +4,13 @@
 #![allow(dead_code)]
 
 mod command;
+mod desk;
+mod work;
+
+#[cfg(test)]
+mod tests;
+
+/// A time in Unix seconds, as the page reads it.
+fn iso(unix: i64) -> String {
+    crate::local_agents::iso8601_at(unix)
+}

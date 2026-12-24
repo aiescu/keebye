@@ -1085,7 +1085,7 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 /// [`iso8601_utc`] for a time in the future, in Unix seconds.
-fn iso8601_at(secs: i64) -> String {
+pub(crate) fn iso8601_at(secs: i64) -> String {
     iso8601_utc(UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64))
 }
 

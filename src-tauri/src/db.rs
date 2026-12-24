@@ -20,7 +20,7 @@ use rusqlite::Connection;
 
 mod chats;
 mod runs;
-pub use chats::OwnAgent;
+pub use chats::{OwnAgent, MOST_CHATS};
 pub use runs::OwnCrew;
 
 /// Retention window: rows older than this are pruned (30 days).

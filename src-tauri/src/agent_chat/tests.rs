@@ -1,0 +1,466 @@
+//! Chats with a program that stands in for the agents. No test starts a real
+//! one, waits for a real limit or knows a real account.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use keebye_core::agent::Access;
+use keebye_core::chat::record::{Folder, Row};
+use keebye_core::chat::standing::{Cut, State};
+use keebye_core::chat::turn::Moment;
+use keebye_core::chat::{Action, Item, Works};
+use keebye_core::owner::Account;
+
+use super::desk::{Around, Desk, Message, Told, SIGNED_OUT};
+use crate::db::{tests::mem_db, Db};
+use crate::local_agents::{Permit, Program};
+
+/// When a limit of the stand-in resets.
+const RESET: i64 = 1_900_000_000;
+const NEEDS_PRO: &str = "Kee needs Keebye Pro.";
+
+/// The stand-in for both agents, compiled once.
+fn stand_in() -> &'static [u8] {
+    static PROGRAM: OnceLock<Vec<u8>> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("keebye-chat-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("fixture.rs");
+        fs::write(&source, include_str!("../local_agents/fixture.rs")).unwrap();
+        let program = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        let mut rustc = std::process::Command::new("rustc");
+        rustc.arg("--edition=2021").arg(&source).arg("-o");
+        assert!(rustc.arg(&program).status().unwrap().success());
+        let bytes = fs::read(&program).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        bytes
+    })
+}
+
+/// The app around the chats, as a test wants it.
+struct Stage {
+    root: PathBuf,
+    db: Arc<Db>,
+    who: Mutex<Option<Account>>,
+    permit: Mutex<Permit>,
+    installed: Mutex<Vec<Works>>,
+    front: Mutex<Option<String>>,
+    told: Mutex<Vec<(Instant, Row, Vec<Item>)>>,
+    /// Moves only while a chat waits, and not beyond `stop`.
+    clock: AtomicI64,
+    stop: AtomicI64,
+}
+
+struct Seen(Arc<Stage>);
+
+impl Around for Seen {
+    fn who(&self) -> Option<Account> {
+        self.0.who.lock().unwrap().clone()
+    }
+
+    fn permit(&self, _: &Account) -> Permit {
+        *self.0.permit.lock().unwrap()
+    }
+
+    fn db(&self) -> Option<Arc<Db>> {
+        Some(self.0.db.clone())
+    }
+
+    fn program(&self, works: Works) -> Option<Program> {
+        let installed = self.0.installed.lock().unwrap();
+        installed.contains(&works).then(|| Program {
+            program: self.0.program(),
+            args: Vec::new(),
+            path: None,
+        })
+    }
+
+    fn folder(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(path.into())
+    }
+
+    fn own_folder(&self) -> Result<PathBuf, String> {
+        Ok(self.0.own())
+    }
+
+    fn now(&self) -> Moment {
+        let unix = self.0.clock.load(Ordering::SeqCst);
+        Moment {
+            unix,
+            utc_offset: 0,
+            iso: super::iso(unix),
+        }
+    }
+
+    fn tell(&self, told: Told) {
+        if let Told::Chat(row, items) = told {
+            let mut all = self.0.told.lock().unwrap();
+            all.push((Instant::now(), *row, items));
+        }
+    }
+
+    fn in_front(&self, id: &str) -> bool {
+        self.0.front.lock().unwrap().as_deref() == Some(id)
+    }
+
+    fn pause(&self, time: Duration) {
+        if self.0.clock.load(Ordering::SeqCst) < self.0.stop.load(Ordering::SeqCst) {
+            let step = time.as_secs() as i64 * 60;
+            self.0.clock.fetch_add(step, Ordering::SeqCst);
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+
+    fn stay_awake(&self) -> Option<crate::keep_awake::Guard> {
+        None
+    }
+}
+
+impl Stage {
+    fn new() -> Arc<Self> {
+        let root = std::env::temp_dir().join(format!("keebye-run-{}", uuid::Uuid::new_v4()));
+        let stage = Self {
+            db: Arc::new(mem_db()),
+            who: Mutex::new(Some(Account::new("ana@example.com".into(), Some(3)))),
+            permit: Mutex::new(Permit::Open),
+            installed: Mutex::new(vec![Works::Claude, Works::Codex]),
+            front: Mutex::default(),
+            told: Mutex::default(),
+            clock: AtomicI64::new(RESET - 3_600),
+            stop: AtomicI64::new(0),
+            root,
+        };
+        for dir in [stage.project(), stage.own()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(stage.program(), stand_in()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let may_run = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(stage.program(), may_run).unwrap();
+        }
+        stage.plays("answer");
+        Arc::new(stage)
+    }
+
+    fn program(&self) -> PathBuf {
+        let name = format!("fixture{}", std::env::consts::EXE_SUFFIX);
+        self.root.join(name)
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.join("reviewed repo")
+    }
+
+    fn own(&self) -> PathBuf {
+        self.root.join("keebye-run-own").join("reviewed repo")
+    }
+
+    /// What the stand-in does from now on.
+    fn plays(&self, scenario: &str) {
+        for dir in [self.project(), self.own()] {
+            fs::write(dir.join("scenario"), scenario).unwrap();
+            fs::write(dir.join("visits"), "").unwrap();
+        }
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.project().join(name)).unwrap()
+    }
+
+    fn desk(self: &Arc<Self>) -> Arc<Desk> {
+        Desk::new(Seen(self.clone()))
+    }
+
+    fn time_passes(&self) {
+        self.stop.store(i64::MAX, Ordering::SeqCst);
+    }
+
+    fn may(&self, permit: Permit) {
+        *self.permit.lock().unwrap() = permit;
+    }
+
+    fn signs_in(&self, who: Option<Account>) {
+        *self.who.lock().unwrap() = who;
+    }
+
+    fn message(&self, text: &str) -> Message {
+        let path = self.project().to_string_lossy().into_owned();
+        Message {
+            id: None,
+            text: text.into(),
+            project: Some(Folder {
+                id: path.clone(),
+                name: "site".into(),
+                path,
+            }),
+            access: Access::Read,
+            keep_going: false,
+            works: Works::Claude,
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn row(desk: &Desk, id: &str) -> Row {
+    let rows = desk.rows().unwrap();
+    rows.into_iter().find(|row| row.id == id).unwrap()
+}
+
+/// How the chat stands once nothing goes on in it.
+fn settled(desk: &Desk, id: &str) -> Row {
+    until("settled", || row(desk, id).state != State::Working);
+    row(desk, id)
+}
+
+fn items(desk: &Desk, id: &str) -> Vec<Item> {
+    desk.chat(id).unwrap().1
+}
+
+/// What was said, by both.
+fn words(desk: &Desk, id: &str) -> Vec<String> {
+    let said = |item: Item| match item {
+        Item::You { text, .. } | Item::Agent { text, .. } => Some(text),
+        _ => None,
+    };
+    items(desk, id).into_iter().filter_map(said).collect()
+}
+
+fn buttons(desk: &Desk, id: &str) -> Vec<Action> {
+    let button = |item: Item| match item {
+        Item::Note { action, .. } => action,
+        _ => None,
+    };
+    items(desk, id).into_iter().filter_map(button).collect()
+}
+
+fn again(id: &str, stage: &Stage, text: &str) -> Message {
+    Message {
+        id: Some(id.into()),
+        ..stage.message(text)
+    }
+}
+
+#[test]
+fn a_message_gets_its_answer_and_the_next_one_goes_on_from_there() {
+    for works in [Works::Claude, Works::Codex] {
+        let stage = Stage::new();
+        let desk = stage.desk();
+        let first = Message {
+            works,
+            ..stage.message("Explain the form")
+        };
+        let (started, shown) = desk.send(first).unwrap();
+        assert_eq!(started.state, State::Working);
+        assert!(started.id.starts_with("c-"));
+        assert!(matches!(&shown[0], Item::You { text, .. } if text == "Explain the form"));
+        let id = started.id;
+        let done = settled(&desk, &id);
+        assert_eq!(
+            (done.state, &*done.line),
+            (State::Ready, "Finished the request.")
+        );
+        assert_eq!(
+            words(&desk, &id),
+            ["Explain the form", "Finished the request."]
+        );
+        assert_eq!(stage.read("start-stdin"), "Explain the form");
+        assert!(!stage.read("start-args").contains("Explain the form"));
+
+        desk.send(again(&id, &stage, "And the button?")).unwrap();
+        settled(&desk, &id);
+        assert_eq!(stage.read("resume-stdin"), "And the button?");
+        assert!(stage
+            .read("resume-args")
+            .contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
+        assert_eq!(words(&desk, &id).len(), 4);
+        // All of it is still there after a restart.
+        let later = stage.desk();
+        assert_eq!(words(&later, &id).len(), 4);
+        assert_eq!(row(&later, &id).title, "Explain the form");
+    }
+}
+
+#[test]
+fn stop_ends_the_program_and_nothing_comes_after_it() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("blocked");
+    let id = desk.send(stage.message("Wait")).unwrap().0.id;
+    until("runs", || stage.read("visits").lines().count() == 1);
+    let stopped = desk.stop(&id).unwrap();
+    assert_eq!((stopped.state, &*stopped.line), (State::Resting, "Stopped"));
+    assert_eq!(desk.at_work(), 0);
+    // The program would have slept for much longer.
+    until("is let go", || Arc::strong_count(&desk) == 1);
+    assert_eq!(row(&desk, &id).state, State::Resting);
+    assert_eq!(desk.stop(&id).unwrap().state, State::Resting);
+}
+
+#[test]
+fn three_chats_work_at_once_and_each_on_one_message() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("blocked");
+    let ids: Vec<_> = (0..3)
+        .map(|n| desk.send(stage.message(&format!("{n}"))).unwrap().0.id)
+        .collect();
+    let refused = desk.send(stage.message("One more")).err().unwrap();
+    assert!(refused.contains("Three chats"));
+    assert_eq!(desk.rows().unwrap().len(), 3);
+    let refused = desk.send(again(&ids[0], &stage, "More")).err().unwrap();
+    assert!(refused.contains("still working"));
+    assert_eq!(words(&desk, &ids[0]), ["0"]);
+    desk.stop(&ids[1]).unwrap();
+    desk.send(stage.message("One more")).unwrap();
+    desk.leave(Cut::Closed);
+}
+
+#[test]
+fn signing_out_stops_and_hides_the_chats_but_keeps_them() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let ana = stage.who.lock().unwrap().clone();
+    let quiet = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &quiet);
+    stage.plays("blocked");
+    let id = desk.send(stage.message("Wait")).unwrap().0.id;
+    stage.signs_in(None);
+    desk.leave(Cut::SignedOut);
+    assert_eq!(desk.rows().err().unwrap(), SIGNED_OUT);
+    assert_eq!(desk.at_work(), 0);
+    until("is let go", || Arc::strong_count(&desk) == 1);
+    let ben = Account::new("ben@example.com".into(), Some(4));
+    stage.signs_in(Some(ben));
+    assert!(desk.rows().unwrap().is_empty());
+    assert!(desk.chat(&id).is_err());
+    stage.signs_in(ana);
+    assert_eq!(desk.rows().unwrap().len(), 2);
+    assert_eq!(row(&desk, &id).state, State::Resting);
+    assert_eq!(buttons(&desk, &id), [Action::Retry]);
+    assert_eq!(words(&desk, &quiet).len(), 2);
+}
+
+#[test]
+fn a_crash_leaves_a_chat_that_does_not_go_on_by_itself() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("blocked");
+    let id = desk.send(stage.message("Wait")).unwrap().0.id;
+    until("runs", || stage.read("visits").lines().count() == 1);
+    let next = stage.desk();
+    let kept = row(&next, &id);
+    assert_eq!((kept.state, next.at_work()), (State::Resting, 0));
+    assert_eq!(buttons(&next, &id), [Action::Retry]);
+    assert_eq!(stage.read("visits").lines().count(), 1);
+    desk.leave(Cut::Closed);
+}
+
+#[test]
+fn a_chat_that_cannot_be_read_is_not_written_over() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &id);
+    let later = stage.desk();
+    later.rows().unwrap();
+    stage.db.remove_chat("ana@example.com", &id).unwrap();
+    assert!(later.chat(&id).is_err());
+    assert!(later.send(again(&id, &stage, "More")).is_err());
+    later.save(&id);
+    assert!(stage.db.chats("ana@example.com").unwrap().is_empty());
+}
+
+#[test]
+fn nothing_starts_while_the_login_is_checked() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.may(Permit::Paused);
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(stage.read("visits"), "");
+    assert_eq!(row(&desk, &id).state, State::Working);
+    stage.may(Permit::Open);
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+}
+
+#[test]
+fn an_answer_grows_on_the_page_but_not_too_often() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("pieces");
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &id);
+    let told = stage.told.lock().unwrap();
+    let seen: Vec<_> = told
+        .iter()
+        .flat_map(|(_, _, items)| items)
+        .filter_map(|item| match item {
+            Item::Agent { text, done, .. } => Some((text.as_str(), *done)),
+            _ => None,
+        })
+        .collect();
+    assert!(seen.contains(&("Finished ", false)), "{seen:?}");
+    assert_eq!(seen.last(), Some(&("Finished the request.", true)));
+    let took = told.last().unwrap().0 - told[0].0;
+    assert!((told.len() as u128) < 6 + took.as_millis() / 80);
+}
+
+#[test]
+fn an_answer_is_new_until_the_person_sees_it() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    desk.chat(&id).unwrap();
+    assert_eq!(row(&desk, &id).state, State::Resting);
+    *stage.front.lock().unwrap() = Some(id.clone());
+    desk.send(again(&id, &stage, "More")).unwrap();
+    assert_eq!(settled(&desk, &id).state, State::Resting);
+}
+
+#[test]
+fn every_way_to_fail_leaves_a_way_on() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("failure");
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    assert_eq!(settled(&desk, &id).state, State::Needs);
+    assert_eq!(buttons(&desk, &id), [Action::SignIn, Action::Retry]);
+    let shown = serde_json::to_string(&items(&desk, &id)).unwrap();
+    assert!(!shown.contains("example-private-address"));
+}
+
+#[test]
+fn without_a_folder_there_is_nothing_to_change() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let message = Message {
+        project: None,
+        access: Access::Edit,
+        ..stage.message("What is a mutex?")
+    };
+    let (started, _) = desk.send(message).unwrap();
+    assert_eq!(started.access, Access::Read);
+    settled(&desk, &started.id);
+    let read = |name: &str| fs::read_to_string(Path::new(&stage.own()).join(name)).unwrap();
+    assert_eq!(read("start-stdin"), "What is a mutex?");
+    assert!(read("start-args").contains("dontAsk"));
+}

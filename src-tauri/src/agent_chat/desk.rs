@@ -1,0 +1,635 @@
+//! The chats of the person who is signed in, and the work that goes on in them.
+//!
+//! One thread looks after each chat that works, and one program runs for each
+//! message. Who asks for something here has already been let in. The account is
+//! compared again right before a program gets a message, because the person can
+//! sign out in between.
+//!
+//! The order of the locks is `saving` or `telling` first, then `inner`. What the
+//! app is asked for (`Around`) can wait for other locks, so nobody holds one of
+//! these while asking. Only `telling` stays locked while the page is told.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use keebye_core::agent::{Access, NAME};
+use keebye_core::chat::record::{reopen, Folder, Head, Row, PREFIX};
+use keebye_core::chat::standing::{self, after, interrupted, Cut, Standing, State, Who};
+use keebye_core::chat::turn::{End, Moment};
+use keebye_core::chat::{title, Item, Log, Works};
+use keebye_core::owner::Account;
+use keebye_core::task_limit::{Limit, Next, Tries};
+
+use super::work::{Start, Ticket};
+use crate::db::{Db, OwnAgent};
+use crate::local_agents::process::Cancellation;
+use crate::local_agents::{Permit, Program};
+
+pub(super) const SIGNED_OUT: &str = "Sign in to use Kee. It is part of Keebye Pro.";
+const GONE: &str = "This chat is no longer in the list.";
+const EMPTY: &str = "Write or say something first.";
+const LONG: &str = "This message is too long. Use up to 20,000 characters.";
+const BUSY: &str = "Kee is still working in this chat. Stop it first, or wait for its answer.";
+const TOO_MANY: &str = "Three chats are working already. Stop one, or wait until one is done.";
+const NO_THREAD: &str = "Keebye could not start the work. Try again in a moment.";
+const NOT_READ: &str = "This chat could not be opened. Try again in a moment.";
+
+/// Most characters of one message.
+const MOST_MESSAGE: usize = 20_000;
+/// Chats that work at the same time. One that waits for its limit is not one.
+const MOST_AT_ONCE: usize = 3;
+
+/// What the page gets to hear.
+pub(super) enum Told {
+    /// How a chat stands, and what is new in it.
+    Chat(Box<Row>, Vec<Item>),
+    /// A chat came or went, or another person signed in.
+    Chats,
+}
+
+/// The app, as the chats know it.
+pub(super) trait Around: Send + Sync + 'static {
+    fn who(&self) -> Option<Account>;
+    /// Whether work of `owner` may go on right now.
+    fn permit(&self, owner: &Account) -> Permit;
+    fn db(&self) -> Option<Arc<Db>>;
+    /// Looks the program up anew. It can be updated or removed at any time.
+    fn program(&self, works: Works) -> Option<Program>;
+    /// The checked folder of a project.
+    fn folder(&self, path: &str) -> Result<PathBuf, String>;
+    /// Kee's own empty folder.
+    fn own_folder(&self) -> Result<PathBuf, String>;
+    fn now(&self) -> Moment;
+    fn tell(&self, told: Told);
+    /// The person looks at this chat right now.
+    fn in_front(&self, id: &str) -> bool;
+    /// Sleeps for this long, or until the thread is unparked.
+    fn pause(&self, time: Duration);
+    /// Keeps the computer awake until the value is dropped.
+    fn stay_awake(&self) -> Option<crate::keep_awake::Guard>;
+}
+
+/// A message, as the page sends it.
+pub(super) struct Message {
+    /// `None` starts a chat.
+    pub id: Option<String>,
+    pub text: String,
+    /// Only a new chat takes one.
+    pub project: Option<Folder>,
+    pub access: Access,
+    pub keep_going: bool,
+    /// Which program works in a new chat.
+    pub works: Works,
+}
+
+pub(super) struct Desk {
+    pub(super) around: Box<dyn Around>,
+    inner: Mutex<Inner>,
+    /// Two threads must not tell of one chat in the wrong order.
+    telling: Mutex<()>,
+    /// Nor write it down.
+    saving: Mutex<()>,
+    count: AtomicU64,
+}
+
+#[derive(Default)]
+pub(super) struct Inner {
+    owner: Option<Account>,
+    /// The latest first.
+    chats: Vec<Chat>,
+    own: OwnAgent,
+}
+
+pub(super) struct Chat {
+    pub head: Head,
+    /// `None` until somebody needs it. See [`Desk::load`].
+    log: Option<Log>,
+    pub work: Option<Work>,
+    pub tries: Tries,
+    /// The limit at which it stands.
+    pub limit: Option<Limit>,
+    /// The row that the page knows.
+    told: Option<Row>,
+}
+
+/// Something goes on in a chat.
+pub(super) struct Work {
+    pub number: u64,
+    /// Ends the program, or the wait.
+    pub cancel: Option<Cancellation>,
+    /// At a usage limit until its reset.
+    pub waits: bool,
+}
+
+impl Chat {
+    fn new(head: Head, log: Option<Log>) -> Self {
+        Self {
+            told: Some(head.row.clone()),
+            head,
+            log,
+            work: None,
+            tries: Tries::default(),
+            limit: None,
+        }
+    }
+
+    /// Everybody who changes a chat has loaded it first.
+    pub fn log(&mut self) -> &mut Log {
+        self.log.get_or_insert_default()
+    }
+
+    /// What stands in the chat and how it stands, to change both together.
+    pub fn stand(&mut self, how: impl FnOnce(&mut Log) -> Standing) {
+        let standing = how(self.log());
+        self.head.row.stands(standing);
+    }
+
+    /// It has a program at work, or is about to. One that waits for its limit
+    /// has not.
+    fn works(&self) -> bool {
+        self.work.as_ref().is_some_and(|work| !work.waits)
+    }
+
+    fn allow(&mut self, access: Access, keep_going: bool) {
+        // Without a folder there is nothing to change.
+        self.head.row.access = match self.head.row.project {
+            Some(_) => access,
+            None => Access::Read,
+        };
+        self.head.row.keep_going = keep_going;
+    }
+}
+
+impl Inner {
+    /// What the person calls the agent.
+    pub fn name(&self) -> String {
+        match self.own.name.as_str() {
+            "" => NAME.into(),
+            name => name.into(),
+        }
+    }
+
+    pub fn note(&self) -> &str {
+        &self.own.note
+    }
+
+    pub fn owner(&self) -> Option<&Account> {
+        self.owner.as_ref()
+    }
+
+    pub fn find(&mut self, id: &str) -> Option<&mut Chat> {
+        self.chats.iter_mut().find(|chat| chat.head.row.id == id)
+    }
+
+    /// Whether one more chat may work.
+    pub fn has_room(&self) -> bool {
+        self.chats.iter().filter(|chat| chat.works()).count() < MOST_AT_ONCE
+    }
+
+    /// As many as the database keeps.
+    fn drop_oldest(&mut self) {
+        let most = crate::db::MOST_CHATS as usize;
+        if self.chats.len() > most && self.chats.last().is_some_and(|chat| chat.work.is_none()) {
+            self.chats.pop();
+        }
+    }
+
+    /// The chat was touched, so it stands first.
+    fn touch(&mut self, id: &str, now: &Moment) {
+        if let Some(at) = self.chats.iter().position(|chat| chat.head.row.id == id) {
+            self.chats[at].head.row.updated_at = now.iso.clone();
+            self.chats[..=at].rotate_right(1);
+        }
+    }
+
+    fn belongs_to(&self, who: &Account) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.is(who) && owner.person() == who.person())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Desk {
+    pub fn new(around: impl Around) -> Arc<Self> {
+        Arc::new(Self {
+            around: Box::new(around),
+            inner: Mutex::default(),
+            telling: Mutex::default(),
+            saving: Mutex::default(),
+            count: AtomicU64::new(0),
+        })
+    }
+
+    pub(super) fn inner(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
+    }
+
+    /// Does something with the chats of whoever is signed in.
+    pub fn open<T>(
+        &self,
+        f: impl FnOnce(&mut Inner, &Moment) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let who = self.around.who();
+        self.follow(who.as_ref());
+        let who = who.ok_or(SIGNED_OUT)?;
+        let now = self.around.now();
+        let mut inner = self.inner();
+        if !inner.belongs_to(&who) {
+            return Err(SIGNED_OUT.into());
+        }
+        f(&mut inner, &now)
+    }
+
+    /// The same for one chat, with everything that stands in it.
+    fn open_chat<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Chat, &Moment) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.load(id)?;
+        self.open(|inner, now| f(inner.find(id).ok_or(GONE)?, now))
+    }
+
+    /// Reads what stands in a chat, unless that is known. A chat that cannot be
+    /// read is left alone, or the next answer would replace all of it.
+    fn load(&self, id: &str) -> Result<(), String> {
+        let db = self.around.db();
+        self.open(|inner, _| {
+            let person = inner.owner.as_ref().map(|owner| owner.person().to_owned());
+            let chat = inner.find(id).ok_or(GONE)?;
+            if chat.log.is_none() {
+                let kept = db.zip(person);
+                let items = kept.and_then(|(db, person)| db.chat_items(&person, id).ok());
+                chat.log = Some(Log::load(items.ok_or(NOT_READ)?));
+            }
+            Ok(())
+        })
+    }
+
+    /// Makes sure that the chats here belong to `who`.
+    pub fn follow(&self, who: Option<&Account>) {
+        {
+            let mut inner = self.inner();
+            match (who, &inner.owner) {
+                (None, None) => return,
+                (Some(who), Some(_)) if inner.belongs_to(who) => {
+                    inner.owner = Some(who.clone());
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let db = self.around.db();
+        self.leave(Cut::SignedOut);
+        if let Some(who) = who {
+            self.take_in(who, db.as_deref());
+        }
+        self.around.tell(Told::Chats);
+    }
+
+    /// Adds what the database has of `who` to what is known already.
+    fn take_in(&self, who: &Account, db: Option<&Db>) {
+        let kept = db.map(|db| db.chats(who.person()).unwrap_or_default());
+        let own = db.and_then(|db| db.own_agent(who.person()).ok());
+        let mut cut_off = Vec::new();
+        {
+            let mut inner = self.inner();
+            if inner.owner.is_some() && !inner.belongs_to(who) {
+                return;
+            }
+            inner.owner = Some(who.clone());
+            inner.own = own.unwrap_or_default();
+            let name = inner.name();
+            for mut head in kept.unwrap_or_default() {
+                let id = head.row.id.clone();
+                if inner.find(&id).is_some() {
+                    continue;
+                }
+                let mut log = None;
+                if head.was_cut_off() {
+                    let items = db.and_then(|db| db.chat_items(who.person(), &id).ok());
+                    let readable = items.is_some();
+                    let reopened = reopen(&mut head, items.unwrap_or_default(), &name);
+                    if readable {
+                        log = Some(reopened);
+                        cut_off.push(id);
+                    }
+                }
+                inner.chats.push(Chat::new(head, log));
+            }
+            let at = |chat: &Chat| std::cmp::Reverse(chat.head.row.updated_at.clone());
+            inner.chats.sort_by_key(at);
+        }
+        for id in cut_off {
+            self.save(&id);
+        }
+    }
+
+    /// Ends all work, because the person signs out or Keebye closes. The chats
+    /// stay in the database and nowhere else.
+    pub fn leave(&self, cut: Cut) {
+        let db = self.around.db();
+        let _saving = lock(&self.saving);
+        let mut left = std::mem::take(&mut *self.inner());
+        let name = left.name();
+        let mut ended = Vec::new();
+        for chat in &mut left.chats {
+            let Some(work) = chat.work.take() else {
+                continue;
+            };
+            if let Some(cancel) = work.cancel {
+                cancel.stop();
+            }
+            let cut = match cut {
+                Cut::Closed if work.waits => Cut::ClosedWaiting,
+                cut => cut,
+            };
+            chat.stand(|log| interrupted(log, &name, cut));
+            ended.push(&*chat);
+        }
+        for chat in ended {
+            if let Some((owner, db)) = left.owner.as_ref().zip(db.as_deref()) {
+                chat.keep(owner, db);
+            }
+        }
+    }
+
+    /// Writes a chat down as it is now.
+    pub fn save(&self, id: &str) {
+        let Some(db) = self.around.db() else {
+            return;
+        };
+        let _saving = lock(&self.saving);
+        // A copy, so that nobody waits for the disk.
+        let kept = {
+            let mut inner = self.inner();
+            let owner = inner.owner.clone();
+            let copy = |chat: &mut Chat| Chat::new(chat.head.clone(), chat.log.clone());
+            owner.zip(inner.find(id).map(copy))
+        };
+        if let Some((owner, chat)) = kept {
+            chat.keep(&owner, &db);
+        }
+    }
+
+    /// Tells the page what is new in a chat, if anything is.
+    /// Returns whether it was.
+    pub fn publish(&self, id: &str) -> bool {
+        let _telling = lock(&self.telling);
+        let told = {
+            let mut inner = self.inner();
+            let Some(chat) = inner.find(id) else {
+                return false;
+            };
+            if chat.head.row.state == State::Working {
+                if let Some(log) = &chat.log {
+                    chat.head.row.line = Standing::working(log).line;
+                }
+            }
+            let items = chat.log.as_mut().map(Log::take_changed);
+            let items = items.unwrap_or_default();
+            let row = &chat.head.row;
+            if items.is_empty() && chat.told.as_ref() == Some(row) {
+                return false;
+            }
+            chat.told = Some(row.clone());
+            Told::Chat(Box::new(row.clone()), items)
+        };
+        self.around.tell(told);
+        true
+    }
+
+    /// The page can show it, and it survives a crash.
+    pub fn publish_and_save(&self, id: &str) {
+        self.publish(id);
+        self.save(id);
+    }
+
+    // --- What the person does -------------------------------------------------
+
+    pub fn rows(&self) -> Result<Vec<Row>, String> {
+        self.open(|inner, _| {
+            let row = |chat: &Chat| chat.head.row.clone();
+            Ok(inner.chats.iter().map(row).collect())
+        })
+    }
+
+    /// A chat to look at. An answer that was new is not new any more.
+    pub fn chat(&self, id: &str) -> Result<(Row, Vec<Item>), String> {
+        let (seen, chat) = self.open_chat(id, |chat, _| {
+            let seen = chat.head.row.state == State::Ready;
+            if seen {
+                chat.head.row.state = State::Resting;
+            }
+            let items = chat.log().items().to_vec();
+            Ok((seen, (chat.head.row.clone(), items)))
+        })?;
+        if seen {
+            self.publish_and_save(id);
+        }
+        Ok(chat)
+    }
+
+    /// The person writes. `None` as the ID starts a chat.
+    pub fn send(self: &Arc<Self>, message: Message) -> Result<(Row, Vec<Item>), String> {
+        let text = message.text.trim().replace('\0', "");
+        if text.is_empty() {
+            return Err(EMPTY.into());
+        }
+        if text.chars().count() > MOST_MESSAGE {
+            return Err(LONG.into());
+        }
+        let (access, keep_going) = (message.access, message.keep_going);
+        let (id, new) = match message.id {
+            Some(id) => {
+                self.load(&id)?;
+                (id, None)
+            }
+            None => {
+                let id = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+                let row = Row {
+                    id: id.clone(),
+                    title: title(&text),
+                    project: message.project,
+                    works: message.works,
+                    access: Access::Read,
+                    state: State::Resting,
+                    line: String::new(),
+                    updated_at: String::new(),
+                    keep_going: false,
+                    retry_at: None,
+                };
+                let head = Head {
+                    row,
+                    session: None,
+                    told: None,
+                };
+                (id, Some(Chat::new(head, Some(Log::default()))))
+            }
+        };
+        let is_new = new.is_some();
+        self.begin(&id, Start::Message, |inner, now| {
+            if let Some(chat) = new {
+                inner.chats.insert(0, chat);
+                inner.drop_oldest();
+            }
+            let chat = inner.find(&id).ok_or(GONE)?;
+            chat.allow(access, keep_going);
+            // Something new, so it may run into a limit again.
+            (chat.tries, chat.limit) = (Tries::default(), None);
+            chat.log().you(&text, &now.iso);
+            Ok(())
+        })?;
+        if is_new {
+            self.around.tell(Told::Chats);
+        }
+        self.open_chat(&id, |chat, _| {
+            let items = chat.log().items().to_vec();
+            Ok((chat.head.row.clone(), items))
+        })
+    }
+
+    /// Starts to look after a chat that is loaded. `first` comes right before,
+    /// once nothing speaks against it. A wait for a limit ends with it.
+    fn begin(
+        self: &Arc<Self>,
+        id: &str,
+        start: Start,
+        first: impl FnOnce(&mut Inner, &Moment) -> Result<(), String>,
+    ) -> Result<Row, String> {
+        let number = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        let waits = false;
+        let (row, owner, waited) = self.open(|inner, now| {
+            let owner = inner.owner.clone().ok_or(SIGNED_OUT)?;
+            if inner.find(id).is_some_and(|chat| chat.works()) {
+                return Err(BUSY.to_owned());
+            }
+            if !waits && !inner.has_room() {
+                return Err(TOO_MANY.into());
+            }
+            first(inner, now)?;
+            let chat = inner.find(id).ok_or(GONE)?;
+            let waited = chat.work.replace(Work {
+                number,
+                cancel: None,
+                waits,
+            });
+            if !waits {
+                chat.log().retire_actions();
+                chat.log().think();
+                chat.stand(|log| Standing::working(log));
+            }
+            inner.touch(id, now);
+            let row = inner.find(id).map(|chat| chat.head.row.clone());
+            Ok((row.ok_or(GONE)?, owner, waited))
+        })?;
+        if let Some(cancel) = waited.and_then(|work| work.cancel) {
+            cancel.stop();
+        }
+        self.publish_and_save(id);
+        let ticket = Ticket {
+            desk: self.clone(),
+            id: id.to_owned(),
+            number,
+            owner,
+        };
+        let spawned = std::thread::Builder::new()
+            .name("keebye-chat".into())
+            .spawn(move || ticket.run(start));
+        if spawned.is_err() {
+            self.finish(id, number, &End::NotStarted(NO_THREAD.into()), None);
+        }
+        Ok(row)
+    }
+
+    /// The work with this number is over. `next` says what happens at a limit.
+    pub fn finish(&self, id: &str, number: u64, end: &End, next: Option<Next>) {
+        let who = self.around.who();
+        let now = self.around.now();
+        let in_front = self.around.in_front(id);
+        let others = |works: Works| self.around.program(works.other()).is_some();
+        // Only a limit offers the other program, and looking for it takes time.
+        let works = self.inner().find(id).map(|chat| chat.head.row.works);
+        let other = matches!(end, End::Limit(_)) && works.is_some_and(others);
+        {
+            let mut inner = self.inner();
+            if !inner
+                .owner()
+                .zip(who.as_ref())
+                .is_some_and(|(a, b)| a.is(b))
+            {
+                // Signing out ends the work in its own way.
+                return;
+            }
+            let name = inner.name();
+            let Some(chat) = inner.find(id) else {
+                return;
+            };
+            if chat.work.as_ref().map(|work| work.number) != Some(number) {
+                return;
+            }
+            chat.work = None;
+            chat.limit = match end {
+                End::Limit(limit) => Some(limit.clone()),
+                _ => None,
+            };
+            if *end == End::Answered {
+                chat.tries = Tries::default();
+            }
+            let who = Who {
+                works: chat.head.row.works,
+                name: &name,
+                other,
+            };
+            chat.stand(|log| after(log, end, next, who, &now));
+            if in_front && chat.head.row.state == State::Ready {
+                chat.head.row.state = State::Resting;
+            }
+            inner.touch(id, &now);
+        }
+        self.publish_and_save(id);
+    }
+
+    /// Ends the work in a chat because the person wants that.
+    pub fn stop(&self, id: &str) -> Result<Row, String> {
+        let name = self.open(|inner, _| Ok(inner.name()))?;
+        let (row, work) = self.open_chat(id, |chat, _| {
+            let work = chat.work.take();
+            if work.is_some() {
+                chat.stand(|log| standing::stopped(log, &name));
+            }
+            Ok((chat.head.row.clone(), work))
+        })?;
+        if let Some(work) = work {
+            if let Some(cancel) = work.cancel {
+                cancel.stop();
+            }
+            self.publish_and_save(id);
+        }
+        Ok(row)
+    }
+
+    /// Chats that work or wait, for whoever wants to end Keebye.
+    pub fn at_work(&self) -> usize {
+        let inner = self.inner();
+        let busy = |chat: &&Chat| chat.work.is_some();
+        inner.chats.iter().filter(busy).count()
+    }
+}
+
+impl Chat {
+    fn keep(&self, owner: &Account, db: &Db) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        if let Err(error) = db.save_chat(owner.person(), &self.head, log.items()) {
+            eprintln!("keebye: a chat was not written down: {error}");
+        }
+    }
+}
