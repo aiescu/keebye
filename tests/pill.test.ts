@@ -635,3 +635,42 @@ test('a long failure stays long enough to read, and a short one does not linger'
   await vi.advanceTimersByTimeAsync(2700);
   expect(label()).not.toContain('Try again.');
 });
+
+const shown = () => pill().classList.contains('visible');
+const available = (reason: string) => events['dictation-availability']({ payload: { available: reason === 'ready', reason } });
+
+test.each([
+  ['signed_out', 'Sign in to dictate'],
+  ['disabled', 'Dictation is paused'],
+  ['busy', 'Dictation is busy'],
+])('a key press that cannot dictate (%s) is answered with the reason', async (reason, words) => {
+  await boot();
+  available(reason);
+  await settle();
+  events['press-refused']({ payload: null });
+  expect(shown()).toBe(true);
+  expect(pill().dataset.mode).toBe('message');
+  expect(label()).toBe(words);
+  expect(announcement().textContent).toBe(words);
+});
+
+test('a key press during the start says that dictation is being prepared', async () => {
+  ipc.invoke.mockImplementation(async cmd => cmd === 'pipeline_snapshot' ? { state: 'loading' }
+    : cmd === 'effective_model_status' ? { status: 'ready' } : { available: false, reason: 'busy' });
+  await boot();
+  events['press-refused']({ payload: null });
+  expect(pill().dataset.mode).toBe('message');
+  expect(label()).toBe('Preparing dictation…');
+});
+
+test('a refused press never covers what is already on the screen', async () => {
+  await boot();
+  state('transcribing');
+  available('busy');
+  events['press-refused']({ payload: null });
+  expect(label()).toBe('Transcribing…');
+  state('idle');
+  events['session-error']({ payload: { message: 'No sound detected' } });
+  events['press-refused']({ payload: null });
+  expect(label()).toBe('No sound detected');
+});

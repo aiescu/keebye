@@ -22,6 +22,7 @@
 //   session-error       : { message: string }
 //   inject-refused      : { reason: string }
 //   inject-fallback     : { rest: boolean }  (the beginning has arrived, only the rest is there)
+//   press-refused       : null (the key was pressed, but dictation cannot start)
 //   factory-sent        : { message: string }  ("Sent to Factory ✓ · …")
 //   live-preview        : { text: string }  (last words heard; "" clears)
 //   secure-input-active : { culprit: string | null }
@@ -100,27 +101,24 @@ function announce(text: string): void {
   if (status.textContent !== text) status.textContent = text;
 }
 
+/** Why the key does nothing now. Empty when a press starts a dictation. */
+function trouble(): string {
+  if (pipeline === "loading" || pipeline === "updating") return PIPELINE_LABEL[pipeline];
+  if (!availability.available) return PILL_REASONS[availability.reason] ?? availability.reason;
+  if (model === undefined) return "Checking speech model…";
+  if (model === "downloading") return `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
+  if (model === "error") return modelAdvice ?? "Speech model unavailable. Open Settings to download or retry.";
+  return "";
+}
+
 /** Render the model resting state (idle pipeline, no active message). */
 function renderResting(): void {
   pill.dataset.mode = "status";
   delete pill.dataset.tone;
-  if (!availability.available) {
-    pill.dataset.rest = "error";
-    label.textContent = PILL_REASONS[availability.reason] ?? availability.reason;
-  } else if (model === undefined) {
-    pill.dataset.rest = "checking";
-    label.textContent = "Checking speech model…";
-  } else if (model === "downloading") {
-    pill.dataset.rest = "downloading";
-    label.textContent = `Downloading speech model…${downloadPct === undefined ? "" : ` ${downloadPct}%`}`;
-  } else if (model === "error") {
-    pill.dataset.rest = "error";
-    label.textContent = modelAdvice ?? "Speech model unavailable. Open Settings to download or retry.";
-  } else {
-    // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
-    pill.dataset.rest = "mic";
-    label.textContent = "";
-  }
+  // Ready: compact, glanceable mic. No text — the glyph is the whole widget.
+  label.textContent = trouble();
+  if (!availability.available) pill.dataset.rest = "error";
+  else pill.dataset.rest = model === "ready" ? "mic" : model ?? "checking";
 }
 
 /** Render an active pipeline state (recording/transcribing/injecting). */
@@ -384,6 +382,13 @@ void listenWithRecovery<{ message: string }>("session-error", (event) => {
 
 void listenWithRecovery<{ reason: string }>("inject-refused", (event) => {
   showMessage(`Couldn't insert: ${event.payload.reason}`, "warn");
+});
+
+// The app in front has the press, so only the pill can say why nothing
+// happened. A dictation, its result or another message answers it already.
+void listenWithRecovery("press-refused", () => {
+  const resting = pipeline === "idle" || pipeline === "loading" || pipeline === "updating";
+  if (resting && messageTimer === undefined && trouble()) showMessage(trouble(), "warn");
 });
 
 void listenWithRecovery<{ message: string }>("factory-sent", (event) => {
