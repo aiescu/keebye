@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::autonomy::{Agent, Plan};
-use crate::crew::{Access, CrewId};
+use crate::autonomy::{Access, Agent, Plan};
+use crate::crew::CrewId;
 use crate::run_limits::Limits;
 
 /// Most bytes kept of the first prompt.

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::autonomy::Agent;
+use crate::autonomy::{Access, Agent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -16,19 +16,6 @@ pub enum CrewId {
     Planner,
     Designer,
     Writer,
-}
-
-/// What an agent may do in a terminal. None of them switches its own safety
-/// rules off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Access {
-    /// It has no tools that edit files.
-    Read,
-    /// It asks before changes and commands, whatever its own settings say.
-    Ask,
-    /// It works on without asking, inside its own safety rules.
-    Auto,
 }
 
 #[derive(Clone, Copy, Debug)]

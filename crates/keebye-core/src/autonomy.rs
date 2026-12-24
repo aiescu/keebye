@@ -19,6 +19,19 @@ pub enum Agent {
     Shell,
 }
 
+/// What an agent may do in a terminal. None of them switches its own safety
+/// rules off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    /// It has no tools that edit files.
+    Read,
+    /// It asks before changes and commands, whatever its own settings say.
+    Ask,
+    /// It works on without asking, inside its own safety rules.
+    Auto,
+}
+
 /// The same prompt again, after each finished piece of work.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]

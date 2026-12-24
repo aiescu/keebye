@@ -40,7 +40,7 @@ mod run;
 mod terminal;
 mod tree;
 
-pub use keebye_core::crew::Access;
+pub use keebye_core::autonomy::Access;
 pub use keebye_core::run_record::{Entry as LogEntry, Event};
 
 use clock::{Clock, Moment};

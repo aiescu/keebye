@@ -175,8 +175,8 @@ mod tests {
     use super::super::tests::{mem_db, readable_copies, tmp_db, KEY, MARKER};
     use super::super::{apply_key, decrypt_in_place, encrypt_in_place, RETENTION_MS};
     use super::*;
-    use keebye_core::autonomy::{Agent, Plan};
-    use keebye_core::crew::{Access, CrewId};
+    use keebye_core::autonomy::{Access, Agent, Plan};
+    use keebye_core::crew::CrewId;
     use keebye_core::run_record::State;
 
     fn run(id: &str, last_at: i64) -> Record {
