@@ -71,6 +71,13 @@ test("keycaps sit in the middle of their sentence", () => {
 test("choosing a line on Home moves no other line, not even where the list wraps", () => {
   expect(rule(read("features.css"), '.feature-list button[aria-selected="true"] {')).not.toMatch(/font|padding|border/);
 });
+test("the scenes on Home get their look: a part is unseen until its beat, and nothing moves with reduced motion", () => {
+  expect(read("settings.css")).toContain("@import './features.css';");
+  const css = read("features.css"), moving = /@media \(prefers-reduced-motion: no-preference\) \{\n[^]*?\n\}/g;
+  expect(rule(css, ".feature-stage :is([data-from], [data-to]):not([data-on], ")).toContain("opacity: 0");
+  expect(css.match(moving)!.join("")).toMatch(/animation: fs-voice/);
+  expect(css.replace(moving, "")).not.toMatch(/animation|transition/);
+});
 test("the stage on Home gets higher where its two halves stand one below the other", () => {
   const css = read("features.css"), narrow = /@container features \(max-width: 440px\) \{\n([^]*?)\n\}/.exec(css)?.[1] ?? "";
   const height = (part: string) => Number(/grid-template(?:-rows)?: (\d+)px/.exec(rule(part, ".feature {"))?.[1]);
