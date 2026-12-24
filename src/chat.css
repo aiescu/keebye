@@ -69,6 +69,7 @@ button.kee-send:disabled { opacity: 1; background: var(--hover); color: var(--fa
 .kee-problem { margin: 8px 18px 0; font-size: 13.5px; line-height: 1.5; }
 .kee-problem:empty { display: none; }
 .kee-forever { margin: 8px 18px 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
+.kee:not([data-view="chat"]) .kee-forever { color: var(--sky-text); }
 
 /* --- An open chat ---------------------------------------------------------------- */
 .kee[data-view="chat"] { overflow: hidden; background: var(--term-bg); box-shadow: 0 0 0 1px var(--edge); }

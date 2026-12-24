@@ -147,6 +147,10 @@ test("a line of the answer to What needs me? breaks instead of being cut off", (
   expect(line).toContain("white-space: normal");
   expect(line).toContain("overflow-wrap: anywhere");
 });
+test("the line about changes that stay can be read on the sky, by day too", () => {
+  expect(rule(read("chat.css"), '.kee:not([data-view="chat"]) .kee-forever {')).toContain("color: var(--sky-text)");
+});
+
 test("the dots of the answer to What needs me? are as light by day as by night, since its sky is dark both times", () => {
   const night = read("theme.css").split("@media (prefers-color-scheme: light)")[0], answer = rule(read("chat.css"), ".kee-report {");
   for (const name of ["amber", "success", "teal"]) expect(answer, name).toContain(`--${name}: ${new RegExp(`--${name}: (#\\w+);`).exec(night)![1]};`);
