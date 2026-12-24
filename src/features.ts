@@ -8,6 +8,7 @@ import { isPro, type Plan } from "./pro";
 import { giveWay } from "./stage";
 import type { Settings } from "./settings-types";
 
+const KEY = "keebye.features";
 const el = (id: string) => document.getElementById(id)!;
 const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
 
@@ -62,7 +63,23 @@ export function renderFeaturePlan(auth: Plan): void {
   sayDraft();
 }
 
+const wanted = (): boolean => { try { return localStorage.getItem(KEY) !== "hidden"; } catch { return true; } };
+
 export function wireFeatures(reportError: (message: string) => void): void {
+  const panel = el("features"), again = el("features-shown") as HTMLInputElement;
+  const showPanel = (on: boolean) => {
+    if (!on && panel.contains(document.activeElement)) el("tab-home").focus();
+    panel.hidden = !on;
+    again.checked = on;
+  };
+  const keep = (on: boolean) => {
+    try { if (on) localStorage.removeItem(KEY); else localStorage.setItem(KEY, "hidden"); } catch { /* It is back the next time. */ }
+    showPanel(on);
+  };
+  showPanel(wanted());
+  el("features-hide").addEventListener("click", () => keep(false));
+  again.addEventListener("change", () => keep(again.checked));
+
   const tabs = all("#features [aria-selected]");
   tabs.forEach((tab, i) => {
     tab.addEventListener("click", () => choose(tab.id));

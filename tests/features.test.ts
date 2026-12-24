@@ -21,9 +21,16 @@ const pro = { authenticated: true, plan_label: "Pro", entitlement: { status: "pr
 
 let features: typeof import("../src/features");
 let report: ReturnType<typeof vi.fn>;
+let store: Map<string, string>;
 
 beforeEach(async () => {
   vi.resetModules(); vi.resetAllMocks();
+  store = new Map();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+    removeItem: (key: string) => { store.delete(key); },
+  });
   document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   ipc.listen.mockResolvedValue(() => {});
   ipc.invoke.mockResolvedValue(undefined);
@@ -109,6 +116,29 @@ test("what needs Pro says so to people who do not have it, and to nobody else", 
   expect(marked()).toEqual([]);
   features.renderFeaturePlan({ authenticated: false });
   expect(marked()).toEqual(["feature-kee", "feature-agents"]);
+});
+
+// --- Hide and back again --------------------------------------------------------
+
+test("Hide puts the panel away for good, and Settings brings it back", () => {
+  features.wireFeatures(report);
+  const wanted = el("features-shown") as HTMLInputElement;
+  expect([el("features").hidden, wanted.checked]).toEqual([false, true]);
+  el("features-hide").focus();
+  el("features-hide").click();
+  expect([el("features").hidden, wanted.checked]).toEqual([true, false]);
+  expect(document.activeElement).toBe(el("tab-home"));
+  expect([...store.values()]).toHaveLength(1);
+  wanted.click();
+  expect(el("features").hidden).toBe(false);
+  expect([...store.values()]).toHaveLength(0);
+});
+
+test("a panel that was put away stays away the next time", () => {
+  store.set("keebye.features", "hidden");
+  features.wireFeatures(report);
+  expect(el("features").hidden).toBe(true);
+  expect((el("features-shown") as HTMLInputElement).checked).toBe(false);
 });
 
 test("the first steps of a new user come before the panel, and today's dictations after it", () => {

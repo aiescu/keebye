@@ -105,6 +105,7 @@
           <section class="features" id="features" aria-labelledby="features-title">
             <div class="today-head">
               <h2 id="features-title">What else you can do</h2>
+              <button type="button" id="features-hide" class="quiet" data-hover="Takes this part of Home away. Settings brings it back.">Hide</button>
             </div>
             <div class="features-card">
               <div class="feature-list" role="tablist group" aria-labelledby="features-title" aria-orientation="vertical">
@@ -453,6 +454,7 @@
           <section class="group" aria-labelledby="settings-setup">
             <h2 id="settings-setup" class="group-title">Setup</h2>
             <div class="group-list">
+              <div class="set-row"><div class="set-copy"><label for="features-shown">Show what else you can do</label><p class="hint" id="features-shown-hint">A short list on Home of what Keebye does besides dictation.</p></div><input type="checkbox" class="switch" role="switch" id="features-shown" aria-describedby="features-shown-hint" checked /></div>
               <div class="set-row"><div class="set-copy"><label for="rerun-setup">Re-run setup</label><p class="hint" id="rerun-setup-hint">Walks through languages, permissions, your key and a practice dictation again.</p></div><button type="button" id="rerun-setup" class="pill-button" aria-describedby="rerun-setup-hint" data-hover="Opens the setup window. Nothing changes until you change it there.">Re-run setup</button></div>
             </div>
           </section>
