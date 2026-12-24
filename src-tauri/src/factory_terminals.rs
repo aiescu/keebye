@@ -286,7 +286,7 @@ impl Terminals {
         quit::AtWork {
             working: others.iter().filter(|live| live.busy()).count(),
             waiting: waiting.len(),
-            tasks: 0,
+            ..quit::AtWork::default()
         }
     }
 

@@ -1,4 +1,5 @@
-//! The question before Keebye quits while a terminal or a coding task still works.
+//! The question before Keebye quits while a terminal, a coding task or a chat
+//! still works.
 //!
 //! Only "Quit Keebye" in the menus asks. When the person logs out, the computer
 //! shuts down or an update restarts the app, all of them end without it.
@@ -23,6 +24,8 @@ pub struct AtWork {
     pub waiting: usize,
     /// Coding tasks that run, wait or have a question.
     pub tasks: usize,
+    /// Chats with an agent at work, or at a limit until its reset.
+    pub chats: usize,
 }
 
 /// The question on the screen, and when Quit was last chosen.
@@ -65,6 +68,7 @@ fn choose(app: &AppHandle) -> tauri::Result<()> {
         .get()
         .map_or_else(AtWork::default, |t| t.at_work());
     at_work.tasks = crate::local_agents::open_tasks();
+    at_work.chats = crate::agent_chat::at_work();
     let step = step(&mut question(), at_work, Instant::now());
     match step {
         Step::Quit => app.exit(0),
@@ -107,6 +111,7 @@ mod tests {
         working: 1,
         waiting: 0,
         tasks: 0,
+        chats: 0,
     };
 
     #[test]
@@ -133,12 +138,15 @@ mod tests {
     }
 
     #[test]
-    fn a_coding_task_alone_is_asked_about() {
-        let task = AtWork {
-            tasks: 1,
-            ..AtWork::default()
-        };
-        assert_eq!(step(&mut None, task, Instant::now()), Step::Ask);
+    fn a_coding_task_or_a_chat_alone_is_asked_about() {
+        for (tasks, chats) in [(1, 0), (0, 1)] {
+            let at_work = AtWork {
+                tasks,
+                chats,
+                ..AtWork::default()
+            };
+            assert_eq!(step(&mut None, at_work, Instant::now()), Step::Ask);
+        }
     }
 
     #[test]

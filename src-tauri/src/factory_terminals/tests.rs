@@ -1401,7 +1401,7 @@ fn quitting_interrupts_agents_and_shells_that_run_something() {
         let expected = quit::AtWork {
             working,
             waiting,
-            tasks: 0,
+            ..quit::AtWork::default()
         };
         for _ in 0..100 {
             if desk.terminals.at_work() == expected {
@@ -1709,9 +1709,8 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
         })
     };
     let at_work = quit::AtWork {
-        working: 0,
         waiting: 1,
-        tasks: 0,
+        ..quit::AtWork::default()
     };
     assert_eq!(desk.terminals.at_work(), at_work);
     // As for a task: not through the rest of a week.

@@ -1082,12 +1082,14 @@ test("a window that opens for the question shows it, and one that opens later do
 });
 
 test("the question names the terminals that wait for a usage limit and the open coding tasks", () => {
-  const text = (working: number, waiting: number, tasks = 0) => quitText({ working, waiting, tasks });
+  const text = (working: number, waiting: number, tasks = 0, chats = 0) => quitText({ working, waiting, tasks, chats });
   expect(text(1, 1)).toBe("1 terminal is still running and 1 waits for its usage limit. Quitting ends them.");
   expect(text(3, 2)).toBe("3 terminals are still running and 2 wait for their usage limit. Quitting ends them.");
   expect(text(0, 1)).toBe("1 terminal waits for its usage limit. Quitting ends it.");
   expect(text(0, 0, 1)).toBe("1 coding task is not finished. Quitting ends it.");
   expect(text(2, 0, 2)).toBe("2 terminals are still running and 2 coding tasks are not finished. Quitting ends them.");
+  expect(text(0, 0, 0, 1)).toBe("1 chat is not finished. Quitting ends it.");
+  expect(text(0, 0, 1, 2)).toBe("1 coding task is not finished and 2 chats are not finished. Quitting ends them.");
   expect(text(1, 1, 1)).toBe("1 terminal is still running, 1 waits for its usage limit and 1 coding task is not finished. Quitting ends them.");
 });
 

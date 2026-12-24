@@ -211,6 +211,11 @@ fn end(cut: Cut) {
     }
 }
 
+/// How many chats closing Keebye would cut off.
+pub(crate) fn at_work() -> usize {
+    DESK.get().map_or(0, |desk| desk.at_work())
+}
+
 /// For everything that is there without Pro too: a person can always read,
 /// stop and delete what is theirs.
 fn admit(webview: &tauri::Webview) -> Result<(), String> {

@@ -12,7 +12,7 @@ export interface Project { id: string; name: string; detail: string }
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
 export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; crew?: FigureId; cols: number; rows: number }
 /** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
-export interface AtWork { working: number; waiting: number; tasks: number }
+export interface AtWork { working: number; waiting: number; tasks: number; chats?: number }
 /** A run that was open when Keebye ended, as it was last seen. */
 export interface OpenRun {
   id: string;
