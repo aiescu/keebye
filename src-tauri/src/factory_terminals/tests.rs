@@ -2717,8 +2717,6 @@ fn a_crew_member_stands_there_under_its_own_name() {
     let stood = desk.notes.stood.lock().unwrap();
     let report = serde_json::to_value(stood.last().unwrap()).unwrap();
     assert_eq!(report["name"], "Checks my work");
-    // The page has a figure under this word.
-    assert_eq!(report["crew"], "reader");
 }
 
 #[test]

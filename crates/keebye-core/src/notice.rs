@@ -20,7 +20,6 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::ask::{Ending, Limiter, Refusal};
-use crate::crew::CrewId;
 use crate::run_state::{Report, RunKind, RunState, Why};
 
 /// Most terminals, tasks and chats that a card names. The others are a number.
@@ -63,7 +62,6 @@ pub struct Named {
     pub name: String,
     pub project: String,
     pub kind: RunKind,
-    pub crew: Option<CrewId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -450,7 +448,6 @@ impl Queue {
             name: news.name.clone(),
             project: news.project.clone(),
             kind: news.kind,
-            crew: news.crew,
         };
         Some(Card {
             id: open.id,
@@ -518,7 +515,6 @@ mod tests {
             kind: RunKind::Terminal,
             name: "Claude Code".into(),
             project: format!("project-{id}"),
-            crew: None,
             state,
             line: Some("Drop the table old_users?".into()),
             since_ms: 0,

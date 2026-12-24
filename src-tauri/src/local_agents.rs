@@ -1547,7 +1547,6 @@ pub fn reports(scope: Scope) -> Vec<Report> {
             kind: RunKind::Task,
             name: run.agent.label().to_owned(),
             project: run.job.project.clone().unwrap_or_default(),
-            crew: None,
             state: standing.state,
             line,
             since_ms: unix * 1_000,

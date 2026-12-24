@@ -1434,7 +1434,6 @@ impl Live {
                 .clone()
                 .unwrap_or_else(|| name(about.agent).into()),
             project: about.project_name.clone(),
-            crew: about.crew,
             state: standing.state,
             line: run_state::line(&standing, &look, &state.title),
             since_ms: unix_ms(),

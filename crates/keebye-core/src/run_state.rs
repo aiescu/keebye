@@ -13,7 +13,6 @@ use serde::Serialize;
 use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
 use crate::chat::record::Row;
 use crate::chat::standing::State;
-use crate::crew::CrewId;
 use crate::insights::days_from_civil;
 use crate::questions::last_question;
 use crate::tasks::{Job, JobState, Verification};
@@ -465,8 +464,6 @@ pub struct Report {
     /// Who works there, like "Claude Code".
     pub name: String,
     pub project: String,
-    /// The figure of the crew that works there.
-    pub crew: Option<CrewId>,
     pub state: RunState,
     pub line: Option<String>,
     /// Since when, in Unix milliseconds.
@@ -996,7 +993,6 @@ mod tests {
             kind: RunKind::Terminal,
             name: "Claude Code".into(),
             project: "harbor-web".into(),
-            crew: None,
             state,
             line: Some(line.into()),
             since_ms: 0,
@@ -1123,7 +1119,7 @@ mod tests {
         };
         let agreed = serde_json::json!({
             "id": "a", "kind": "terminal", "name": "Claude Code", "project": "harbor-web",
-            "crew": null, "state": "needs_you", "line": "This one?", "since_ms": 1_797_940_800_000_i64,
+            "state": "needs_you", "line": "This one?", "since_ms": 1_797_940_800_000_i64,
         });
         assert_eq!(serde_json::to_value(told).unwrap(), agreed);
     }

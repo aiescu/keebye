@@ -165,7 +165,6 @@ impl Chat {
             kind: RunKind::Chat,
             name: name.to_owned(),
             project: project.unwrap_or_default(),
-            crew: None,
             state: standing.state,
             line,
             since_ms: now.unix * 1_000,
