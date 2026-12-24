@@ -175,7 +175,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let auth: AccountAuth | null = null;
   let known: AccountPlan | null = null;
   let knownFor: number | undefined;
-  let asking = false;
+  let asking: Promise<boolean> | null = null;
   let history: HistoryState | null = null;
   /** What came of a check, next to the button that asked for it, until the page is opened again. */
   let said: { at: "card" | "row"; text: string } | null = null;
@@ -238,12 +238,11 @@ export function createAccount(report: (message: string) => void, reload: () => v
     const revision = auth?.session_revision;
     try { take(await invoke<unknown>("account_plan_now"), revision); } catch { /* The sign-in state alone is on the page. */ }
   };
-  const refresh = async (): Promise<boolean> => {
-    if (asking || !auth?.authenticated) return false;
-    asking = true;
+  /** Two who ask at the same time get the same answer. */
+  const refresh = (): Promise<boolean> => {
+    if (!auth?.authenticated) return Promise.resolve(false);
     const revision = auth.session_revision;
-    try { return take(await invoke<unknown>("account_plan_refresh"), revision); }
-    finally { asking = false; }
+    return asking ??= invoke<unknown>("account_plan_refresh").then(value => take(value, revision)).finally(() => { asking = null; });
   };
   let counts = 0;
   const count = async () => {
@@ -290,6 +289,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const check = async (button: HTMLButtonElement) => {
     if (button.getAttribute("aria-busy") === "true") return;
     button.setAttribute("aria-busy", "true");
+    const revision = auth?.session_revision;
     const say = (text: string) => { said = { at: button.id === "account-retry" ? "card" : "row", text }; draw(); };
     say("Checking your plan…");
     let result: string;
@@ -298,7 +298,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
         : "Keebye could not reach its server. Check your connection and try again.";
     } catch (error) { result = `Could not check your plan: ${uiError(error)}`; }
     button.removeAttribute("aria-busy");
-    say(result);
+    if (auth?.session_revision === revision) say(result);
   };
 
   return {
@@ -308,7 +308,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       const first = planFromAuth(next, pro);
       // Keep the details of the same sign-in, unless its plan has changed.
       if (!same || !known || pays(known) !== pays(first) || (known.status === "paused") !== (first.status === "paused")) { known = first; knownFor = next.session_revision; }
-      if (!same) said = null;
+      if (!same) said = asking = null;
       draw();
       if (next.authenticated) void read();
       if (!same) countShown();

@@ -233,6 +233,24 @@ test("Check now stands in the row for offline use, for Pro only", async () => {
   expect(el("offline-row").hidden).toBe(true);
 });
 
+test("a check asked for while the page is still asking waits for that answer", async () => {
+  let answer!: (value: unknown) => void;
+  replies.account_plan_refresh = () => new Promise(resolve => { answer = resolve; });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  el("pro-check").click(); await settle();
+  expect(el("account-checked").textContent).toBe("Checking your plan…");
+  answer(plan()); await settle();
+  expect(calls("account_plan_refresh")).toHaveLength(1);
+  expect(el("account-checked").textContent).toBe("Checked just now.");
+  // Whoever has signed out meanwhile is told nothing about the plan of before.
+  el("pro-check").click(); await settle();
+  account.render({ authenticated: false, session_revision: 5, user: null }, false);
+  answer(plan()); await settle();
+  expect(el("account-note").hidden).toBe(true);
+  expect(el("account-checked").textContent).not.toMatch(/server|Checked/);
+});
+
 test("the page says what is saved here and leads to the setting for it", async () => {
   replies.history_stats = () => ({ recording_enabled: false, problem: null });
   const account = page();
