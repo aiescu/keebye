@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { HistoryState } from "./account";
 import { write } from "./activation";
 import { appLabel } from "./app-icons";
-import { appName } from "./app-name";
+import { appCounted } from "./app-name";
 import { formatSaved, savedMinutes, TYPING_WPM } from "./dashboard";
 import { lastMonth, localDate, type InsightsStats } from "./insights";
 
@@ -39,7 +39,7 @@ const MOST = 3;
 
 /** Which apps the saved dictations went into, the most used first. Of their words nothing is kept. */
 export async function countApps(): Promise<Apps> {
-  const seen = new Set<number>(), apps = new Map<string, AppCount>();
+  const seen = new Set<number>(), apps = new Map<string, AppCount & { full: string }>();
   let total = 0;
   for (let offset = 0; ; offset += PAGE) {
     const page = await invoke<Array<{ id: number; text: string; target_bundle?: string | null }>>("history_list", { limit: PAGE, offset });
@@ -48,15 +48,17 @@ export async function countApps(): Promise<Apps> {
       if (seen.has(id) || text.startsWith("[command] ")) continue;
       seen.add(id);
       total++;
-      const name = target_bundle ? appName(target_bundle) : "", key = name.toLowerCase();
-      if (!name) continue;
-      const app = apps.get(key) ?? { name, count: 0 };
+      const { key, ...called } = appCounted(target_bundle ?? "");
+      if (!key) continue;
+      const app = apps.get(key) ?? { ...called, count: 0 };
       app.count++;
       apps.set(key, app);
     }
     if (page.length < PAGE) break;
   }
-  return { total, apps: [...apps.values()].sort((a, b) => b.count - a.count).slice(0, MOST) };
+  const most = [...apps.values()].sort((a, b) => b.count - a.count).slice(0, MOST);
+  const shared = (name: string) => most.filter(app => app.name === name).length > 1;
+  return { total, apps: most.map(({ name, full, count }) => ({ name: shared(name) ? full : name, count })) };
 }
 
 export function shareText(count: number, total: number): string {

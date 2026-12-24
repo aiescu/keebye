@@ -20,6 +20,22 @@ const WINDOWS_SHELLS: Record<string, string> = {
 export const appTitle = (bundle: string): string =>
   /\.exe$/i.test(bundle.trim()) || typeof KNOWN_APPS[bundle.trim().toLowerCase()] === "string" ? appName(bundle) : bundle;
 
+/** Last words that name no app, as in "com.spotify.client". */
+const NAMELESS = /^(mac|macos|osx|client|app|desktop|beta|canary|nightly|\d+)$/i;
+
+/**
+ * For a list that adds up apps: what to count one by, what to call it, and how
+ * to tell it from another of that name. Only a known name joins several ids.
+ * The last word of an unknown id is its name if it says something; otherwise
+ * the id stays whole.
+ */
+export function appCounted(bundle: string): { key: string; name: string; full: string } {
+  // A web page that Chrome or its relatives keep as an app is still that browser.
+  const id = bundle.trim().replace(/\.app\.[a-p]{32}$/i, ""), title = appTitle(id);
+  const known = title !== id, name = known ? title : appName(id);
+  return { key: (known ? title : id).toLowerCase(), name: NAMELESS.test(name) ? id : name, full: known ? title : id };
+}
+
 /** A short, readable app name for a macOS bundle id or Windows executable. */
 export function appName(bundle: string): string {
   const id = bundle.trim();

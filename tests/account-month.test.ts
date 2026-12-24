@@ -48,6 +48,20 @@ test("the apps are counted by the name people know, over every page of history",
   expect(ipc.invoke.mock.calls).toEqual([["history_list", { limit: 500, offset: 0 }], ["history_list", { limit: 500, offset: 500 }]]);
 });
 
+test("an app is never given a name that says nothing, and two apps are never counted as one", async () => {
+  const list = async (...bundles: string[]) => {
+    const rows = said(...bundles);
+    ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => rows.slice(offset, offset + limit));
+    return (await countApps()).apps.map(({ name, count }) => `${name} ${count}`);
+  };
+  // The last word of an id can be "Mac" or "Client". Then the id itself is better than a wrong name.
+  expect(await list("com.postmanlabs.mac", "com.postmanlabs.mac", "com.postmanlabs.mac", "ai.perplexity.mac", "ai.perplexity.mac", "com.spotify.client")).toEqual(["com.postmanlabs.mac 3", "ai.perplexity.mac 2", "com.spotify.client 1"]);
+  // A page that Chrome keeps as an app is Chrome.
+  expect(await list("com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm", "com.google.Chrome", "com.linear.Linear")).toEqual(["Chrome 2", "Linear 1"]);
+  // Two different apps with the same last word stay two, and one can tell them apart.
+  expect(await list("com.apple.notes", "com.apple.notes", "org.example.Notes")).toEqual(["Notes 2", "org.example.Notes 1"]);
+});
+
 test("a dictation saved between two pages is not counted twice, and Windows may write a name in two ways", async () => {
   const rows = said(...Array(501).fill("C:\\Apps\\slack.exe"), "Slack.EXE");
   let calls = 0;
