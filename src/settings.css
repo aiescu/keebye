@@ -99,6 +99,8 @@ body[data-animate-sidebar] #context-title { transition: margin-left var(--t-4) v
 body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fold), right var(--t-4) var(--ease-fold), min-width var(--t-4) var(--ease-fold), height var(--t-4) var(--ease-fold), padding var(--t-4) var(--ease-fold), font-size var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 180ms linear 90ms, visibility 0s; }
 body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 200ms linear, visibility 0s 200ms; }
+/* The number slides over the name of the Factory, so that name is gone by then. */
+body[data-animate-sidebar][data-collapsed="true"] .nav-label:has(+ .nav-badge:not([hidden])) { transition: opacity 120ms linear, visibility 0s 120ms; }
 .account-copy strong { font-weight: 650; }
 /* Beside the folded sidebar a page is 138px wider. --spare is how much wider it is right now than beside the open one,
    and its texts leave that free. So no line breaks anew while the edge moves, and nothing under it goes up or down.

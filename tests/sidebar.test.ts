@@ -84,6 +84,16 @@ test("the names fade while the sidebar folds and are out of reach once it is fol
   expect(Number(fade)).toBeGreaterThanOrEqual(Number(/--t-4: (\d+)ms/.exec(theme)![1]) * .6);
 });
 
+test("a name with a number beside it is gone before the number comes over it", () => {
+  const away = value(`body[data-animate-sidebar]${FOLDED.slice(4)} .nav-label:has(+ .nav-badge:not([hidden]))`, "transition");
+  const [, fade, wait] = /^opacity (\d+)ms linear, visibility 0s (\d+)ms$/.exec(away)!;
+  expect(wait).toBe(fade);
+  // 120 of the 300 ms have passed when the number reaches the last letter of the Factory.
+  expect(Number(fade)).toBeLessThanOrEqual(120);
+  // The rule finds the number right after the name.
+  expect(readFileSync("settings.html", "utf8")).toMatch(/<span class="nav-label">Factory<\/span><span id="factory-badge" class="nav-badge" hidden>/);
+});
+
 test("nothing moves in the sidebar unless someone folds it", () => {
   for (const line of css.split("\n").filter(line => /transition:[^}]*(width|left|right|margin)/.test(line) && !/\bright \.|scrollbar/.test(line))) expect(line).toMatch(/^body\[data-animate-sidebar\]/);
 });
