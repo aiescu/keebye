@@ -1,4 +1,4 @@
-// The small card beside the pill: an agent needs the person, or is ready.
+// The small card above the place of the pill: an agent needs the person, or is ready.
 //
 // The app decides what stands here and when (crates/keebye-core/src/notice.rs).
 // This page only draws it. The window never takes the focus, and only the card

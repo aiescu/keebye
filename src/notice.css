@@ -65,7 +65,7 @@ li { list-style: none; }
   transform: translateX(-50%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  /* Up from the pill, once. */
+  /* Up from below, like the pill. */
   #notice.arrives { animation: arrive 220ms cubic-bezier(.22, 1, .36, 1); }
   @keyframes arrive { from { opacity: 0; transform: translate(-50%, 10px); } }
 }

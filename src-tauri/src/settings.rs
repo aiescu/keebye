@@ -258,7 +258,7 @@ pub struct Settings {
     /// restart.
     #[serde(default = "default_true")]
     pub task_voice_alerts: bool,
-    /// Which cards beside the pill say how the agents stand. Default
+    /// Which cards at the bottom of the screen say how the agents stand. Default
     /// `"everything"`. Applies without a restart.
     #[serde(default)]
     pub notices: Level,

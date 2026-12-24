@@ -40,7 +40,7 @@ The `.dmg` is then in `target/release/bundle/dmg`. `Keebye.app.tar.gz` and `Keeb
 3. Put exactly the files of the release into one folder and run `node scripts/check-release.mjs path/to/folder` on a Mac. It compares the version in the code, in the files and in the update feed with the last release, and it checks the signature of the update. It cannot read the version inside an `.msi`: compare that hash with the one `scripts/build-windows.ps1` printed when it built the file. Keep the list of hashes.
 4. Use these files for every check below. Compare the hash first, with `shasum -a 256 <file>` on a Mac or `Get-FileHash <file>` in PowerShell. If a file changes, its checks start again.
 
-You need no knowledge of Keebye. Three words come up often: the **pill** is the small dark bar at the bottom of the main display, the **main window** is the one with **Home** in its sidebar, and the **Factory** is the window with terminals and tasks. The Keebye menu is in the menu bar of a Mac, or behind the Keebye icon in the notification area of Windows.
+You need no knowledge of Keebye. Three words come up often: the **pill** is the small dark bar that rises at the bottom of the main display while you dictate, the **main window** is the one with **Home** in its sidebar, and the **Factory** is the window with terminals and tasks. The Keebye menu is in the menu bar of a Mac, or behind the Keebye icon in the notification area of Windows.
 
 Use a new user account of the operating system or a clean virtual machine, so that no model and no settings are there yet. Another build on the same account shares its downloaded models. Dictate made-up sentences and keep recordings, names and account details out of the notes.
 
@@ -55,7 +55,7 @@ Several checks use these steps.
 5. Stay on the last page of setup. Open an empty document in TextEdit or Notepad. Hold the key, say "The quick brown fox jumps over the lazy dog" and release it.
 6. Paste once by hand.
 
-Expected: Keebye opens without an error about a missing or damaged file. The sentence appears once at the cursor, and the last page of setup says that it arrived in TextEdit or Notepad. The paste by hand gives "before".
+Expected: Keebye opens without an error about a missing or damaged file. The pill rises when the key goes down and is gone after the sentence. The sentence appears once at the cursor, and the last page of setup says that it arrived in TextEdit or Notepad. The paste by hand gives "before".
 
 ## The Factory
 
@@ -64,9 +64,9 @@ Do this after the first dictation. It needs a Keebye account with Pro and Claude
 1. **Terminal.** Choose **Factory** in the sidebar, then the project and **Claude Code**. Click into the terminal, hold the key, say "List the files of this project" and release it. The words appear there once, and nothing is sent until you press Enter.
 2. **Crew.** Choose **New** and the **Second Reader**. Give it the prompt "Check the last commit" and open it. The pane and the list at the left carry its figure and its name. When it has finished, `git status` shows no changed file.
 3. **Long run.** Choose **New**, **Claude Code** and **Works on its own**, with the prompt "Add one small test. Do not ask me anything." Turn on **Send the prompt again**, 3 times. Turn on **Work until**, with 1 hour, 2 prompts and your test command as the check. Open it. After each round the terminal says **Checking**, then **Checked**. Keebye sends the prompt twice more, not three times, and then stops.
-4. **Notice.** While that run works, write in TextEdit or Notepad. When the run is ready, a small card beside the pill names the agent and the project, and your typing is not interrupted. **Open** leads to that terminal. Ask Claude Code in the first terminal to ask you a question, and go back to the editor: the card now says that it needs you, and **Later** puts it away.
+4. **Notice.** While that run works, write in TextEdit or Notepad. When the run is ready, a small card at the bottom of the screen names the agent and the project, and your typing is not interrupted. **Open** leads to that terminal. Ask Claude Code in the first terminal to ask you a question, and go back to the editor: the card now says that it needs you, and **Later** puts it away.
 5. **Restart.** Leave the three terminals open and choose **Quit Keebye** in the Keebye menu. It asks first. Open Keebye and the Factory again. It says **3 runs were open**, and nothing starts by itself. **Continue** opens one of them in the same conversation. **Remove** takes another one off the list.
-6. **Sign out.** Choose your name at the bottom of the sidebar, then **Sign out**. It asks once more. The sign-in window opens, and the key does nothing. Sign in again: history, dictionary and shortcut are as before, and the run that was left on the list is gone.
+6. **Sign out.** Choose your name at the bottom of the sidebar, then **Sign out**. It asks once more. The sign-in window opens, and holding the key only brings **Sign in to dictate** in the pill. Sign in again: history, dictionary and shortcut are as before, and the run that was left on the list is gone.
 
 ## The table
 
@@ -79,7 +79,7 @@ Fill in the version and commit under **Build**, the exact system version and com
 | Windows 11, `.exe` | The same with the `.exe`. | The same. | | | | |
 | Windows 11, `.msi` | The same with the `.msi`, on a clean system. | The same. | | | | |
 | Mac with macOS 13.4 | On Apple silicon, download the `.dmg` with a browser, so that macOS checks it like any download. Do the first dictation. Quit, open Keebye again and dictate once more. | As above, both times. macOS names the developer and does not call the app damaged. | | | | |
-| Mac with the current macOS | The same. Then turn on **Reduce motion** in the system settings, open every section of Keebye with the keyboard alone and close the window again. | The same. Nothing slides or grows, the focus is always visible, and no step needs the mouse. | | | | |
+| Mac with the current macOS | The same. Then turn on **Reduce motion** in the system settings, open every section of Keebye with the keyboard alone and close the window again. | The same. Nothing slides or grows, the pill only fades, the focus is always visible, and no step needs the mouse. | | | | |
 | Mac before 13.4 | Try to open the app on macOS 13.3 or older. | macOS says which version Keebye needs. Keebye does not start and stop without a word. | | | | |
 | Two displays, Mac | Connect two displays with different scaling. Move the Keebye window to the second one, open the terminals and go back. Dictate into a text on each display. Then unplug the second display while the window is on it. | The window grows and shrinks on the display where it is, completely visible. The words go to the right text. The recording pill is at the bottom of the main display. After unplugging, the window can still be reached. | | | | |
 | Two displays, Windows | The same with 100% and 150% scaling. | The same. | | | | |

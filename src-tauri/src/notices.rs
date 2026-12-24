@@ -1,5 +1,5 @@
 //! How the terminals and coding tasks stand: for the pages of the Factory, and
-//! on a small card beside the pill when an agent needs the person.
+//! on a small card at the bottom of the screen when an agent needs the person.
 //!
 //! What a state means is decided in [`keebye_core::run_state`], and what stands
 //! on the card, and when, in [`keebye_core::notice`]. One thread brings both

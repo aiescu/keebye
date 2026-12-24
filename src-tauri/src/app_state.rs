@@ -158,7 +158,7 @@ struct CulpritPayload {
     culprit: Option<String>,
 }
 
-/// High-level model lifecycle for the persistent pill widget, sent as the
+/// High-level model lifecycle for the pill, sent as the
 /// `model-status` payload and returned by [`model_status`]. Completion and
 /// error events use the same identifier as progress, even after switching
 /// the selected engine or losing access to a paid model.

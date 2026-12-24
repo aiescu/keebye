@@ -70,7 +70,7 @@ A waiting terminal offers **Continue with Codex** or **Continue with Claude Code
 
 ## When an agent needs you
 
-A small card beside the pill says when an agent in a terminal, or a coding task, needs an answer, has stopped at its usage limit or is ready. It names only the agent and the project. **Open** takes you there, and **Later** puts the card away. It never takes the keyboard. It waits while you dictate, and it does not appear for the terminal you are working in.
+A small card at the bottom of the screen says when an agent in a terminal, or a coding task, needs an answer, has stopped at its usage limit or is ready. It names only the agent and the project. **Open** takes you there, and **Later** puts the card away. It never takes the keyboard. It waits while you dictate, and it does not appear for the terminal you are working in.
 
 If you set a check under **Work until**, the agent counts as ready only once the check has passed. The card also says when the agent has stopped because the check failed three times or could not run.
 

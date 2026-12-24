@@ -1,4 +1,5 @@
-//! Where the notice stands: above the pill, in the middle of the display with
+//! Where the notice stands: above the place of the pill, whether the pill is
+//! there or not, so that both can be read. In the middle of the display with
 //! the app in front. On a display without the pill it is the same place.
 
 use crate::overlay::{above_bottom, PILL_HEIGHT};

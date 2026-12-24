@@ -96,7 +96,7 @@ export interface Settings {
   /** Say out loud when a task finishes or fails, and "Task in X needs you"
    * when it waits (never the question), with the system voice. Default on. Optional: older settings files predate it. */
   task_voice_alerts?: boolean;
-  /** Which cards beside the pill say how the agents stand. Default
+  /** Which cards at the bottom of the screen say how the agents stand. Default
    * `"everything"`. Optional: older settings files predate it. */
   notices?: "everything" | "needs_me" | "off";
   /** A notice comes with the figure or the mark of its agent. Default on. Optional: older settings files predate it. */

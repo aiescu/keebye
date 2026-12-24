@@ -61,7 +61,7 @@ The **Factory** holds up to nine terminals side by side: Claude Code, Codex or a
 
 - **A crew.** Start an agent as the Second Reader, the Planner, the Designer or the Writer. Each has its own short working instructions, which you can read before it starts.
 - **Long runs.** At a usage limit Keebye can wait for the reset and let the agent go on. **Work until** ends a run after a number of hours or prompts, and runs your own check, such as `npm test`, after each round.
-- **Notices.** A small card beside the pill says when an agent needs you or is ready.
+- **Notices.** A small card at the bottom of the screen says when an agent needs you or is ready.
 - **After a restart.** Keebye still knows which agents were open. Each one waits until you press **Continue**.
 
 The [guide to terminals](docs/terminals.md) covers all of this. Opening a terminal needs Pro.

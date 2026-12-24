@@ -10,14 +10,14 @@ The text for the release page. Publish it before the update feed changes, see [C
 - **Factory** (Pro) is one window for up to nine terminals and for tasks in the background. A list says what needs you, what is ready and what still works. Claude Code and Codex run with your own accounts.
 - **The crew** stands on a shelf in the Factory. The Lookout says what is going on. The Second Reader, the Planner, the Designer and the Writer each do one kind of work.
 - **Longer runs.** An agent can go on when its usage limit resets, get the prompt again when it has finished, or work until a time, a number of prompts or a check that passes.
-- **Notices** beside the recording pill say when an agent needs you or is ready. You can turn them off in Settings.
+- **Notices** at the bottom of the screen say when an agent needs you or is ready. You can turn them off in Settings.
 - **Account** and **Invite friends** have new pages.
 
 ## Changed
 
 - The download of the speech model goes on where it stopped. If it fails, Keebye says why and offers to try again.
 - New users on Windows start with Right Ctrl. If you already use Keebye, your key stays.
-- The recording pill stays above a large Dock.
+- The recording pill is on the screen only while you dictate, or when Keebye has something to tell you. It rises from below and stays above a large Dock.
 
 ## Going back
 
