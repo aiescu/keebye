@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::excerpt::clip;
 
+pub mod steps;
+
 /// The program on this computer that does the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -109,18 +111,6 @@ impl Item {
         }
     }
 
-    /// Still being written or done.
-    fn open(&self) -> bool {
-        matches!(
-            self,
-            Item::Agent { done: false, .. }
-                | Item::Step {
-                    state: Progress::Running,
-                    ..
-                }
-        )
-    }
-
     /// The step that only says that nothing else is to be seen yet.
     fn is_thinking(&self) -> bool {
         matches!(
@@ -184,18 +174,72 @@ impl Log {
         });
     }
 
-    /// Nothing is to be seen yet. What comes next takes this place.
+    /// Nothing is to be seen yet. What comes next takes this place. Below a
+    /// step nothing has to be said.
     pub fn think(&mut self) {
-        if self.items.last().is_some_and(Item::open) {
-            return;
+        match self.items.last() {
+            Some(Item::Step { .. } | Item::Agent { done: false, .. }) => {}
+            _ => {
+                let state = Progress::Running;
+                self.step(None, Icon::Think, "Thinking".into(), None, state);
+            }
         }
-        self.add(|seq| Item::Step {
+    }
+
+    /// A step under the number it has, or as a new one. Returns its number.
+    fn step(
+        &mut self,
+        known: Option<u32>,
+        icon: Icon,
+        text: String,
+        detail: Option<String>,
+        state: Progress,
+    ) -> u32 {
+        let step = |seq| Item::Step {
             seq,
-            icon: Icon::Think,
-            text: "Thinking".into(),
-            detail: None,
-            state: Progress::Running,
-        });
+            icon,
+            text,
+            detail,
+            state,
+        };
+        let Some(seq) = known else {
+            return self.add(step);
+        };
+        // It may be so long ago that it was dropped.
+        if let Some(item) = self.items.iter_mut().rfind(|item| item.seq() == seq) {
+            let step = step(seq);
+            if *item != step {
+                *item = step;
+                self.changed.insert(seq);
+            }
+        }
+        seq
+    }
+
+    /// Whether the agent has said nothing since this step.
+    fn is_among_last_steps(&self, seq: u32) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .take_while(|item| matches!(item, Item::Step { .. }))
+            .any(|item| item.seq() == seq)
+    }
+
+    /// Nothing works in this chat any more. A step that never reported its
+    /// end did not get there.
+    pub fn stops(&mut self) {
+        self.answer_ends();
+        for item in &mut self.items {
+            if item.is_thinking() {
+                continue;
+            }
+            if let Item::Step { seq, state, .. } = item {
+                if *state == Progress::Running {
+                    *state = Progress::Failed;
+                    self.changed.insert(*seq);
+                }
+            }
+        }
     }
 
     pub fn note(&mut self, tone: Tone, text: &str, action: Option<Action>) {
@@ -479,5 +523,42 @@ mod tests {
             let (_, kept, done) = answers(&log)[0];
             assert!(done && kept.len() <= MOST_ANSWER && kept.ends_with("ă…"));
         }
+    }
+
+    #[test]
+    fn nothing_runs_in_a_chat_that_has_stopped() {
+        let mut log = Log::default();
+        log.step(
+            None,
+            Icon::Run,
+            "Running a test".into(),
+            None,
+            Progress::Running,
+        );
+        log.step(None, Icon::Read, "Read a.css".into(), None, Progress::Done);
+        log.answer_grows("I was about to", AT);
+        log.take_changed();
+        log.stops();
+        let changed = log.take_changed();
+        assert!(matches!(
+            &changed[..],
+            [
+                Item::Step {
+                    seq: 1,
+                    state: Progress::Failed,
+                    ..
+                },
+                Item::Agent {
+                    seq: 3,
+                    done: true,
+                    ..
+                }
+            ]
+        ));
+        // Its place is for the note that says why.
+        log.think();
+        log.stops();
+        log.note(Tone::Info, "Stopped.", None);
+        assert_eq!(log.items().len(), 4);
     }
 }
