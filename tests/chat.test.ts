@@ -1138,8 +1138,9 @@ test("course: at the limit one lets the chat wait, and then not", async () => {
   await click(named("Keep going after the reset"));
   const waits = "Claude Code reached its usage limit. Kee goes on at 17:47.";
   expect([chatRow().dataset.state, told()]).toEqual(["waiting", [[text, ""], [other[0], ""], [waits, "Do not go on"]]]);
+  // The same words do not stand there twice.
   await click(named("Do not go on"));
-  expect([chatRow().dataset.state, told()]).toEqual(["resting", [[text, ""], [other[0], ""], [waits, ""], [text, "Keep going after the reset"], other]]);
+  expect([chatRow().dataset.state, told()]).toEqual(["resting", [[waits, ""], [text, "Keep going after the reset"], other]]);
   expect(course.over).toBe(true);
 });
 

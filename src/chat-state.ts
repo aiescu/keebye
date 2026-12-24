@@ -29,7 +29,8 @@ export function turns(items: ChatItem[], working: boolean): Turn[] {
   for (const item of items) {
     if (item.kind === "you" || !all.length) all.push({ you: item.kind === "you" ? item : null, work: [], answer: null, now: [], notes: [], over: true });
     const turn = all[all.length - 1];
-    if (item.kind === "note") turn.notes.push(item);
+    // What comes again word for word stands only in its last place.
+    if (item.kind === "note") turn.notes = [...turn.notes.filter(one => one.action || one.text !== item.text), item];
     else if (item.kind === "step") turn.now.push(item);
     else if (item.kind === "agent") {
       turn.work.push(...(turn.answer ? [turn.answer] : []), ...turn.now);
