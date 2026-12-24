@@ -968,11 +968,14 @@ test("a choice that cannot be saved counts until Keebye closes, and the page say
   $<HTMLFormElement>("#kee-choose").dispatchEvent(new Event("submit", { cancelable: true }));
   await settle(50);
   expect([$("#term-notice-text").textContent, view(), document.activeElement]).toEqual([UNKEPT, "start", field()]);
+  // The same for a new name and another agent together.
   await click("#kee-with");
   await type("#kee-name", "Nova");
+  $('#kee-works input[value="codex"]').click();
   $<HTMLFormElement>("#kee-about").dispatchEvent(new Event("submit", { cancelable: true }));
   await settle(50);
-  expect([$<HTMLDialogElement>("#kee-dialog").open, $("#kee-about-problem").textContent, $("#kee").getAttribute("aria-label")]).toEqual([true, UNKEPT, "Nova"]);
+  expect([$<HTMLDialogElement>("#kee-dialog").open, $("#kee").getAttribute("aria-label"), $("#kee-with").textContent]).toEqual([false, "Nova", "with Codex"]);
+  expect($("#term-notice-text").textContent).toBe(UNKEPT + " Your change counts until Keebye closes.");
 });
 
 test("the menu of a chat hangs under its button and not over the list", async () => {

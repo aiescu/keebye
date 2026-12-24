@@ -293,6 +293,15 @@ export function wireKee(owner: KeeOwner): Kee {
     } catch (error) { if (who === account) owner.notice(uiError(error)); }
   }
 
+  /** Changes how the person wants Kee. Where nothing can be saved it counts all the same, and the answer is the reason. */
+  async function own(run: () => Promise<AgentSetup>): Promise<string> {
+    try { setup = await run(); return ""; } catch (error) {
+      await load();
+      if (!setup?.unkept || String(error) !== setup.unkept) throw error;
+      return setup.unkept;
+    }
+  }
+
   async function act(action: Action): Promise<void> {
     const chat = row();
     if (!chat) return;
@@ -341,16 +350,13 @@ export function wireKee(owner: KeeOwner): Kee {
     },
     async save(name, note, works) {
       try {
-        setup = await chatCalls.save(name.trim(), note.trim());
-        if (works && works !== setup.works) setup = await chatCalls.choose(works);
+        let unkept = await own(() => chatCalls.save(name.trim(), note.trim()));
+        if (works && works !== setup!.works) unkept = await own(() => chatCalls.choose(works)) || unkept;
         draw();
         owner.changed();
+        if (unkept) owner.notice(`${unkept} Your change counts until Keebye closes.`);
         return "";
-      } catch (error) {
-        // What cannot be saved may count all the same, until Keebye closes.
-        await load();
-        return uiError(error);
-      }
+      } catch (error) { return uiError(error); }
     },
   });
   const thread = wireThread(el("chat-thread"), { act, open: owner.openLink, copy: (text, button) => void copyText(text).then(ok => copied(button, ok)) });
