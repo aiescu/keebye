@@ -608,6 +608,7 @@ fn a_chat_that_cannot_be_read_is_not_written_over() {
     let desk = stage.desk();
     let id = desk.send(stage.message("Hello")).unwrap().0.id;
     settled(&desk, &id);
+    until("is saved", || Arc::strong_count(&desk) == 1);
     let later = stage.desk();
     later.rows().unwrap();
     stage.db.remove_chat("ana@example.com", &id).unwrap();
