@@ -60,6 +60,8 @@ test("the names fade while the sidebar folds and are out of reach once it is fol
   // Not before they are gone.
   const [, fade, wait] = /opacity (\d+)ms linear, visibility 0s (\d+)ms$/.exec(away)!;
   expect(wait).toBe(fade);
+  // And they last until the edge has come over them, about two thirds of its way.
+  expect(Number(fade)).toBeGreaterThanOrEqual(Number(/--t-4: (\d+)ms/.exec(theme)![1]) * .6);
 });
 
 test("nothing moves in the sidebar unless someone folds it", () => {

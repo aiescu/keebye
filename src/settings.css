@@ -95,7 +95,7 @@ body[data-animate-sidebar] #sidebar-toggle { transition: left var(--t-4) var(--e
 body[data-animate-sidebar] #context-title { transition: margin-left var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fold), right var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 180ms linear 90ms, visibility 0s; }
-body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 140ms linear, visibility 0s 140ms; }
+body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 200ms linear, visibility 0s 200ms; }
 .account-copy strong { font-weight: 650; }
 
 /* --- Toolbar ---------------------------------------------------------------- */
