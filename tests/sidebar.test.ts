@@ -65,3 +65,31 @@ test("the names fade while the sidebar folds and are out of reach once it is fol
 test("nothing moves in the sidebar unless someone folds it", () => {
   for (const line of css.split("\n").filter(line => /transition:[^}]*(width|left|right|margin)/.test(line) && !/\bright \.|scrollbar/.test(line))) expect(line).toMatch(/^body\[data-animate-sidebar\]/);
 });
+
+// --- Colors --------------------------------------------------------------------------------------
+type Rgb = number[];
+const [night, day] = theme.split("@media (prefers-color-scheme: light)");
+const token = (half: string, name: string) => new RegExp(`--${name}: (#[0-9a-f]+);`).exec(half)![1];
+const rgb = (hex: string): Rgb => hex.slice(1, 7).match(/../g)!.map(part => parseInt(part, 16));
+/** A color on another one. Two more digits at its end say how much of it. */
+const on = (hex: string, ground: Rgb): Rgb => { const much = hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1; return rgb(hex).map((part, i) => part * much + ground[i] * (1 - much)); };
+const light = (color: Rgb) => color.map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
+  .reduce((sum, part, i) => sum + part * [.2126, .7152, .0722][i], 0);
+const contrast = (a: Rgb, b: Rgb) => { const [low, high] = [light(a), light(b)].sort((x, y) => x - y); return (high + .05) / (low + .05); };
+
+test.each([["night", night], ["day", day]])("Home has a blue of its own, clearly deeper when it is the open page: %s", (_, half) => {
+  const color = (name: string) => token(half, name), window = rgb(color("window"));
+  expect(value("#tab-home", "background")).toBe("var(--nav-home)");
+  expect(value('#tab-home:is(:hover, [aria-selected="true"]):not(:disabled)', "background")).toBe("var(--nav-home-open)");
+  // The marker of the open page lies under its field.
+  const rest = on(color("nav-home"), window), open = on(color("nav-home-open"), on(color("accent-soft"), window));
+  for (const ground of [rest, on(color("nav-home-open"), window), open]) {
+    expect(ground[2]).toBeGreaterThan(ground[0] + 25);
+    expect(contrast(rgb(color("ink")), ground)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(rgb(color("accent")), ground)).toBeGreaterThanOrEqual(3);
+  }
+  expect(contrast(rest, window)).toBeGreaterThan(1.12);
+  expect(contrast(open, rest)).toBeGreaterThan(1.2);
+  // Its icon is blue on every page.
+  expect(value("#tab-home .glyph", "color")).toBe("var(--accent)");
+});

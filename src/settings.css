@@ -55,12 +55,14 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 .tabs button:hover:not(:disabled), .refer-open:hover:not(:disabled) { background: var(--hover); color: var(--ink); border: 0; }
 .tabs button[aria-selected="true"], .tabs button[aria-selected="true"]:hover:not(:disabled) { background: transparent; color: var(--ink); font-weight: 600; }
 .tabs button[aria-selected="true"] .glyph { color: var(--accent); }
-/* The two places one goes to most stand in a field of their own, that of the Factory a little stronger. */
-#tab-home { box-shadow: inset 0 0 0 1px var(--nav-home-edge); }
-#tab-home:not([aria-selected="true"]) { background: var(--nav-home); }
+/* The two places one goes to most stand in a field of their own. That of Home is blue on every page and deeper on its
+   own, where the marker lies under it. */
+#tab-home { background: var(--nav-home); box-shadow: inset 0 0 0 1px var(--nav-home-edge); color: var(--ink); }
+#tab-home:is(:hover, [aria-selected="true"]):not(:disabled) { background: var(--nav-home-open); }
+#tab-home .glyph { color: var(--accent); }
 #open-factory { background: var(--nav-factory); box-shadow: inset 0 0 0 1px var(--nav-factory-edge); color: var(--ink); }
 #open-factory .glyph { color: var(--ink); }
-#tab-home:not([aria-selected="true"]):hover:not(:disabled), #open-factory:hover:not(:disabled) { background: var(--raised); }
+#open-factory:hover:not(:disabled) { background: var(--raised); }
 #open-factory + button { margin-top: 6px; }
 .nav-badge { position: absolute; top: 10px; right: 10px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center; background: var(--amber); color: var(--amber-ink); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
