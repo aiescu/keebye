@@ -37,6 +37,8 @@ const WINDOWS: [&str; 2] = [SETTINGS, TERMINALS];
 
 const WRONG_WINDOW: &str = "Chats can only be used in Keebye's own windows";
 const NEED_PRO: &str = "Kee is part of Keebye Pro.";
+const NOT_CHECKED: &str =
+    "Keebye could not check your sign-in. Connect to the internet, then try again.";
 const NO_AGENT: &str =
     "Kee works through Claude Code or Codex, and neither is on this computer yet. Install one of them, then try again.";
 const NO_FOLDER: &str = "Keebye could not make a folder for Kee. Check that your disk has space.";
@@ -55,7 +57,25 @@ pub struct AgentSetup {
     pub works: Option<Works>,
     pub found: Vec<Works>,
     /// Why Kee cannot work now.
-    pub blocked: Option<&'static str>,
+    pub blocked: Option<Blocked>,
+}
+
+/// The page goes by `why` and shows `text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Blocked {
+    pub why: Why,
+    pub text: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Why {
+    SignedOut,
+    /// The plan has no Pro.
+    Pro,
+    /// It has, but that has to be checked again.
+    Paused,
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -247,18 +267,37 @@ fn admit(webview: &tauri::Webview) -> Result<(), String> {
     known.then_some(()).ok_or_else(|| WRONG_WINDOW.into())
 }
 
-fn blocked(app: &AppHandle) -> Option<&'static str> {
-    if signed_in(app).is_none() {
-        return Some(SIGNED_OUT);
-    }
-    let open = work_scope(app).is_some();
-    (!open).then(|| crate::auth::pro_refusal(app, NEED_PRO))
+fn blocked(app: &AppHandle) -> Option<Blocked> {
+    let auth = app.try_state::<crate::auth::AuthState>();
+    blocked_by(
+        signed_in(app).is_some(),
+        work_scope(app).is_some(),
+        auth.is_some_and(|auth| auth.capabilities().ai_factory),
+        crate::auth::pro_refusal(app, NEED_PRO),
+    )
+}
+
+/// `open`: work may start. `refusal` is what [`crate::auth::pro_refusal`] says.
+fn blocked_by(
+    signed_in: bool,
+    open: bool,
+    has_pro: bool,
+    refusal: &'static str,
+) -> Option<Blocked> {
+    let (why, text) = match () {
+        () if !signed_in => (Why::SignedOut, SIGNED_OUT),
+        () if open => return None,
+        () if refusal != NEED_PRO => (Why::Paused, refusal),
+        () if has_pro => (Why::Other, NOT_CHECKED),
+        () => (Why::Pro, NEED_PRO),
+    };
+    Some(Blocked { why, text })
 }
 
 /// For whatever lets Kee work.
 fn admit_work(app: &AppHandle, webview: &tauri::Webview) -> Result<local_agents::Scope, String> {
     admit(webview)?;
-    work_scope(app).ok_or_else(|| blocked(app).unwrap_or(FAILED).into())
+    work_scope(app).ok_or_else(|| blocked(app).map_or(FAILED, |blocked| blocked.text).into())
 }
 
 /// Runs something that waits for the disk or a program, away from the window.

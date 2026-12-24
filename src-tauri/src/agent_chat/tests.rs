@@ -17,12 +17,12 @@ use keebye_core::owner::Account;
 use keebye_core::run_state::RunState;
 
 use super::desk::{Around, Desk, Message, Told, SIGNED_OUT};
+use super::NEED_PRO;
 use crate::db::{tests::mem_db, Db};
 use crate::local_agents::{Permit, Program};
 
 /// When a limit of the stand-in resets.
 const RESET: i64 = 1_900_000_000;
-const NEEDS_PRO: &str = "Kee needs Keebye Pro.";
 
 /// The stand-in for both agents, compiled once.
 fn stand_in() -> &'static [u8] {
@@ -580,7 +580,7 @@ fn nothing_goes_on_without_pro_or_while_the_login_is_checked() {
     };
     let id = desk.send(message).unwrap().0.id;
     until("waits", || row(&desk, &id).retry_at.is_some());
-    stage.may(Permit::Closed(NEEDS_PRO));
+    stage.may(Permit::Closed(NEED_PRO));
     until("ends", || row(&desk, &id).state == State::Needs);
     assert_eq!(buttons(&desk, &id), [Action::Pro]);
     assert_eq!((row(&desk, &id).retry_at, desk.at_work()), (None, 0));
@@ -782,4 +782,29 @@ fn the_page_gets_a_chat_in_one_piece() {
     });
     let expected = r#"{"blocked":null,"found":["codex"],"name":"Kee","note":"","works":null}"#;
     assert_eq!(setup.unwrap().to_string(), expected);
+}
+
+#[test]
+fn whoever_cannot_chat_hears_why_and_the_page_need_not_read_it() {
+    use super::{blocked_by, NOT_CHECKED};
+    use keebye_core::account::PRO_PAUSED;
+    let sent = |signed_in, open, has_pro, refusal| {
+        serde_json::to_value(blocked_by(signed_in, open, has_pro, refusal)).unwrap()
+    };
+    let says = |why: &str, text: &str| serde_json::json!({ "why": why, "text": text });
+    assert!(sent(true, true, true, NEED_PRO).is_null());
+    assert_eq!(
+        sent(false, false, false, NEED_PRO),
+        says("signedOut", SIGNED_OUT)
+    );
+    assert_eq!(sent(true, false, false, NEED_PRO), says("pro", NEED_PRO));
+    assert_eq!(
+        sent(true, false, false, PRO_PAUSED),
+        says("paused", PRO_PAUSED)
+    );
+    // The plan is fine, and the sign-in has run out while nobody was online.
+    assert_eq!(
+        sent(true, false, true, NEED_PRO),
+        says("other", NOT_CHECKED)
+    );
 }
