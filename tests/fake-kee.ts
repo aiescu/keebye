@@ -38,6 +38,26 @@ export class FakeKee {
     this.emit("agent-chat", structuredClone({ row: this.row(chat), items: this.put(chat, items) }));
   }
 
+  /** The agent is at its usage limit. The words are those of `standing.rs`. */
+  limit(id: string): void {
+    const chat = this.get(id), names = { claude: "Claude Code", codex: "Codex" }, other = chat.works === "claude" ? "codex" : "claude";
+    const until = new Date(this.now() + 3 * 3600_000), text = `${names[chat.works]} reached its usage limit. `;
+    const clock = (at: Date) => `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`, later = new Date(until.getTime() + 60_000);
+    if (chat.keepGoing) return this.does(id, [...this.retired(chat), { kind: "note", tone: "info", text: `${text}${this.setup.name} goes on at ${clock(later)}.`, action: "keepGoing" }], { state: "limit", line: "Goes on at " + clock(later), retryAt: later.toISOString() });
+    this.does(id, [...this.retired(chat), { kind: "note", tone: "problem", text: `${text}It resets at ${clock(until)}.`, action: "keepGoing" },
+      ...(this.setup.found.includes(other) ? [{ kind: "note", tone: "info", text: `${names[other]} can go on with this chat on its own account.`, action: "otherAgent" } as const] : [])], { state: "limit", line: names[chat.works] + " is at its usage limit", retryAt: null });
+  }
+
+  /** The notes with a button lose it when the chat goes on. */
+  private retired = (chat: Chat): ChatItem[] => chat.items.filter(item => item.kind === "note" && item.action).map(item => ({ ...item, action: null }) as ChatItem);
+
+  private options({ id, access, keepGoing }: any): ChatRow {
+    const chat = this.get(id), turned = chat.keepGoing !== keepGoing;
+    Object.assign(chat, { access: chat.project ? access : "read", keepGoing });
+    if (turned && chat.state === "limit") this.limit(id); else this.does(id, []);
+    return this.row(chat);
+  }
+
   invoke(command: string, args: any): unknown {
     const { blocked } = this.setup;
     // Without Pro everything can be read, stopped, renamed and deleted. Only new work needs it.
@@ -61,7 +81,7 @@ export class FakeKee {
         return this.row(chat);
       }
       case "agent_retry": return this.begin(Object.assign(this.get(args.id), { works: args.works ?? this.get(args.id).works }));
-      case "agent_options": return this.row(Object.assign(this.get(args.id), { access: args.access, keepGoing: args.keepGoing, retryAt: args.keepGoing && this.get(args.id).state === "limit" ? new Date(this.now() + 3 * 3600_000).toISOString() : null }));
+      case "agent_options": return this.options(args);
       case "agent_rename": return this.row(Object.assign(this.get(args.id), { title: args.title }));
       case "agent_delete": this.get(args.id); this.chats = this.chats.filter(chat => chat.id !== args.id); return this.emit("agent-chats-changed");
     }
@@ -91,8 +111,7 @@ export class FakeKee {
   }
 
   private begin(chat: Chat): ChatRow {
-    const retired = chat.items.filter(item => item.kind === "note" && item.action).map(item => ({ ...item, action: null }) as ChatItem);
-    this.does(chat.id, [...retired, { kind: "step", icon: "think", text: "Thinking", detail: null, state: "running" }], { state: "working", line: "Thinking", seen: true });
+    this.does(chat.id, [...this.retired(chat), { kind: "step", icon: "think", text: "Thinking", detail: null, state: "running" }], { state: "working", line: "Thinking", retryAt: null, seen: true });
     this.emit("agent-chats-changed");
     return this.row(chat);
   }

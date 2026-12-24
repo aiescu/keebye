@@ -739,14 +739,16 @@ test("the view stays at the end only while the person is there", async () => {
 
 test("at the limit the chat goes on after the reset only when somebody says so, or with the other agent at once", async () => {
   const chat = await working();
-  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "Claude Code is at its limit until 12:00 PM.", action: "keepGoing" }, { kind: "note", tone: "info", text: "Codex still has room.", action: "otherAgent" }], { state: "limit" });
+  app.kee.limit(chat.id);
   await settle();
   expect(chat.keepGoing).toBe(false);
   await click(named("Keep going after the reset"));
   expect(calls("agent_options")).toEqual([{ id: chat.id, access: "read", keepGoing: true }]);
-  expect($(".note p").textContent).toMatch(/^Kee goes on by itself at /);
+  expect(all(".note").pop()!.textContent).toBe("Claude Code reached its usage limit. Kee goes on at 12:01.Do not go on");
+  expect([$("#kee-send").hidden, $(".run[data-kind=chat]").dataset.state]).toEqual([false, "waiting"]);
   await click(named("Do not go on"));
   expect(calls("agent_options").pop()).toEqual({ id: chat.id, access: "read", keepGoing: false });
+  expect([named("Do not go on"), !!named("Keep going after the reset")]).toEqual([undefined, true]);
   await click(named("Continue with Codex"));
   expect(calls("agent_retry")).toEqual([{ id: chat.id, works: "codex" }]);
   expect($("#kee-with").textContent).toBe("with Codex");
