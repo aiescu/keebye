@@ -772,3 +772,22 @@ test('an overdue Pro check is named on Home instead of a coding task that would 
   home.renderHomeAccount({ ...signedIn, plan_label: 'Pro' });
   expect(row()[0]).toBe('Start a coding task');
 });
+
+test('the scene for drafts shows the app that gets them', async () => {
+  const home = await boot();
+  el('feature-draft').click();
+  const logos = () => [...document.querySelectorAll<HTMLImageElement>('#feature-draft-panel .fs-window img')]
+    .map(icon => icon.getAttribute('src')?.split('/').pop());
+  const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: true };
+  home.renderHomeSettings(prefs, false);
+  expect(logos()).toEqual(['claude.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'chatgpt' }, false);
+  expect(logos()).toEqual(['chatgpt.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'codex' }, false);
+  expect(logos()).toEqual(['codex.png']);
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'claude' }, false);
+  expect(logos()).toEqual(['claude-code.png']);
+  // Off, it shows what a draft would be like, and that needs no Pro.
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', factory_target: false }, false);
+  expect(logos()).toEqual(['chatgpt.png']);
+});

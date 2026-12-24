@@ -109,29 +109,34 @@
             </div>
             <div class="features-card">
               <div class="feature-list" role="tablist group" aria-labelledby="features-title" aria-orientation="vertical">
-                <button type="button" id="feature-kee" role="tab button" aria-controls="feature-kee-panel" aria-selected="true" data-hover="A chat that gets things done"><span class="feature-name">Ask Kee</span><span class="feature-pro" hidden>Pro</span></button>
-                <button type="button" id="feature-agents" role="tab button" aria-controls="feature-agents-panel" aria-selected="false" tabindex="-1" data-hover="Terminals side by side, answered by voice"><span class="feature-name">Run several agents</span><span class="feature-pro" hidden>Pro</span></button>
-                <button type="button" id="feature-draft" role="tab button" aria-controls="feature-draft-panel" aria-selected="false" tabindex="-1" data-hover="A second shortcut that takes your words to another app"><span class="feature-name" id="home-talk-title">Draft by voice</span></button>
-                <button type="button" id="feature-name" role="tab button" aria-controls="feature-name-panel" aria-selected="false" tabindex="-1" data-hover="Puts a misheard name right for good"><span class="feature-name">Teach it a name</span></button>
-                <button type="button" id="feature-text" role="tab button" aria-controls="feature-text-panel" aria-selected="false" tabindex="-1" data-hover="Turns a short phrase into a longer text"><span class="feature-name">Insert a saved text</span></button>
+                <button type="button" id="feature-kee" role="tab button" aria-controls="feature-kee-panel" aria-selected="true" data-hover="Plays how a chat with Kee goes"><span class="feature-name">Ask Kee</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-agents" role="tab button" aria-controls="feature-agents-panel" aria-selected="false" tabindex="-1" data-hover="Plays how you answer one of several agents"><span class="feature-name">Run several agents</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-draft" role="tab button" aria-controls="feature-draft-panel" aria-selected="false" tabindex="-1" data-hover="Plays how the second shortcut takes your words to another app"><span class="feature-name" id="home-talk-title">Draft by voice</span></button>
+                <button type="button" id="feature-name" role="tab button" aria-controls="feature-name-panel" aria-selected="false" tabindex="-1" data-hover="Plays how a misheard name is put right for good"><span class="feature-name">Teach it a name</span></button>
+                <button type="button" id="feature-text" role="tab button" aria-controls="feature-text-panel" aria-selected="false" tabindex="-1" data-hover="Plays how a short phrase becomes a longer text"><span class="feature-name">Insert a saved text</span></button>
               </div>
               <div id="feature-kee-panel" class="feature" role="tabpanel group" aria-labelledby="feature-kee">
+                <div class="feature-stage" aria-hidden="true"></div>
                 <p>Say or write what you need. Kee gets it done with your Claude Code or Codex.</p>
                 <button type="button" class="pill-button" data-open-factory data-hover="Opens the Factory, where Kee waits for a message">Open Kee</button>
               </div>
               <div id="feature-agents-panel" class="feature" role="tabpanel group" aria-labelledby="feature-agents" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
                 <p>Up to nine terminals side by side. Click the one that needs you and answer by voice.</p>
                 <button type="button" class="pill-button" data-open-factory data-hover="Opens the window with your terminals and tasks">Open the Factory</button>
               </div>
               <div id="feature-draft-panel" class="feature" role="tabpanel group" aria-labelledby="feature-draft" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
                 <p id="home-talk-text">Draft for ChatGPT or Claude.</p>
                 <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Drafts</button>
               </div>
               <div id="feature-name-panel" class="feature" role="tabpanel group" aria-labelledby="feature-name" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
                 <p>Write once how a name is spelled. From the next dictation on, Keebye gets it right.</p>
                 <button type="button" class="pill-button" data-navigate="dictionary" data-focus="dict-from" data-hover="Opens the dictionary at a new word">Add a name</button>
               </div>
               <div id="feature-text-panel" class="feature" role="tabpanel group" aria-labelledby="feature-text" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
                 <p>Save a text under a short phrase. Say only the phrase, and the whole text lands at your cursor.</p>
                 <button type="button" class="pill-button" data-navigate="dictionary" data-focus="snippet-trigger" data-hover="Opens the dictionary at a new voice snippet">Add a snippet</button>
               </div>
@@ -454,7 +459,7 @@
           <section class="group" aria-labelledby="settings-setup">
             <h2 id="settings-setup" class="group-title">Setup</h2>
             <div class="group-list">
-              <div class="set-row"><div class="set-copy"><label for="features-shown">Show what else you can do</label><p class="hint" id="features-shown-hint">A short list on Home of what Keebye does besides dictation.</p></div><input type="checkbox" class="switch" role="switch" id="features-shown" aria-describedby="features-shown-hint" checked /></div>
+              <div class="set-row"><div class="set-copy"><label for="features-shown">Show what else you can do</label><p class="hint" id="features-shown-hint">Short scenes on Home of what Keebye does besides dictation.</p></div><input type="checkbox" class="switch" role="switch" id="features-shown" aria-describedby="features-shown-hint" checked /></div>
               <div class="set-row"><div class="set-copy"><label for="rerun-setup">Re-run setup</label><p class="hint" id="rerun-setup-hint">Walks through languages, permissions, your key and a practice dictation again.</p></div><button type="button" id="rerun-setup" class="pill-button" aria-describedby="rerun-setup-hint" data-hover="Opens the setup window. Nothing changes until you change it there.">Re-run setup</button></div>
             </div>
           </section>

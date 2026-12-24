@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Settings } from "../src/settings-types";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
@@ -16,28 +17,41 @@ const press = (key: string) => {
   return event.defaultPrevented;
 };
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+const saved = { hotkey: "RightCmd", factory_modifier: "RightOption", factory_destination: "claude", factory_target: true, dictation_mode: "hold" } as unknown as Settings;
 const free = { authenticated: true, plan_label: "Free", entitlement: { status: "free" } };
 const pro = { authenticated: true, plan_label: "Pro", entitlement: { status: "pro" } };
 
 let features: typeof import("../src/features");
 let report: ReturnType<typeof vi.fn>;
 let store: Map<string, string>;
+let hidden: boolean;
+/** Tells the page how much of the panel is in view, as the browser would. */
+let seen: (part: number) => void;
+
+const motion = (allowed: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") === allowed, addEventListener: () => {} }));
 
 beforeEach(async () => {
-  vi.resetModules(); vi.resetAllMocks();
+  vi.resetModules(); vi.resetAllMocks(); vi.useFakeTimers();
   store = new Map();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => { store.set(key, String(value)); },
     removeItem: (key: string) => { store.delete(key); },
   });
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(call: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void) { seen = part => call([{ isIntersecting: part > 0, intersectionRatio: part }]); }
+    observe() {} disconnect() {}
+  });
+  motion(true);
+  hidden = false;
+  vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   ipc.listen.mockResolvedValue(() => {});
   ipc.invoke.mockResolvedValue(undefined);
   report = vi.fn();
   features = await import("../src/features");
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 // --- The list ------------------------------------------------------------------
 
@@ -47,7 +61,7 @@ test("each line of the list has one sentence and one button that says where it l
   for (const tab of tabs()) {
     const panel = el(tab.getAttribute("aria-controls")!);
     expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
-    expect(panel.querySelectorAll("p"), tab.id).toHaveLength(1);
+    expect(panel.querySelectorAll("p:not(.feature-stage *)"), tab.id).toHaveLength(1);
     expect(panel.querySelectorAll("button"), tab.id).toHaveLength(1);
     for (const control of [tab, panel.querySelector("button")!]) expect(control.dataset.hover, tab.id).toBeTruthy();
   }
@@ -144,4 +158,177 @@ test("a panel that was put away stays away the next time", () => {
 test("the first steps of a new user come before the panel, and today's dictations after it", () => {
   const order = [...document.querySelectorAll("#panel-home > *")].map(part => part.id || part.className);
   expect(order).toEqual(["home-head", "first-steps", "features", "today"]);
+});
+
+// --- The stage -----------------------------------------------------------------
+
+const stage = () => document.querySelector<HTMLElement>(".feature:not([hidden]) .feature-stage")!;
+/** What moves on the stage now, and what stands there at the end. */
+const picture = () => [...stage().querySelectorAll<HTMLElement>("[data-from], [data-to]")].map(part => part.hasAttribute("data-on"));
+const LONGEST = 7000;
+
+test("a scene plays once when it comes into view and then stands still at its result", () => {
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  seen(1);
+  const start = picture();
+  expect(start.length).toBeGreaterThan(2);
+  vi.advanceTimersByTime(LONGEST);
+  const end = picture();
+  expect(end).not.toEqual(start);
+  expect(vi.getTimerCount()).toBe(0);
+  // Coming back to the page is no reason to play it again.
+  seen(0); seen(1);
+  expect(picture()).toEqual(end);
+  expect(vi.getTimerCount()).toBe(0);
+  el("feature-kee").click();
+  expect(picture()).toEqual(start);
+  vi.advanceTimersByTime(LONGEST);
+  expect(picture()).toEqual(end);
+});
+
+test("every scene ends within seven seconds, and its pill is gone by then", () => {
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  for (const tab of tabs()) {
+    tab.click();
+    expect(stage().childElementCount, tab.id).toBeGreaterThan(0);
+    let spoke = false;
+    for (let at = 0; at < LONGEST; at += 100) {
+      spoke ||= !!stage().querySelector(".fs-pill[data-on]");
+      vi.advanceTimersByTime(100);
+    }
+    expect(spoke, tab.id).toBe(true);
+    expect(stage().querySelector(".fs-pill[data-on]"), tab.id).toBeNull();
+    expect(vi.getTimerCount(), tab.id).toBe(0);
+  }
+});
+
+test("nothing plays while the window is hidden, and the first scene waits until somebody can see it", () => {
+  hidden = true;
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  seen(1);
+  expect(vi.getTimerCount()).toBe(0);
+  hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  const start = picture();
+  hidden = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(vi.getTimerCount()).toBe(0);
+  expect(picture()).not.toEqual(start);
+  hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("the stage stays empty until somebody can see it, and waits at its beginning until most of it is in view", () => {
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  expect(stage().childElementCount).toBe(0);
+  seen(0);
+  expect(stage().childElementCount).toBe(0);
+  seen(.2);
+  const start = picture();
+  expect(start.length).toBeGreaterThan(2);
+  expect(vi.getTimerCount()).toBe(0);
+  seen(1);
+  expect(picture()).toEqual(start);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+});
+
+test("a scene that leaves the view, or Home, ends at once", () => {
+  features.wireFeatures(report);
+  seen(1);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  seen(0);
+  expect(vi.getTimerCount()).toBe(0);
+  el("feature-agents").click();
+  el("features-hide").click();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("with reduced motion every scene is a still picture of its result", () => {
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  seen(1);
+  vi.advanceTimersByTime(LONGEST);
+  const ends = tabs().map(tab => { tab.click(); vi.advanceTimersByTime(LONGEST); return picture(); });
+  motion(false);
+  tabs().forEach((tab, i) => {
+    tab.click();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(picture(), tab.id).toEqual(ends[i]);
+  });
+});
+
+test("the stage is a picture: no control, no name for a reader and no id that could stand twice", () => {
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  for (const tab of tabs()) {
+    tab.click();
+    expect(stage().getAttribute("aria-hidden")).toBe("true");
+    expect(stage().querySelector("button, input, textarea, a, [tabindex], [data-hover]"), tab.id).toBeNull();
+    expect([...stage().querySelectorAll("[id]")].filter(node => !node.closest("svg")), tab.id).toEqual([]);
+  }
+});
+
+test("every picture of an app on the stage is one that ships with Keebye", () => {
+  for (const change of [{}, { factory_destination: "chatgpt" }, { factory_destination: "tasks", task_agent: "codex" }]) {
+    features.renderFeatures({ ...saved, ...change } as Settings);
+    features.wireFeatures(report);
+    for (const tab of tabs()) {
+      tab.click();
+      for (const img of stage().querySelectorAll("img")) expect(readFileSync("public" + img.getAttribute("src")).length, img.src).toBeGreaterThan(100);
+    }
+  }
+});
+
+// --- The keys that are set -------------------------------------------------------
+
+const keys = () => [...stage().querySelectorAll(".fs-hands:not([hidden]) kbd")].map(key => key.textContent);
+
+test("the stage shows the keys that are set now", () => {
+  features.wireFeatures(report);
+  el("feature-text").click();
+  expect(keys()).toEqual([]);
+  features.renderFeatures(saved);
+  expect(keys()).toEqual(["Right ⌘"]);
+  features.renderFeatures({ ...saved, hotkey: "Fn" });
+  expect(keys()).toEqual(["Fn"]);
+  el("feature-draft").click();
+  expect(keys()).toEqual(["Right ⌥", "Fn"]);
+});
+
+test("Windows sees its own keys and no app that only a Mac has", () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  el("feature-text").click();
+  expect(keys()).toEqual(["Right Win"]);
+  expect(stage().querySelector('img[src$="/mail.png"]')).toBeNull();
+  el("feature-draft").click();
+  // Right Alt is AltGr there, so the pair that is set begins no draft.
+  expect(keys()).toEqual([]);
+  expect(el("home-talk-text").textContent).toContain("Right Shift");
+});
+
+test("a key with signs in its name stays text", () => {
+  features.wireFeatures(report);
+  el("feature-text").click();
+  features.renderFeatures({ ...saved, hotkey: "<img src=x>" } as unknown as Settings);
+  expect(keys()).toEqual(["<img src=x>"]);
+  expect(stage().querySelector('img[src="x"]')).toBeNull();
+});
+
+test("a change of the keys does not begin a scene again", () => {
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  el("feature-text").click();
+  vi.advanceTimersByTime(LONGEST);
+  const end = picture();
+  features.renderFeatures({ ...saved, hotkey: "Fn" });
+  expect(picture()).toEqual(end);
+  expect(vi.getTimerCount()).toBe(0);
 });
