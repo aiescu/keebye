@@ -339,6 +339,10 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padSt
 /** The typing speed "time saved" is measured against. */
 export const TYPING_WPM = 40;
 
+/** Minutes that `words` would have taken longer to type. Nobody knows without a pace. */
+export const savedMinutes = (words: number, wpm: number | null): number | null =>
+  wpm === null ? null : Math.max(0, words / TYPING_WPM - words / wpm);
+
 export interface TodayStats { words: number; dictations: number; wpm: number | null; savedMinutes: number | null }
 
 /**
@@ -350,8 +354,7 @@ export function todayStats(stats: InsightsStats | null, todays: Array<{ text: st
   const words = day ? day.words : todays.reduce((sum, item) => sum + (item.text.match(/\S+/g)?.length ?? 0), 0);
   const dictations = day ? day.dictations : todays.length;
   const wpm = stats?.wpm != null && stats.wpm > 0 ? Math.round(stats.wpm) : null;
-  const savedMinutes = wpm === null ? null : Math.max(0, words / TYPING_WPM - words / wpm);
-  return { words, dictations, wpm, savedMinutes };
+  return { words, dictations, wpm, savedMinutes: savedMinutes(words, wpm) };
 }
 
 /** "22 min", "1 h 5 min", "<1 min". */
