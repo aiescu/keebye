@@ -35,6 +35,8 @@ pub enum End {
     SignedOut,
     /// The program does not know the conversation any more.
     Lost,
+    /// The program is from before the options that Keebye needs.
+    TooOld,
     /// Something else, with the program's own words when it had any.
     Failed(Option<String>),
 }
@@ -104,6 +106,7 @@ impl Turn {
         match complaint.unwrap_or(printed) {
             said if signed_out(said) => End::SignedOut,
             said if lost(said) => End::Lost,
+            _ if too_old(printed) => End::TooOld,
             _ => End::Failed(complaint.map(|said| shorten(said, MOST_COMPLAINT))),
         }
     }
@@ -351,6 +354,14 @@ fn lost(said: &str) -> bool {
     ];
     let said = said.to_lowercase();
     SAYS.iter().any(|says| said.contains(says))
+}
+
+/// Whether it did not understand how Keebye started it.
+fn too_old(printed: &str) -> bool {
+    let printed = printed.to_lowercase();
+    ["unknown option", "unexpected argument"]
+        .iter()
+        .any(|says| printed.contains(says))
 }
 
 /// Codex passes on the answer of its service as JSON. Only its words are of use.
@@ -772,6 +783,12 @@ null
         );
         assert_eq!(end, End::Failed(Some("The service is busy.".into())));
         assert_eq!(ended(Works::Claude, "", "private").0, End::Failed(None));
+        for printed in [
+            "error: unknown option '--restricted'",
+            "error: unexpected argument '--ignore-user-config' found\n\nUsage: codex exec",
+        ] {
+            assert_eq!(ended(Works::Claude, "", printed).0, End::TooOld);
+        }
         // A turn that broke off after some words did not end well.
         let (end, shown) = ended(
             Works::Claude,

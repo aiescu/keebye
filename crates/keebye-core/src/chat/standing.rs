@@ -99,6 +99,10 @@ pub fn after(log: &mut Log, end: &End, next: Option<Next>, who: Who, now: &Momen
             &format!("{agent} could not open this conversation again."),
             Some(Action::Retry),
         ),
+        End::TooOld => problem(
+            &format!("This {agent} is too old for Keebye. Update it, then try again."),
+            Some(Action::Retry),
+        ),
         End::Failed(None) => problem(
             &format!("{agent} stopped before it finished."),
             Some(Action::Retry),
@@ -324,6 +328,12 @@ mod tests {
                 End::Lost,
                 "Did not finish",
                 "Claude Code could not open this conversation again.",
+                &[Action::Retry],
+            ),
+            (
+                End::TooOld,
+                "Did not finish",
+                "This Claude Code is too old for Keebye. Update it, then try again.",
                 &[Action::Retry],
             ),
             (
