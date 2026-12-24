@@ -240,11 +240,15 @@ impl Shared {
                 machine.escape();
             }
             let was_active = machine.is_active();
-            if should_pass_through(was_active, (self.armed)(false)) {
-                return false;
-            }
             machine.set_trigger((self.trigger)());
-            let cmd = if down {
+            let cmd = if should_pass_through(was_active, (self.armed)(false)) {
+                if down {
+                    machine.pass(now, held != HeldModifiers::default());
+                } else {
+                    machine.passed_up(now);
+                }
+                Cmd::None
+            } else if down {
                 machine.preset_down(now, held != HeldModifiers::default())
             } else {
                 machine.key_up(now)
@@ -278,7 +282,7 @@ impl Shared {
             return;
         }
         if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
-            self.machine.borrow_mut().escape();
+            self.machine.borrow_mut().refuse();
         }
     }
 
@@ -342,7 +346,7 @@ impl Drop for TapHandle {
 /// is asked on the tap thread before each hotkey event whether the key is
 /// held or tapped (the `dictation_mode` setting). `on_note` is called on the
 /// tap thread with what the machine noticed besides commands; a custom chord
-/// never has anything to note.
+/// only notes a press that was refused.
 pub fn spawn_tap(
     key: HotKey,
     armed: impl Fn(bool) -> bool + Send + 'static,
@@ -618,6 +622,9 @@ fn handle_event(
                     },
                     |cmd| (shared.on_cmd)(cmd, HeldModifiers::default()),
                 );
+                if custom.borrow_mut().take_refused() {
+                    (shared.on_note)(Note::Refused);
+                }
                 return if swallowed {
                     CallbackResult::Drop
                 } else {
@@ -815,6 +822,33 @@ mod tests {
         admission.finished(Cmd::StopAndInsert, true);
         tap.gesture(true, 4000, HeldModifiers::default());
         assert_eq!(rx.recv().unwrap(), Cmd::StartRecording);
+    }
+
+    #[test]
+    fn a_press_that_cannot_start_is_told_unless_another_key_joined_it() {
+        let noted = |refuse_start: bool, press: &dyn Fn(&Shared)| {
+            let (mut tap, admission, _rx) = harness();
+            let (tx, notes) = std::sync::mpsc::channel();
+            tap.on_note = Box::new(move |note| tx.send(note).unwrap());
+            if refuse_start {
+                admission.release();
+                tap.on_cmd = Box::new(|_, _| false);
+            }
+            press(&tap);
+            assert!(!tap.gesture(false, 900, HeldModifiers::default()));
+            notes.try_iter().collect::<Vec<_>>()
+        };
+        let down = |tap: &Shared| {
+            assert!(!tap.gesture(true, 0, HeldModifiers::default()));
+        };
+        for refuse_start in [false, true] {
+            assert_eq!(noted(refuse_start, &down), [Note::Refused]);
+            let copy = |tap: &Shared| {
+                down(tap);
+                tap.other_key();
+            };
+            assert_eq!(noted(refuse_start, &copy), []);
+        }
     }
 
     #[test]

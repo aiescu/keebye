@@ -195,6 +195,7 @@ pub struct ChordMachine {
     chord: Chord,
     machine: HotkeyMachine,
     held: Held,
+    refused: bool,
 }
 impl ChordMachine {
     pub fn new(chord: Chord, already_down: bool) -> Self {
@@ -202,6 +203,7 @@ impl ChordMachine {
             chord,
             machine: HotkeyMachine::for_chord(),
             held: if already_down { Held::Passed } else { Held::Up },
+            refused: false,
         }
     }
     /// Hold or tap, from the next gesture on (see [`HotkeyMachine::set_trigger`]).
@@ -226,15 +228,16 @@ impl ChordMachine {
                 return self.held == Held::Owned;
             }
             self.held = Held::Passed;
-            if event.repeat
-                || event.alt_graph
-                || event.modifiers != self.chord.modifiers
-                || (!self.machine.is_active() && !armed(false))
-            {
+            if event.repeat || event.alt_graph || event.modifiers != self.chord.modifiers {
+                return false;
+            }
+            if !self.machine.is_active() && !armed(false) {
+                self.refused = true;
                 return false;
             }
             let cmd = self.machine.key_down(event.now_ms);
             if cmd != Cmd::None && !emit(cmd) {
+                self.refused = true;
                 self.machine.escape();
                 return false;
             }
@@ -252,6 +255,12 @@ impl ChordMachine {
             }
             true
         }
+    }
+    /// Whether the last press of the chord could not start a dictation, once.
+    /// It is never a shortcut for something else, so there is no need to wait
+    /// for the release as [`crate::hotkey::Note::Refused`] does.
+    pub fn take_refused(&mut self) -> bool {
+        std::mem::take(&mut self.refused)
     }
     pub fn cancel(&mut self, mut emit: impl FnMut(Cmd) -> bool) -> bool {
         let cmd = self.machine.escape();
@@ -408,6 +417,10 @@ mod tests {
                 down.alt_graph = true;
             }
             assert!(!m.key_event(down, |_| mode != 0, |_| mode != 3));
+            // The chord itself is never a shortcut for something else, so it
+            // is told at once. A press with other modifiers is not the chord.
+            assert_eq!(m.take_refused(), mode == 0 || mode == 3, "{mode}");
+            assert!(!m.take_refused(), "once");
             let mut repeat = event(true, 1000);
             repeat.repeat = true;
             assert!(!m.key_event(repeat, |_| true, |_| panic!("must wait for release")));

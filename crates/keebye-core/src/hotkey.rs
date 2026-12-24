@@ -204,10 +204,25 @@ impl HotkeyMachine {
     }
 
     /// The key went down between gestures and the app in front has it, since
-    /// Keebye cannot dictate now. `modified` as in [`Self::preset_down`]. The
-    /// release still goes to [`Self::key_up`].
+    /// Keebye cannot dictate now. `modified` as in [`Self::preset_down`].
     pub fn pass(&mut self, now_ms: u64, modified: bool) {
         self.passed_at_ms = (!modified).then_some(now_ms);
+    }
+
+    /// The release of such a press. [`Self::key_up`] sees to it as well, for a
+    /// start that was refused.
+    pub fn passed_up(&mut self, now_ms: u64) {
+        let Some(pressed) = self.passed_at_ms.take() else {
+            return;
+        };
+        let held = now_ms.saturating_sub(pressed);
+        let meant = match self.wanted {
+            Trigger::Hold => held >= HOLD_THRESHOLD.as_millis() as u64,
+            Trigger::Tap => held <= TAP_MAX_HOLD.as_millis() as u64,
+        };
+        if meant {
+            self.note = Some(Note::Refused);
+        }
     }
 
     /// The start that the last press asked for was refused.
@@ -259,16 +274,7 @@ impl HotkeyMachine {
     }
 
     pub fn key_up(&mut self, now_ms: u64) -> Cmd {
-        if let Some(pressed) = self.passed_at_ms.take() {
-            let held = now_ms.saturating_sub(pressed);
-            let meant = match self.wanted {
-                Trigger::Hold => held >= HOLD_THRESHOLD.as_millis() as u64,
-                Trigger::Tap => held <= TAP_MAX_HOLD.as_millis() as u64,
-            };
-            if meant {
-                self.note = Some(Note::Refused);
-            }
-        }
+        self.passed_up(now_ms);
         match self.mode {
             Mode::PressedUndecided { modified, chorded } => {
                 if now_ms.saturating_sub(self.pressed_at_ms) >= HOLD_THRESHOLD.as_millis() as u64 {
@@ -849,21 +855,21 @@ mod tests {
         let mut m = HotkeyMachine::new();
         m.pass(0, false);
         assert_eq!(m.take_note(), None);
-        assert_eq!(m.key_up(399), Cmd::None);
+        m.passed_up(399);
         assert_eq!(m.take_note(), None, "a brush against the key");
         m.pass(1_000, false);
-        assert_eq!(m.key_up(1_400), Cmd::None);
+        m.passed_up(1_400);
         assert_eq!(m.take_note(), Some(Note::Refused));
-        assert_eq!(m.key_up(1_500), Cmd::None);
+        m.passed_up(1_500);
         assert_eq!(m.take_note(), None, "once");
 
         // Under the tap trigger a press that would have started one.
         let mut m = tap_machine();
         m.pass(0, false);
-        m.key_up(100);
+        m.passed_up(100);
         assert_eq!(m.take_note(), Some(Note::Refused));
         m.pass(1_000, false);
-        m.key_up(1_601);
+        m.passed_up(1_601);
         assert_eq!(m.take_note(), None);
     }
 
@@ -873,11 +879,11 @@ mod tests {
             // Command-C: held as long as it takes.
             m.pass(0, false);
             assert_eq!(m.other_key(), Cmd::None);
-            m.key_up(500);
+            m.passed_up(500);
             assert_eq!(m.take_note(), None);
             // With Shift or Option already down.
             m.pass(1_000, true);
-            m.key_up(1_500);
+            m.passed_up(1_500);
             assert_eq!(m.take_note(), None);
         }
     }
