@@ -33,33 +33,48 @@ export function monthOf(stats: InsightsStats): MonthNumbers {
 export interface AppCount { name: string; count: number }
 export interface Apps { total: number; apps: AppCount[] }
 
+interface Row { id: number; created_at: number; text: string; target_bundle?: string | null }
 /** `history_list` never gives more at once. */
 const PAGE = 500;
+/** More than anyone dictates between two counts. */
+const NEWEST = 20;
 const MOST = 3;
 
-/** Which apps the dictations of the month went into, the most used first. Of their words nothing is kept. */
-export async function countApps(stats: InsightsStats): Promise<Apps> {
-  const from = localDate(lastMonth(stats).days[0].date).getTime();
-  const seen = new Set<number>(), apps = new Map<string, AppCount & { full: string }>();
-  let total = 0;
-  for (let offset = 0; ; offset += PAGE) {
-    const page = await invoke<Array<{ id: number; created_at: number; text: string; target_bundle?: string | null }>>("history_list", { limit: PAGE, offset });
-    for (const { id, created_at, text, target_bundle } of page) {
+/**
+ * Which apps the dictations of the month went into, the most used first. A very
+ * full month is long to read, so the counter keeps when each one was and where
+ * it went, never its words, and later reads only what is new.
+ */
+export function appCounter(): (stats: InsightsStats, again?: boolean) => Promise<Apps> {
+  let kept = new Map<number, { at: number; command: boolean; bundle: string }>();
+  const read = async (from: number, before: typeof kept): Promise<typeof kept> => {
+    const found: typeof kept = new Map(), limit = before.size ? NEWEST : PAGE;
+    for (let offset = 0; ; offset += limit) {
+      const page = await invoke<Row[]>("history_list", { limit, offset });
       // One saved meanwhile moves the last row of a page to the top of the next.
-      if (seen.has(id) || created_at < from || text.startsWith("[command] ")) continue;
-      seen.add(id);
-      total++;
-      const { key, ...called } = appCounted(target_bundle ?? "");
+      for (const row of page) found.set(row.id, { at: row.created_at, command: row.text.startsWith("[command] "), bundle: row.target_bundle ?? "" });
+      if (page.length < limit || page.some(row => before.has(row.id) || row.created_at < from)) break;
+    }
+    return new Map([...found, ...before].filter(([, { at }]) => !(at < from)));
+  };
+  const dictations = () => [...kept.values()].filter(({ command }) => !command);
+  return async (stats, again = false) => {
+    const month = lastMonth(stats), from = localDate(month.days[0].date).getTime(), before = again ? new Map() : kept;
+    kept = await read(from, before);
+    // The numbers know how many there are. If they do not agree, one was deleted.
+    if (before.size && dictations().length !== month.dictations) kept = await read(from, new Map());
+    const apps = new Map<string, AppCount & { full: string }>();
+    for (const { bundle } of dictations()) {
+      const { key, ...called } = appCounted(bundle);
       if (!key) continue;
       const app = apps.get(key) ?? { ...called, count: 0 };
       app.count++;
       apps.set(key, app);
     }
-    if (page.length < PAGE || page[PAGE - 1].created_at < from) break;
-  }
-  const most = [...apps.values()].sort((a, b) => b.count - a.count).slice(0, MOST);
-  const shared = (name: string) => most.filter(app => app.name === name).length > 1;
-  return { total, apps: most.map(({ name, full, count }) => ({ name: shared(name) ? full : name, count })) };
+    const most = [...apps.values()].sort((a, b) => b.count - a.count).slice(0, MOST);
+    const shared = (name: string) => most.filter(app => app.name === name).length > 1;
+    return { total: dictations().length, apps: most.map(({ name, full, count }) => ({ name: shared(name) ? full : name, count })) };
+  };
 }
 
 export function shareText(count: number, total: number): string {

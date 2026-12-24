@@ -5,7 +5,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { countApps, enough, plural, renderMonth, renderStart, uncounted } from "./account-month";
+import { appCounter, enough, plural, renderMonth, renderStart, uncounted } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, lastMonth, readStats, type InsightsStats } from "./insights";
 import { prefersMotion } from "./motion";
@@ -270,14 +270,15 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let counts = 0;
   /** Until it is known what stands below the card, nothing there is seen, so that nothing seen ever moves. */
   const wait = (waiting: boolean) => { byId("panel-account").toggleAttribute("data-waiting", waiting); };
-  const count = async () => {
+  const count = async (opened: boolean) => {
     const late = setTimeout(wait, 600, false);
-    await countUp();
+    await countUp(opened);
     clearTimeout(late);
     wait(false);
   };
   const taught = () => invoke<Settings>("get_settings").catch(() => null);
-  const countUp = async () => {
+  const countApps = appCounter();
+  const countUp = async (opened: boolean) => {
     const request = ++counts;
     if (!auth?.authenticated) {
       const saved = await invoke<unknown[]>("history_list", { limit: 1, offset: 0 }).catch(() => null);
@@ -291,7 +292,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
     const settings = await taught();
-    const apps = stats && enough(stats) ? await countApps(stats).catch(() => null) : null;
+    const apps = stats && enough(stats) ? await countApps(stats, opened).catch(() => null) : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
     history = state;
@@ -310,7 +311,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("dictionary-row", !enough(stats) || byId("month-apps").hidden);
   };
   /** For news while the page is on the screen. Opening it counts anyway. */
-  const countShown = () => { if (!byId("panel-account").hidden) void count(); };
+  const countShown = () => { if (!byId("panel-account").hidden) void count(false); };
   const drawMonth = (month: number[]) => {
     const drawn = JSON.stringify(month), host = byId("account-wave");
     if (host.dataset.drawn === drawn) return;
@@ -388,7 +389,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },
-    opened() { said = null; draw(); void count(); void refresh().catch(() => { /* What is known stays on the page. */ }); askToLeave(false); },
+    opened() { said = null; draw(); void count(true); void refresh().catch(() => { /* What is known stays on the page. */ }); askToLeave(false); },
     paymentDue: next => !!known && known.action === "update_payment" && knownFor === next.session_revision && next.authenticated,
     wire() {
       silence();

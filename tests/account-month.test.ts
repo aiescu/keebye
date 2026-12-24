@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { countApps, monthOf, shareText } from "../src/account-month";
+import { appCounter, monthOf, shareText } from "../src/account-month";
 import { savedMinutes, todayStats } from "../src/dashboard";
 import type { InsightsStats } from "../src/insights";
 
@@ -38,6 +38,7 @@ test("only the last 30 days count, and a month of silence has no best day", () =
 
 /** Saved dictations, the newest first, one a minute. */
 const said = (...bundles: Array<string | null>) => bundles.map((target_bundle, i) => ({ id: 1000 - i, created_at: NOW.getTime() - i * 60_000, text: "Good morning", target_bundle }));
+const countApps = (month: InsightsStats) => appCounter()(month);
 const THIRTY = stats({ days: counted(Array(30).fill(5)) });
 
 test("the apps are counted by the name people know, over every page of history", async () => {
@@ -59,6 +60,28 @@ test("only dictations of the 30 days on the page are counted, and none after the
   const month = stats({ days: counted(Array(31).fill(5)) });
   expect(await countApps(month)).toEqual({ total: 500, apps: [{ name: "Mail", count: 499 }, { name: "Notes", count: 1 }] });
   expect(ipc.invoke).toHaveBeenCalledTimes(2);
+});
+
+test("a new dictation is added without reading the month again, unless something is missing from it", async () => {
+  let rows = said(...Array(1300).fill("com.apple.mail"));
+  ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => rows.slice(offset, offset + limit));
+  const reads = () => ipc.invoke.mock.calls.splice(0).map(([, { limit, offset }]) => `${limit} from ${offset}`);
+  /** What Insights counts: it knows how many there should be. */
+  const month = () => { const days = counted(Array(30).fill(5)); days[29].dictations = rows.length - 58; return stats({ days }); };
+  const count = appCounter();
+  expect((await count(month())).total).toBe(1300);
+  expect(reads()).toEqual(["500 from 0", "500 from 500", "500 from 1000"]);
+  rows = [{ id: 2001, created_at: NOW.getTime() + 2, text: "New", target_bundle: "com.apple.notes" }, { id: 2000, created_at: NOW.getTime() + 1, text: "[command] send", target_bundle: "com.apple.notes" }, ...rows];
+  const day = month(); day.days[29].dictations--;
+  expect(await count(day)).toEqual({ total: 1301, apps: [{ name: "Mail", count: 1300 }, { name: "Notes", count: 1 }] });
+  expect(reads()).toEqual(["20 from 0"]);
+  // One was deleted, and nobody says which.
+  rows = said(...Array(1299).fill("com.apple.mail"));
+  expect(await count(month())).toEqual({ total: 1299, apps: [{ name: "Mail", count: 1299 }] });
+  expect(reads()).toEqual(["20 from 0", "500 from 0", "500 from 500", "500 from 1000"]);
+  // Whoever opens the page gets a new count in any case.
+  await count(month(), true);
+  expect(reads()).toEqual(["500 from 0", "500 from 500", "500 from 1000"]);
 });
 
 test("an app is never given a name that says nothing, and two apps are never counted as one", async () => {
