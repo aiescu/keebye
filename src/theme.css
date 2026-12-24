@@ -30,6 +30,10 @@
   --surface: #d0e2f808;
   --hover: #d0e2f812;
   --hairline: #d0e2f816;
+  --nav-home: #d0e2f808;
+  --nav-home-edge: #d0e2f818;
+  --nav-factory: #d0e2f810;
+  --nav-factory-edge: #d0e2f834;
   --track: #70829a;
   --switch-on: var(--accent);
   --switch-knob: var(--accent-ink);
@@ -103,6 +107,10 @@
     --surface: #31559708;
     --hover: #31559712;
     --hairline: #31497523;
+    --nav-home: #ffffff59;
+    --nav-home-edge: #31497521;
+    --nav-factory: #ffffffc2;
+    --nav-factory-edge: #3149753d;
     --track: #8d9cb6;
     --switch-on: #3478e5;
     --switch-knob: #fff;

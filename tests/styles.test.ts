@@ -200,6 +200,18 @@ test("in a narrow window no wave lies behind the controls at the top of Home", (
   const css = read("settings.css");
   expect(rule(css.slice(css.indexOf("@media (max-width: 700px)")), ".home-head::before")).toContain("display: none");
 });
+test("in the sidebar only Home and the Factory stand in a field, and that of the Factory is stronger", () => {
+  const css = read("settings.css"), theme = read("theme.css");
+  // The chosen page keeps its marker, so the field of Home gives way to it.
+  const home = rule(css, '#tab-home:not([aria-selected="true"]) {'), factory = rule(css, "#open-factory {");
+  expect(home).toContain("background: var(--nav-home)");
+  expect(factory).toContain("background: var(--nav-factory)");
+  expect(rule(css, "#tab-home {")).toContain("box-shadow: inset 0 0 0 1px var(--nav-home-edge)");
+  expect(factory).toContain("box-shadow: inset 0 0 0 1px var(--nav-factory-edge)");
+  // By night and by day.
+  for (const name of ["home", "home-edge", "factory", "factory-edge"]) expect(theme.match(new RegExp(`--nav-${name}: `, "g")), name).toHaveLength(2);
+  expect(factory).toContain("color: var(--ink)");
+});
 test("the pill rises from below, sinks again and is not there in between", () => {
   const css = read("pill.css");
   const block = (text: string, selector: string) => text.split(`${selector} {`)[1]?.split("}")[0] ?? "";
