@@ -45,12 +45,26 @@ test("the names in the sidebar are cut by its edge and never squeezed", () => {
   expect(px(".upgrade-card", "width")).toBe(wide - 2 * px(".sidebar-body", "padding", 1));
 });
 
+test("folded, the number stands in the corner of the Factory's field and leaves its icon free", () => {
+  const folded = `${FOLDED} .nav-badge`, icon = px(".tabs button .glyph, .refer-open .glyph", "width");
+  const row = px(`${FOLDED} .sidebar`, "width") - 2 * px(".sidebar-body", "padding", 1), end = px(".tabs button, .refer-open", "padding", 1) + icon;
+  const [top, right, wide, tall, size, side] = ["top", "right", "min-width", "height", "font-size", "padding"].map(name => px(folded, name, name === "padding" ? 1 : 0));
+  // One figure stands beside the icon. The field cuts what lies outside of it, so the number stays inside.
+  expect(row - right - wide).toBeGreaterThanOrEqual(end);
+  expect(Math.min(top, right)).toBeGreaterThanOrEqual(1);
+  expect(wide).toBe(tall);
+  // Two of them, each .65 of their size wide, come over a corner of it: no more than a tenth.
+  const over = (end - (row - right - 2 * .65 * size - 2 * side)) * (top + tall - (px(".tabs button, .refer-open", "height") - icon) / 2);
+  expect(over / icon ** 2).toBeLessThan(.1);
+  expect(size).toBeGreaterThanOrEqual(10);
+});
+
 test("the edge of the sidebar, the page and all that goes with them move on one clock", () => {
   // The page takes what the sidebar leaves, so its text runs along with the edge.
   expect(value(".page", "grid-template-columns")).toBe("auto minmax(0, 1fr)");
-  const moving = { ".sidebar": ["width"], "#context-title": ["margin-left"], ".nav-badge": ["top", "right"] };
+  const moving = { ".sidebar": ["width"], "#context-title": ["margin-left"], ".nav-badge": ["top", "right", "min-width", "height", "padding", "font-size"] };
   for (const [name, properties] of Object.entries(moving))
-    for (const property of properties) expect(value(`body[data-animate-sidebar] ${name}`, "transition"), name).toContain(`${property} var(--t-4) var(--ease-fold)`);
+    for (const property of properties) expect(value(`body[data-animate-sidebar] ${name}`, "transition").split(", "), name).toContain(`${property} var(--t-4) var(--ease-fold)`);
   const [, time] = /--t-4: (\d+)ms/.exec(theme)!, [, start, end] = /--ease-fold: cubic-bezier\([\d.]+, ([\d.]+), [\d.]+, ([\d.]+)\)/.exec(theme)!;
   expect(Number(time)).toBeGreaterThanOrEqual(260);
   expect(Number(time)).toBeLessThanOrEqual(320);

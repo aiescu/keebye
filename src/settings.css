@@ -90,13 +90,13 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 
 body[data-collapsed="true"] .sidebar { width: 72px; }
 @media (min-width: 701px) { body[data-collapsed="true"] #context-title { margin-left: 30px; } }
-body[data-collapsed="true"] .nav-badge { top: 3px; right: 3px; }
+body[data-collapsed="true"] .nav-badge { top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 3px; font-size: 10px; }
 body[data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { opacity: 0; visibility: hidden; }
 /* A click moves the edge, and the page takes what it leaves, so its words run along. All of it is on one clock, and a
    second click turns it around where it is. A saved state and a new window size are there at once (dashboard.ts). */
 body[data-animate-sidebar] .sidebar { transition: width var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] #context-title { transition: margin-left var(--t-4) var(--ease-fold); }
-body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fold), right var(--t-4) var(--ease-fold); }
+body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fold), right var(--t-4) var(--ease-fold), min-width var(--t-4) var(--ease-fold), height var(--t-4) var(--ease-fold), padding var(--t-4) var(--ease-fold), font-size var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 180ms linear 90ms, visibility 0s; }
 body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 200ms linear, visibility 0s 200ms; }
 .account-copy strong { font-weight: 650; }
