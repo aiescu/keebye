@@ -236,6 +236,12 @@ test("what stands under the text of a hurdle keeps its own margins, and the last
   expect(css).not.toContain(".kee-hello p {");
   expect(rule(css, '.kee:is([data-view="none"], [data-view="blocked"]) .kee-foot {')).toContain("calc(var(--hare) + var(--beside))");
 });
+test("a long folder name gives way to the button that sends", () => {
+  const css = read("chat.css"), line = readFileSync("terminals.html", "utf8").split('class="kee-go"')[1].split("</div>")[0];
+  for (const id of ["kee-with", "kee-held-go", "kee-send", "kee-stop"]) expect(line).toContain(`id="${id}"`);
+  expect(rule(css, ".kee-go {")).toMatch(/flex: none;.*margin-left: auto/);
+  expect(rule(css, ".kee-where {")).toContain("min-width: 0");
+});
 test("the pill rises from below, sinks again and is not there in between", () => {
   const css = read("pill.css");
   const block = (text: string, selector: string) => text.split(`${selector} {`)[1]?.split("}")[0] ?? "";

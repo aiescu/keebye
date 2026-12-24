@@ -46,11 +46,15 @@ button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
 .kee-unkept { margin: 0 18px 10px; color: var(--muted); font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
 /* Without Pro an open chat can be read, and this stands where one would write. */
 .kee-held { margin: 0; padding: 14px 18px 6px; font-size: 14px; line-height: 1.5; cursor: default; }
-.kee-line button.kee-held-go { min-height: 32px; margin: 0 4px 0 auto; padding: 3px 14px; border-radius: 999px; font-size: 13px; }
+.kee-line button.kee-held-go { min-height: 32px; margin: 0 4px 0 0; padding: 3px 14px; border-radius: 999px; font-size: 13px; }
 .kee-field textarea { display: block; width: 100%; min-height: 88px; max-height: 38vh; padding: 16px 18px 6px; border: 0; border-radius: 16px 16px 0 0; background: none; color: var(--ink); font-size: 15.5px; line-height: 1.55; resize: none; }
 .kee-field textarea:is(:focus, :focus-visible) { border: 0; outline: none; box-shadow: none; }
 .kee-field textarea::placeholder { color: var(--faint); }
 .kee-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px 8px 8px 9px; }
+/* A long name gives way, so what one presses keeps its corner. */
+.kee-where { flex: 1 1 240px; display: flex; align-items: center; gap: 2px; min-width: 0; }
+.kee-where > :is(button, #kee-access-pick) { flex: none; }
+.kee-go { flex: none; display: flex; align-items: center; margin-left: auto; }
 .kee-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; height: 30px; padding: 0 8px 0 9px; border-radius: 8px; color: var(--ink); font-size: 13px; font-weight: 550; }
 .kee-pick:hover { background: var(--hover); }
 .kee-pick > span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -60,7 +64,7 @@ button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
 .kee-pick:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 0; }
 .kee-place { max-width: 220px; padding: 0 9px; overflow: hidden; color: var(--muted); font-size: 13px; line-height: 30px; text-overflow: ellipsis; white-space: nowrap; }
 .kee-line button.quiet { min-height: 30px; padding: 2px 9px; border-radius: 8px; font-size: 13px; }
-.kee-line button.kee-with { margin-left: auto; color: var(--faint); font-weight: 450; }
+.kee-line button.kee-with { color: var(--faint); font-weight: 450; }
 button.kee-send { display: grid; place-items: center; flex: none; width: 34px; height: 34px; min-height: 0; margin-left: 6px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
 button.kee-send:hover:not(:disabled) { border: 0; background: var(--accent-strong); }
 button.kee-send:disabled { opacity: 1; background: var(--hover); color: var(--faint); }

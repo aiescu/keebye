@@ -59,14 +59,18 @@
               <p id="kee-held" class="kee-held" role="status" hidden></p>
               <textarea id="kee-input" dir="auto" rows="1" aria-describedby="kee-problem"></textarea>
               <div class="kee-line">
+                <span class="kee-where">
                 <span id="kee-place" class="kee-place" hidden></span>
                 <span id="kee-folder-pick" class="kee-pick"><span id="kee-folder-name" aria-hidden="true"></span><select id="kee-folder" aria-label="Folder"></select></span>
                 <button type="button" id="kee-browse" class="quiet" data-hover="Choose another folder on this computer">Browse…</button>
                 <span id="kee-access-pick" class="kee-pick"><span id="kee-access-name" aria-hidden="true"></span><select id="kee-access" aria-label="What Kee may do there"><option value="read">Only look</option><option value="edit">May change files</option></select></span>
+                </span>
+                <span class="kee-go">
                 <button type="button" id="kee-with" class="quiet kee-with" aria-haspopup="dialog"></button>
                 <button type="button" id="kee-held-go" class="kee-held-go" hidden></button>
                 <button type="submit" id="kee-send" class="kee-send" aria-label="Send" data-hover="Send (Return). Shift and Return begin a new line."><span class="glyph g-arrow-forward" aria-hidden="true"></span></button>
                 <button type="button" id="kee-stop" class="kee-send" aria-label="Stop" data-hover="Stops the work. What is there already stays." hidden><span class="stop-mark" aria-hidden="true"></span></button>
+                </span>
               </div>
             </div>
             <p id="kee-forever" class="kee-forever" role="status" hidden></p>
