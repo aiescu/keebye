@@ -281,6 +281,15 @@ test("signed out, search does not offer the account row that is hidden", async (
   expect(el("search-results").textContent).toBe("No setting by that name.");
 });
 
+test("search finds the Factory before what is only about it, in the order of the sidebar", async () => {
+  await boot();
+  const search = el("dashboard-search");
+  search.value = "factory"; search.dispatchEvent(new Event("input", { bubbles: true }));
+  const found = [...document.querySelectorAll("#search-results li")].map(option => [...option.children].map(part => part.textContent));
+  expect(found[0]).toEqual(["Factory", "Own window"]);
+  expect(found.map(([title]) => title)).toContain("Draft shortcut");
+});
+
 test("every search result moves the keyboard to the setting it names", async () => {
   // On Free, some rows start with a locked switch.
   replies.auth_get_state = () => auth("free", FREE);

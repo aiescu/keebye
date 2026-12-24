@@ -13,6 +13,8 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, 
 
 function entries(): Entry[] {
   const list: Entry[] = [];
+  // The Factory has a window of its own. Its entry stands in the sidebar of this one.
+  list.push({ title: "Factory", alias: "coding tasks agents review", text: "terminals claude code codex crew", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
   // Only public destination names. Never index a draft, job or project.
   for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
     const radio = label.querySelector("input");
@@ -26,8 +28,6 @@ function entries(): Entry[] {
   list.push({ title: "Draft shortcut", alias: "factory shortcut", text: keys, page: "factory", pageLabel: "Drafts", target: document.getElementById("draft-quick")! });
   list.push({ title: "Your plan", text: "account billing payment price upgrade pro free", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
   list.push({ title: "Invite friends", text: "share recommend link message mail", page: "invite", pageLabel: "Invite friends", target: document.getElementById("invite-text")! });
-  // The Factory has a window of its own. Its entry stands in the sidebar of this one.
-  list.push({ title: "Factory", alias: "coding tasks agents review", text: "terminals claude code codex crew", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
