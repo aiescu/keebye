@@ -109,20 +109,20 @@
             </div>
             <div class="features-card">
               <div class="feature-list" role="tablist group" aria-labelledby="features-title" aria-orientation="vertical">
-                <button type="button" id="feature-kee" role="tab button" aria-controls="feature-kee-panel" aria-selected="true" data-hover="Plays how a chat with Kee goes"><span class="feature-name">Ask Kee</span><span class="feature-pro" hidden>Pro</span></button>
-                <button type="button" id="feature-agents" role="tab button" aria-controls="feature-agents-panel" aria-selected="false" tabindex="-1" data-hover="Plays how you answer one of several agents"><span class="feature-name">Run several agents</span><span class="feature-pro" hidden>Pro</span></button>
-                <button type="button" id="feature-draft" role="tab button" aria-controls="feature-draft-panel" aria-selected="false" tabindex="-1" data-hover="Plays how the second shortcut takes your words to another app"><span class="feature-name" id="home-talk-title">Draft by voice</span></button>
-                <button type="button" id="feature-name" role="tab button" aria-controls="feature-name-panel" aria-selected="false" tabindex="-1" data-hover="Plays how a misheard name is replaced"><span class="feature-name">Teach it a name</span></button>
-                <button type="button" id="feature-text" role="tab button" aria-controls="feature-text-panel" aria-selected="false" tabindex="-1" data-hover="Plays how a short phrase becomes a longer text"><span class="feature-name">Insert a saved text</span></button>
+                <button type="button" id="feature-kee" role="tab button" aria-controls="feature-kee-panel" aria-describedby="feature-kee-text" aria-selected="true" data-hover="Plays how a chat with Kee goes"><span class="feature-name">Ask Kee</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-agents" role="tab button" aria-controls="feature-agents-panel" aria-describedby="feature-agents-text" aria-selected="false" tabindex="-1" data-hover="Plays how you answer one of several agents"><span class="feature-name">Run several agents</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-draft" role="tab button" aria-controls="feature-draft-panel" aria-describedby="home-talk-text" aria-selected="false" tabindex="-1" data-hover="Plays how the second shortcut takes your words to another app"><span class="feature-name" id="home-talk-title">Draft by voice</span></button>
+                <button type="button" id="feature-name" role="tab button" aria-controls="feature-name-panel" aria-describedby="feature-name-text" aria-selected="false" tabindex="-1" data-hover="Plays how a misheard name is replaced"><span class="feature-name">Teach it a name</span></button>
+                <button type="button" id="feature-text" role="tab button" aria-controls="feature-text-panel" aria-describedby="feature-text-text" aria-selected="false" tabindex="-1" data-hover="Plays how a short phrase becomes a longer text"><span class="feature-name">Insert a saved text</span></button>
               </div>
               <div id="feature-kee-panel" class="feature" role="tabpanel group" aria-labelledby="feature-kee">
                 <div class="feature-stage" aria-hidden="true"></div>
-                <p>Say or write what you need. Kee answers with the Claude Code or Codex you already have.</p>
+                <p id="feature-kee-text">Say or write what you need. Kee answers with the Claude Code or Codex you already have.</p>
                 <button type="button" class="pill-button" data-open-factory data-hover="Opens the Factory. If terminals stand in front there, New chat brings you to Kee.">Open the Factory</button>
               </div>
               <div id="feature-agents-panel" class="feature" role="tabpanel group" aria-labelledby="feature-agents" hidden>
                 <div class="feature-stage" aria-hidden="true"></div>
-                <p>Up to nine terminals side by side. Click the one that needs you and answer by voice.</p>
+                <p id="feature-agents-text">Up to nine terminals side by side. Click the one that needs you and answer by voice.</p>
                 <button type="button" class="pill-button" data-open-factory data-hover="Opens the window with your terminals and tasks">Open the Factory</button>
               </div>
               <div id="feature-draft-panel" class="feature" role="tabpanel group" aria-labelledby="feature-draft" hidden>
@@ -132,12 +132,12 @@
               </div>
               <div id="feature-name-panel" class="feature" role="tabpanel group" aria-labelledby="feature-name" hidden>
                 <div class="feature-stage" aria-hidden="true"></div>
-                <p>Enter what Keebye heard and how the name is spelled. From then on it swaps one for the other.</p>
+                <p id="feature-name-text">Enter what Keebye heard and how the name is spelled. From then on it swaps one for the other.</p>
                 <button type="button" class="pill-button" data-navigate="dictionary" data-focus="dict-from" data-hover="Opens the dictionary at a new word">Add a name</button>
               </div>
               <div id="feature-text-panel" class="feature" role="tabpanel group" aria-labelledby="feature-text" hidden>
                 <div class="feature-stage" aria-hidden="true"></div>
-                <p>Save a text under a short phrase. Say only the phrase, and the whole text lands at your cursor.</p>
+                <p id="feature-text-text">Save a text under a short phrase. Say only the phrase, and the whole text lands at your cursor.</p>
                 <button type="button" class="pill-button" data-navigate="dictionary" data-focus="snippet-trigger" data-hover="Opens the dictionary at a new voice snippet">Add a snippet</button>
               </div>
             </div>

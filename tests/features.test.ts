@@ -74,6 +74,14 @@ test("a screen reader finds a list of tabs, and what is written for pages does n
   expect(document.querySelector('#features :is([role="tablist"], [role="tab"], [role="tabpanel"])')).toBeNull();
 });
 
+test("a screen reader hears the sentence of a line with its name, because it cannot see the stage", () => {
+  for (const tab of tabs()) {
+    const sentence = el(tab.getAttribute("aria-describedby")!);
+    expect(sentence.parentElement, tab.id).toBe(el(tab.getAttribute("aria-controls")!));
+    expect(sentence.textContent, tab.id).toMatch(/\.$/);
+  }
+});
+
 test("a click or an arrow chooses one line, and only its scene is there", () => {
   features.wireFeatures(report);
   expect(chosen()).toEqual(["feature-kee"]);
