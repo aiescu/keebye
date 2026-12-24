@@ -140,6 +140,8 @@ export function wireField(owner: FieldOwner): Field {
 
   return {
     draw(chat, name, works, blocked) {
+      // Asked before anything is hidden: a field that is hidden has already lost the keyboard.
+      const at = document.activeElement;
       // The next chat may only look, whatever the last one could do.
       if (open?.id !== chat?.id) access.value = "read";
       open = chat;
@@ -157,7 +159,7 @@ export function wireField(owner: FieldOwner): Field {
       if (agent) describe(el("kee-with"), `${name} works with ${AGENTS[agent]}. Name and notes`, `Give ${name} a name and notes, or let another agent do the work`);
       input.placeholder = chat ? `Message to ${name}` : "Ask a question or describe the work";
       input.setAttribute("aria-label", `Message to ${name}`);
-      const busy = chat?.state === "working", at = document.activeElement;
+      const busy = chat?.state === "working";
       send.hidden = busy || !!blocked;
       stop.hidden = !busy;
       if ([input, send, stop].some(one => one === at && one.hidden)) focus();

@@ -428,6 +428,17 @@ test("when Pro ends while a chat works, it can still be read and stopped, but no
   expect([$("#kee-held").hidden, field().hidden, field().value, $("#kee-send").hidden]).toEqual([true, false, "And then the other page", false]);
 });
 
+test("when Pro ends while the cursor is in the field, the keyboard goes to what one can do about it", async () => {
+  await working();
+  // In a browser a field that is hidden loses the keyboard at once.
+  Object.defineProperty(field(), "hidden", { get() { return this.hasAttribute("hidden"); }, set(on) { this.toggleAttribute("hidden", on); if (on) this.blur(); } });
+  field().focus();
+  app.kee.setup.blocked = NO_PRO;
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  expect(document.activeElement).toBe(named("See plans"));
+});
+
 test("without Pro a chat opens from the list, and can be renamed and deleted", async () => {
   app.kee.add([{ kind: "you", text: "Hello" }, { kind: "agent", text: "Good morning.", done: true }], { title: "Hello", keepGoing: true });
   Object.assign(app.kee.setup, { blocked: { why: "paused", text: "Keebye Pro is paused." } });
