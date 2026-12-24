@@ -624,13 +624,15 @@ fn a_chat_needs_the_person_until_they_have_looked() {
     let id = desk.send(stage.message("Fix the label")).unwrap().0.id;
     assert_eq!(stage.stood(&id), Some(RunState::Working));
     until("asks", || stage.stood(&id) == Some(RunState::NeedsYou));
+    assert!(!row(&desk, &id).seen);
     // Still so after a restart, and nobody has to open the page for it.
     let later = stage.desk();
     later.follow(stage.who.lock().unwrap().as_ref());
     assert_eq!(stage.stood(&id), Some(RunState::NeedsYou));
     assert_eq!(later.chat(&id).unwrap().0.state, State::Needs);
     assert_eq!(stage.stood(&id), Some(RunState::Resting));
-    assert_eq!(row(&stage.desk(), &id).state, State::Needs);
+    let kept = row(&stage.desk(), &id);
+    assert_eq!((kept.state, kept.seen), (State::Needs, true));
     later.delete(&id).unwrap();
     assert_eq!(stage.stood(&id), None);
 }

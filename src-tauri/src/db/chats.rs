@@ -187,10 +187,10 @@ mod tests {
                 updated_at: "2026-12-24T09:00:00Z".into(),
                 keep_going: false,
                 retry_at: None,
+                seen: true,
             },
             session: None,
             told: None,
-            unseen: false,
         }
     }
 

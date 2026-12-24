@@ -117,8 +117,8 @@ pub(super) struct Chat {
     pub tries: Tries,
     /// The limit at which it stands.
     pub limit: Option<Limit>,
-    /// The row that the page knows, and whether it was unseen.
-    told: Option<(Row, bool)>,
+    /// The row that the page knows.
+    told: Option<Row>,
 }
 
 /// Something goes on in a chat.
@@ -133,7 +133,7 @@ pub(super) struct Work {
 impl Chat {
     fn new(head: Head, log: Option<Log>) -> Self {
         Self {
-            told: Some((head.row.clone(), head.unseen)),
+            told: Some(head.row.clone()),
             head,
             log,
             work: None,
@@ -157,8 +157,7 @@ impl Chat {
         let row = &self.head.row;
         let last = self.log.as_ref().and_then(|log| log.items().last());
         let asks = matches!(last, Some(Item::Agent { .. }));
-        let unseen = self.head.unseen;
-        let (standing, line) = of_chat(row, asks, unseen, now.unix, now.utc_offset);
+        let (standing, line) = of_chat(row, asks, now.unix, now.utc_offset);
         let project = row.project.as_ref().map(|project| project.name.clone());
         Report {
             id: row.id.clone(),
@@ -466,11 +465,10 @@ impl Desk {
             }
             let items = chat.log.as_mut().map(Log::take_changed);
             let items = items.unwrap_or_default();
-            let stands = Some((chat.head.row.clone(), chat.head.unseen));
-            if items.is_empty() && chat.told == stands {
+            if items.is_empty() && chat.told.as_ref() == Some(&chat.head.row) {
                 return false;
             }
-            chat.told = stands;
+            chat.told = Some(chat.head.row.clone());
             let report = chat.report(&name, &now);
             Told::Chat(Box::new(chat.head.row.clone()), items, report)
         };
@@ -495,15 +493,15 @@ impl Desk {
 
     /// A chat to look at. An answer that was new is not new any more.
     pub fn chat(&self, id: &str) -> Result<(Row, Vec<Item>), String> {
-        let (seen, chat) = self.open_chat(id, |chat, _| {
-            let seen = std::mem::take(&mut chat.head.unseen);
+        let (news, chat) = self.open_chat(id, |chat, _| {
+            let news = !std::mem::replace(&mut chat.head.row.seen, true);
             if chat.head.row.state == State::Ready {
                 chat.head.row.state = State::Resting;
             }
             let items = chat.log().items().to_vec();
-            Ok((seen, (chat.head.row.clone(), items)))
+            Ok((news, (chat.head.row.clone(), items)))
         })?;
-        if seen {
+        if news {
             self.publish_and_save(id);
         }
         Ok(chat)
@@ -537,12 +535,12 @@ impl Desk {
                     updated_at: String::new(),
                     keep_going: false,
                     retry_at: None,
+                    seen: true,
                 };
                 let head = Head {
                     row,
                     session: None,
                     told: None,
-                    unseen: false,
                 };
                 (id, Some(Chat::new(head, Some(Log::default()))))
             }
@@ -594,7 +592,7 @@ impl Desk {
                 cancel: None,
                 waits,
             });
-            chat.head.unseen = false;
+            chat.head.row.seen = true;
             if !waits {
                 chat.log().retire_actions();
                 chat.log().think();
@@ -663,7 +661,7 @@ impl Desk {
                 other,
             };
             chat.stand(|log| after(log, end, next, who, &now));
-            chat.head.unseen = !in_front;
+            chat.head.row.seen = in_front;
             if in_front && chat.head.row.state == State::Ready {
                 chat.head.row.state = State::Resting;
             }

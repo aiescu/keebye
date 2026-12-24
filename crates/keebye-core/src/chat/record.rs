@@ -32,6 +32,14 @@ pub struct Row {
     pub keep_going: bool,
     /// When it goes on by itself.
     pub retry_at: Option<String>,
+    /// The person has had it in front of them since its last turn ended. Until
+    /// then a chat that needs them says so.
+    #[serde(default = "yes")]
+    pub seen: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Every ID of a chat begins with this, so that a notice can tell it from a
@@ -65,9 +73,6 @@ pub struct Head {
     /// A mark of what the agent was told last in it.
     #[serde(default)]
     pub told: Option<String>,
-    /// Something in it waits for the eyes of the person.
-    #[serde(default)]
-    pub unseen: bool,
 }
 
 impl Head {
@@ -114,10 +119,10 @@ mod tests {
                 updated_at: "2026-12-24T09:00:00Z".into(),
                 keep_going: true,
                 retry_at: None,
+                seen: false,
             },
             session: Some("0f7c2f5e-6a3b-4c1d-9e8f-1a2b3c4d5e6f".into()),
             told: None,
-            unseen: false,
         }
     }
 
@@ -128,10 +133,14 @@ mod tests {
             "project": {"id": "/code/site", "name": "site", "path": "~/code/site"},
             "works": "claude", "access": "read", "state": "working", "line": "Reading a.css",
             "updatedAt": "2026-12-24T09:00:00Z", "keepGoing": true, "retryAt": null,
+            "seen": false,
         });
         assert_eq!(serde_json::to_value(head().row).unwrap(), sent);
         let kept = serde_json::to_string(&head()).unwrap();
         assert_eq!(serde_json::from_str::<Head>(&kept).unwrap(), head());
+        // One that was kept without it asks for nobody.
+        let old = kept.replace(r#","seen":false"#, "");
+        assert!(serde_json::from_str::<Head>(&old).unwrap().row.seen);
     }
 
     #[test]

@@ -423,14 +423,8 @@ pub fn of_task(job: &Job, unix: i64, utc_offset: i32) -> (Standing, Option<Strin
 /// The same for a chat. `asks`: the last word in it is a question of the agent.
 ///
 /// A person can leave a chat without an answer, and it stays on the list for as
-/// long as they like. So it needs them only until they have seen it (`unseen`).
-pub fn of_chat(
-    row: &Row,
-    asks: bool,
-    unseen: bool,
-    unix: i64,
-    utc_offset: i32,
-) -> (Standing, Option<String>) {
+/// long as they like. So it needs them only until they have seen it.
+pub fn of_chat(row: &Row, asks: bool, unix: i64, utc_offset: i32) -> (Standing, Option<String>) {
     let line = Some(row.line.clone()).filter(|line| !line.is_empty());
     match row.state {
         State::Working => (RunState::Working.into(), line),
@@ -439,7 +433,7 @@ pub fn of_chat(
             let line = continues(until, unix, utc_offset);
             (Standing::waits(until), Some(line))
         }
-        _ if !unseen => (RunState::Resting.into(), line),
+        _ if row.seen => (RunState::Resting.into(), line),
         State::Limit => (Standing::needs(Why::Limit), line),
         State::Needs if asks => (Standing::needs(Why::Question), line),
         State::Needs => (Standing::needs(Why::Other), line),
@@ -1079,35 +1073,40 @@ mod tests {
             updated_at: String::new(),
             keep_going: false,
             retry_at: retry_at.map(Into::into),
+            seen: false,
         };
-        let of = |row: &Row, asks, unseen| {
-            let (standing, line) = of_chat(row, asks, unseen, 1_797_940_800, 0);
+        let of = |row: &Row, asks, seen| {
+            let row = Row {
+                seen,
+                ..row.clone()
+            };
+            let (standing, line) = of_chat(&row, asks, 1_797_940_800, 0);
             (standing.state, standing.why, line.unwrap_or_default())
         };
         let asks = row(State::Needs, "Which one?", None);
         let question = |state, why| (state, why, "Which one?".to_owned());
         assert_eq!(
-            of(&asks, true, true),
+            of(&asks, true, false),
             question(RunState::NeedsYou, Some(Why::Question))
         );
         assert_eq!(
-            of(&asks, false, true),
+            of(&asks, false, false),
             question(RunState::NeedsYou, Some(Why::Other))
         );
-        assert_eq!(of(&asks, true, false), question(RunState::Resting, None));
+        assert_eq!(of(&asks, true, true), question(RunState::Resting, None));
         let ready = row(State::Ready, "Done.", None);
-        assert_eq!(of(&ready, false, true).0, RunState::Ready);
-        assert_eq!(of(&ready, false, false).0, RunState::Resting);
+        assert_eq!(of(&ready, false, false).0, RunState::Ready);
+        assert_eq!(of(&ready, false, true).0, RunState::Resting);
         let limit = row(State::Limit, "At its limit", None);
-        assert_eq!(of(&limit, false, true).1, Some(Why::Limit));
+        assert_eq!(of(&limit, false, false).1, Some(Why::Limit));
         // It goes on by itself, whether somebody looks or not.
         let waits = row(State::Limit, "", Some("2026-12-22T13:45:00Z"));
         assert_eq!(
-            of(&waits, false, false),
+            of(&waits, false, true),
             (RunState::Waiting, None, "Continues at 13:45".into())
         );
         let works = row(State::Working, "Reading app.css", None);
-        assert_eq!(of(&works, false, false).0, RunState::Working);
+        assert_eq!(of(&works, false, true).0, RunState::Working);
     }
 
     #[test]
