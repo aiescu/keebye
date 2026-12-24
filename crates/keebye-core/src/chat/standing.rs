@@ -111,6 +111,14 @@ pub fn after(log: &mut Log, end: &End, next: Option<Next>, who: Who, now: &Momen
             &format!("{agent} stopped before it finished. It said: {said}"),
             Some(Action::Retry),
         ),
+        End::NotStarted(why) => {
+            problem(why, Some(Action::Retry));
+            return Standing::new(State::Needs, "Could not start");
+        }
+        End::NoPro(why) => {
+            problem(why, Some(Action::Pro));
+            return Standing::new(State::Needs, "Needs Keebye Pro");
+        }
     }
     Standing::new(State::Needs, "Did not finish")
 }
@@ -343,6 +351,18 @@ mod tests {
                 "Did not finish",
                 "Claude Code could not open this conversation again.",
                 &[Action::Retry],
+            ),
+            (
+                End::NotStarted("The folder is gone.".into()),
+                "Could not start",
+                "The folder is gone.",
+                &[Action::Retry],
+            ),
+            (
+                End::NoPro("Kee is part of Keebye Pro.".into()),
+                "Needs Keebye Pro",
+                "Kee is part of Keebye Pro.",
+                &[Action::Pro],
             ),
             (
                 End::TooOld,

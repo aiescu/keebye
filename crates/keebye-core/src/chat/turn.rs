@@ -63,6 +63,10 @@ pub enum End {
     TooOld,
     /// Something else, with the program's own words when it had any.
     Failed(Option<String>),
+    /// Keebye did not start the program, for this reason.
+    NotStarted(String),
+    /// Keebye Pro has ended, in the words for that.
+    NoPro(String),
 }
 
 /// Most characters of what a program says about its own error.
