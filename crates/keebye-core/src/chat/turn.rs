@@ -11,7 +11,8 @@ use serde_json::Value;
 
 use super::steps::{Doing, Steps};
 use super::{Log, Works};
-use crate::excerpt::{first_line, shown_path};
+use crate::excerpt::{first_line, shorten, shown_path};
+use crate::task_limit::{Limit, Watch};
 
 /// When something happened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +25,23 @@ pub struct Moment {
     pub iso: String,
 }
 
+/// How a turn went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Answered,
+    /// The account has nothing left for now.
+    Limit(Limit),
+    /// The program has no account on this computer, or an old login.
+    SignedOut,
+    /// The program does not know the conversation any more.
+    Lost,
+    /// Something else, with the program's own words when it had any.
+    Failed(Option<String>),
+}
+
+/// Most characters of what a program says about its own error.
+const MOST_COMPLAINT: usize = 300;
+
 #[derive(Debug)]
 pub struct Turn {
     works: Works,
@@ -31,6 +49,13 @@ pub struct Turn {
     dir: PathBuf,
     steps: Steps,
     session: Option<String>,
+    /// The agent has said something.
+    spoke: bool,
+    /// The program said that the turn is over, and whether it went well.
+    over: Option<bool>,
+    /// What the program says about an error of its own.
+    complaint: Option<String>,
+    limit: Watch,
 }
 
 impl Turn {
@@ -40,6 +65,10 @@ impl Turn {
             dir: dir.to_owned(),
             steps: Steps::default(),
             session: None,
+            spoke: false,
+            over: None,
+            complaint: None,
+            limit: Watch::default(),
         }
     }
 
@@ -50,9 +79,44 @@ impl Turn {
 
     /// Looks at one event and adds to `log` what it says.
     pub fn read(&mut self, event: &Value, log: &mut Log, now: &Moment) {
+        self.limit.observe(event, now.unix, now.utc_offset);
         match self.works {
             Works::Claude => self.read_claude(event, log, now),
             Works::Codex => self.read_codex(event, log, now),
+        }
+    }
+
+    /// The program is gone. `printed` is what it wrote to standard error, where
+    /// it can say what the events do not. Nothing of that is ever shown.
+    pub fn end(&mut self, log: &mut Log, printed: &str, now: &Moment) -> End {
+        if self.over == Some(true) {
+            self.steps.settle(log);
+            return End::Answered;
+        }
+        let last = printed.lines().rfind(|line| !line.trim().is_empty());
+        let limit = self
+            .limit
+            .limit(last.unwrap_or_default(), now.unix, now.utc_offset);
+        if let Some(limit) = limit {
+            return End::Limit(limit);
+        }
+        let complaint = self.complaint.as_deref().filter(|said| !said.is_empty());
+        match complaint.unwrap_or(printed) {
+            said if signed_out(said) => End::SignedOut,
+            said if lost(said) => End::Lost,
+            _ => End::Failed(complaint.map(|said| shorten(said, MOST_COMPLAINT))),
+        }
+    }
+
+    fn say(&mut self, whole: &str, log: &mut Log, now: &Moment) {
+        self.spoke |= !whole.trim().is_empty();
+        log.answer(whole, &now.iso);
+    }
+
+    fn fail(&mut self, said: String) {
+        self.over = Some(false);
+        if !said.trim().is_empty() {
+            self.complaint = Some(said);
         }
     }
 
@@ -65,9 +129,13 @@ impl Turn {
             "system" if event["subtype"] == "init" => self.name_session(event, "session_id"),
             "stream_event" => self.read_piece(&event["event"], log, now),
             "assistant" => {
+                // An error of the program, in the words of an answer.
+                let error =
+                    event["error"].is_string() || event["message"]["model"] == "<synthetic>";
                 for block in list(&event["message"], "content") {
                     match text(block, "type") {
-                        "text" => log.answer(text(block, "text"), &now.iso),
+                        "text" if error => self.complaint = Some(text(block, "text").into()),
+                        "text" => self.say(text(block, "text"), log, now),
                         "tool_use" => {
                             let (id, name) = (text(block, "id"), text(block, "name"));
                             self.claude_step(log, id, name, &block["input"]);
@@ -83,6 +151,24 @@ impl Turn {
                         let why = (block["is_error"] == true).then_some(first_line(&said));
                         self.steps.end(log, text(block, "tool_use_id"), why);
                     }
+                }
+            }
+            "result" => {
+                let result = text(event, "result");
+                // An error can still call itself a success.
+                if event["is_error"] == true || event["subtype"] != "success" {
+                    log.unsay(result);
+                    let errors = list(event, "errors").iter().filter_map(Value::as_str);
+                    let errors = errors.collect::<Vec<_>>().join(" ");
+                    return self.fail(if result.is_empty() {
+                        errors
+                    } else {
+                        result.to_owned()
+                    });
+                }
+                self.over = Some(true);
+                if !self.spoke {
+                    self.say(result, log, now);
                 }
             }
             _ => {}
@@ -118,6 +204,10 @@ impl Turn {
             "turn.started" => log.think(),
             "item.started" | "item.updated" => self.codex_item(item, false, log, now),
             "item.completed" => self.codex_item(item, true, log, now),
+            "turn.completed" => self.over = Some(true),
+            "turn.failed" => self.fail(codex_error(text(&event["error"], "message"))),
+            // It may still try again and get there.
+            "error" => self.complaint = Some(codex_error(text(event, "message"))),
             _ => {}
         }
     }
@@ -126,7 +216,7 @@ impl Turn {
         let id = text(item, "id");
         let failed = matches!(text(item, "status"), "failed" | "declined");
         match text(item, "type") {
-            "agent_message" if over => log.answer(text(item, "text"), &now.iso),
+            "agent_message" if over => self.say(text(item, "text"), log, now),
             "reasoning" => log.think(),
             "command_execution" => {
                 let command = bare_command(text(item, "command"));
@@ -225,6 +315,49 @@ impl Turn {
             self.session = Some(id.to_owned());
         }
     }
+}
+
+/// Whether a program says that it has no login, or one that is too old. Only
+/// for what it says about itself: an answer can be about such things.
+pub fn signed_out(said: &str) -> bool {
+    const SAYS: [&str; 14] = [
+        "not logged in",
+        "not signed in",
+        "/login",
+        "login expired",
+        "login again",
+        "log in again",
+        "sign in again",
+        "failed to authenticate",
+        "authentication required",
+        "oauth token",
+        "invalid api key",
+        "api error: 401",
+        "401 unauthorized",
+        "missing bearer",
+    ];
+    let said = said.to_lowercase();
+    SAYS.iter().any(|says| said.contains(says))
+}
+
+/// Whether it cannot open the conversation: it was deleted, or it belongs to
+/// another account of the person.
+fn lost(said: &str) -> bool {
+    const SAYS: [&str; 4] = [
+        "no conversation found",
+        "no rollout found",
+        "this session was started with",
+        "this conversation ran under",
+    ];
+    let said = said.to_lowercase();
+    SAYS.iter().any(|says| said.contains(says))
+}
+
+/// Codex passes on the answer of its service as JSON. Only its words are of use.
+fn codex_error(message: &str) -> String {
+    let answer: Value = serde_json::from_str(message).unwrap_or_default();
+    let said = answer["error"]["message"].as_str();
+    said.unwrap_or(message).to_owned()
 }
 
 /// A command without the shell that Codex runs it in, as in
@@ -508,5 +641,144 @@ null
         ] {
             assert_eq!(bare_command(command), bare);
         }
+    }
+
+    /// How a turn with these lines ended, and what stands in the chat then.
+    fn ended(works: Works, lines: &str, printed: &str) -> (End, Vec<String>) {
+        let (mut turn, mut log) = read(works, lines);
+        let end = turn.end(&mut log, printed, &now());
+        (end, shown(&log))
+    }
+
+    #[test]
+    fn a_turn_is_answered_when_the_program_says_so() {
+        for (works, lines) in [
+            (
+                Works::Claude,
+                r#"
+{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"0f7c2f5e-6a3b-4c1d-9e8f-1a2b3c4d5e6f"}
+"#,
+            ),
+            // An answer that only stands in the result.
+            (
+                Works::Claude,
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"Done."}"#,
+            ),
+            // An error on the way that did not matter.
+            (
+                Works::Codex,
+                r#"
+{"type":"error","message":"stream disconnected, trying again 1/5"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Done."}}
+{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}
+"#,
+            ),
+        ] {
+            let (end, shown) = ended(works, lines, "Not logged in");
+            assert_eq!(end, End::Answered);
+            assert_eq!(shown, ["agent true: Done."]);
+        }
+    }
+
+    #[test]
+    fn a_program_without_a_login_is_not_an_answer() {
+        for (works, lines, printed) in [
+            (
+                Works::Claude,
+                r#"
+{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"error":"authentication_failed"}
+{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}
+"#,
+                "",
+            ),
+            // The same without a mark on the answer.
+            (
+                Works::Claude,
+                r#"
+{"type":"assistant","message":{"content":[{"type":"text","text":"Login expired · Please run /login"}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"Login expired · Please run /login"}
+"#,
+                "",
+            ),
+            (
+                Works::Codex,
+                r#"
+{"type":"error","message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"}
+{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"}}
+"#,
+                "",
+            ),
+            (Works::Codex, "", "warning\nNot logged in\n"),
+        ] {
+            let (end, shown) = ended(works, lines, printed);
+            assert_eq!(end, End::SignedOut, "{lines}{printed}");
+            assert!(
+                !shown.iter().any(|line| line.contains("agent")),
+                "{shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_limit_is_known_with_its_reset() {
+        let (end, _) = ended(
+            Works::Claude,
+            r#"
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798110000}}
+{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your session limit · resets 11am"}]},"error":"rate_limit"}
+{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets 11am"}
+"#,
+            "",
+        );
+        assert!(matches!(end, End::Limit(limit) if limit.resets_at == Some(1_798_110_000)));
+        let (end, _) = ended(
+            Works::Codex,
+            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again later."}}"#,
+            "",
+        );
+        assert!(matches!(end, End::Limit(limit) if limit.resets_at.is_none()));
+    }
+
+    #[test]
+    fn a_conversation_that_is_gone_is_not_a_failure_like_others() {
+        for (works, lines, printed) in [
+            (
+                Works::Claude,
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: 0f7c"]}"#,
+                "",
+            ),
+            (
+                Works::Claude,
+                "",
+                "No conversation found with session ID: 0f7c",
+            ),
+            (
+                Works::Codex,
+                "",
+                "Error: no rollout found for thread id 0f7c",
+            ),
+        ] {
+            assert_eq!(ended(works, lines, printed).0, End::Lost);
+        }
+    }
+
+    #[test]
+    fn a_failure_says_what_the_program_said_and_nothing_that_it_printed() {
+        let (end, _) = ended(
+            Works::Codex,
+            r#"{"type":"turn.failed","error":{"message":"{\"error\":{\"message\":\"The service is busy.\"}}"}}"#,
+            "private",
+        );
+        assert_eq!(end, End::Failed(Some("The service is busy.".into())));
+        assert_eq!(ended(Works::Claude, "", "private").0, End::Failed(None));
+        // A turn that broke off after some words did not end well.
+        let (end, shown) = ended(
+            Works::Claude,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"I run /login next."}]}}"#,
+            "",
+        );
+        assert_eq!(end, End::Failed(None));
+        assert_eq!(shown, ["agent true: I run /login next."]);
     }
 }

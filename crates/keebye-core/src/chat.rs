@@ -325,6 +325,17 @@ impl Log {
         }
     }
 
+    /// What looked like an answer was an error of the program. A note about it
+    /// takes its place.
+    fn unsay(&mut self, text: &str) {
+        let said = |item: &Item| matches!(item, Item::Agent { text: said, .. } if said.trim() == text.trim());
+        if self.items.last().is_some_and(said) {
+            let seq = self.items.last().map(Item::seq);
+            let state = Progress::Running;
+            self.step(seq, Icon::Think, "Thinking".into(), None, state);
+        }
+    }
+
     /// No more pieces come for the open answer.
     pub fn answer_ends(&mut self) {
         self.broken = false;
