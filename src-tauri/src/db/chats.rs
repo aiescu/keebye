@@ -174,6 +174,7 @@ mod tests {
             },
             session: None,
             told: None,
+            unseen: false,
         }
     }
 

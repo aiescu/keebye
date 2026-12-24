@@ -20,6 +20,7 @@ use keebye_core::chat::standing::{self, after, interrupted, Cut, Standing, State
 use keebye_core::chat::turn::{End, Moment};
 use keebye_core::chat::{title, Item, Log, Works};
 use keebye_core::owner::Account;
+use keebye_core::run_state::{of_chat, Report, RunKind};
 use keebye_core::task_limit::{Limit, Next, Tries};
 
 use super::work::{Start, Ticket};
@@ -47,9 +48,10 @@ const MOST_AT_ONCE: usize = 3;
 /// What the page gets to hear.
 pub(super) enum Told {
     /// How a chat stands, and what is new in it.
-    Chat(Box<Row>, Vec<Item>),
-    /// A chat came or went, or another person signed in.
-    Chats,
+    Chat(Box<Row>, Vec<Item>, Report),
+    /// A chat came or went, or another person signed in. How all of them
+    /// stand.
+    Chats(Vec<Report>),
 }
 
 /// The app, as the chats know it.
@@ -115,8 +117,8 @@ pub(super) struct Chat {
     pub tries: Tries,
     /// The limit at which it stands.
     pub limit: Option<Limit>,
-    /// The row that the page knows.
-    told: Option<Row>,
+    /// The row that the page knows, and whether it was unseen.
+    told: Option<(Row, bool)>,
 }
 
 /// Something goes on in a chat.
@@ -131,7 +133,7 @@ pub(super) struct Work {
 impl Chat {
     fn new(head: Head, log: Option<Log>) -> Self {
         Self {
-            told: Some(head.row.clone()),
+            told: Some((head.row.clone(), head.unseen)),
             head,
             log,
             work: None,
@@ -149,6 +151,26 @@ impl Chat {
     pub fn stand(&mut self, how: impl FnOnce(&mut Log) -> Standing) {
         let standing = how(self.log());
         self.head.row.stands(standing);
+    }
+
+    fn report(&self, name: &str, now: &Moment) -> Report {
+        let row = &self.head.row;
+        let last = self.log.as_ref().and_then(|log| log.items().last());
+        let asks = matches!(last, Some(Item::Agent { .. }));
+        let unseen = self.head.unseen;
+        let (standing, line) = of_chat(row, asks, unseen, now.unix, now.utc_offset);
+        let project = row.project.as_ref().map(|project| project.name.clone());
+        Report {
+            id: row.id.clone(),
+            kind: RunKind::Chat,
+            name: name.to_owned(),
+            project: project.unwrap_or_default(),
+            crew: None,
+            state: standing.state,
+            line,
+            since_ms: now.unix * 1_000,
+            why: standing.why,
+        }
     }
 
     /// It has a program at work, or is about to. One that waits for its limit
@@ -277,6 +299,24 @@ impl Desk {
         })
     }
 
+    /// Tells how all chats stand, after whatever is being told of one.
+    pub fn tell_all(&self) {
+        let _telling = lock(&self.telling);
+        self.tell_again();
+    }
+
+    /// The same for somebody who asks while they are being told something.
+    pub fn tell_again(&self) {
+        let now = self.around.now();
+        let reports = {
+            let inner = self.inner();
+            let name = inner.name();
+            let report = |chat: &Chat| chat.report(&name, &now);
+            inner.chats.iter().map(report).collect()
+        };
+        self.around.tell(Told::Chats(reports));
+    }
+
     /// Makes sure that the chats here belong to `who`.
     pub fn follow(&self, who: Option<&Account>) {
         let same = {
@@ -304,7 +344,7 @@ impl Desk {
         if let Some(who) = who {
             self.take_in(who, db.as_deref());
         }
-        self.around.tell(Told::Chats);
+        self.tell_all();
     }
 
     /// The server can tell more about a person within their login. What goes on
@@ -412,9 +452,11 @@ impl Desk {
     /// Tells the page what is new in a chat, if anything is.
     /// Returns whether it was.
     pub fn publish(&self, id: &str) -> bool {
+        let now = self.around.now();
         let _telling = lock(&self.telling);
         let told = {
             let mut inner = self.inner();
+            let name = inner.name();
             let Some(chat) = inner.find(id) else {
                 return false;
             };
@@ -425,12 +467,13 @@ impl Desk {
             }
             let items = chat.log.as_mut().map(Log::take_changed);
             let items = items.unwrap_or_default();
-            let row = &chat.head.row;
-            if items.is_empty() && chat.told.as_ref() == Some(row) {
+            let stands = Some((chat.head.row.clone(), chat.head.unseen));
+            if items.is_empty() && chat.told == stands {
                 return false;
             }
-            chat.told = Some(row.clone());
-            Told::Chat(Box::new(row.clone()), items)
+            chat.told = stands;
+            let report = chat.report(&name, &now);
+            Told::Chat(Box::new(chat.head.row.clone()), items, report)
         };
         self.around.tell(told);
         true
@@ -454,8 +497,8 @@ impl Desk {
     /// A chat to look at. An answer that was new is not new any more.
     pub fn chat(&self, id: &str) -> Result<(Row, Vec<Item>), String> {
         let (seen, chat) = self.open_chat(id, |chat, _| {
-            let seen = chat.head.row.state == State::Ready;
-            if seen {
+            let seen = std::mem::take(&mut chat.head.unseen);
+            if chat.head.row.state == State::Ready {
                 chat.head.row.state = State::Resting;
             }
             let items = chat.log().items().to_vec();
@@ -500,6 +543,7 @@ impl Desk {
                     row,
                     session: None,
                     told: None,
+                    unseen: false,
                 };
                 (id, Some(Chat::new(head, Some(Log::default()))))
             }
@@ -518,7 +562,7 @@ impl Desk {
             Ok(())
         })?;
         if is_new {
-            self.around.tell(Told::Chats);
+            self.tell_all();
         }
         self.open_chat(&id, |chat, _| {
             let items = chat.log().items().to_vec();
@@ -551,6 +595,7 @@ impl Desk {
                 cancel: None,
                 waits,
             });
+            chat.head.unseen = false;
             if !waits {
                 chat.log().retire_actions();
                 chat.log().think();
@@ -619,6 +664,7 @@ impl Desk {
                 other,
             };
             chat.stand(|log| after(log, end, next, who, &now));
+            chat.head.unseen = !in_front;
             if in_front && chat.head.row.state == State::Ready {
                 chat.head.row.state = State::Resting;
             }
@@ -750,7 +796,7 @@ impl Desk {
                 inner.chats.push(chat);
             }
         }
-        self.around.tell(Told::Chats);
+        self.tell_all();
         gone.map_err(|_| NOT_DELETED.into())
     }
 
@@ -761,7 +807,7 @@ impl Desk {
     /// Changes how the person wants Kee.
     pub fn set_own(&self, change: impl FnOnce(&mut OwnAgent)) -> Result<OwnAgent, String> {
         let db = self.around.db();
-        self.open(|inner, _| {
+        let own = self.open(|inner, _| {
             let mut own = inner.own.clone();
             change(&mut own);
             if let Some((db, owner)) = db.zip(inner.owner()) {
@@ -770,7 +816,10 @@ impl Desk {
             }
             inner.own = own.clone();
             Ok(own)
-        })
+        })?;
+        // The list and the notices call it by its new name.
+        self.tell_all();
+        Ok(own)
     }
 
     /// Chats that work or wait, for whoever wants to end Keebye.

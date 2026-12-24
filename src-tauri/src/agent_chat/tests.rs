@@ -1,6 +1,7 @@
 //! Chats with a program that stands in for the agents. No test starts a real
 //! one, waits for a real limit or knows a real account.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -13,6 +14,7 @@ use keebye_core::chat::standing::{Cut, State};
 use keebye_core::chat::turn::Moment;
 use keebye_core::chat::{Action, Item, Works};
 use keebye_core::owner::Account;
+use keebye_core::run_state::RunState;
 
 use super::desk::{Around, Desk, Message, Told, SIGNED_OUT};
 use crate::db::{tests::mem_db, Db};
@@ -49,6 +51,8 @@ struct Stage {
     installed: Mutex<Vec<Works>>,
     front: Mutex<Option<String>>,
     told: Mutex<Vec<(Instant, Row, Vec<Item>)>>,
+    /// How the chats stood last, for the notices.
+    stood: Mutex<HashMap<String, RunState>>,
     /// The database is not open yet.
     closed: AtomicBool,
     /// Moves only while a chat waits, and not beyond `stop`.
@@ -99,9 +103,17 @@ impl Around for Seen {
     }
 
     fn tell(&self, told: Told) {
-        if let Told::Chat(row, items) = told {
-            let mut all = self.0.told.lock().unwrap();
-            all.push((Instant::now(), *row, items));
+        let mut stood = self.0.stood.lock().unwrap();
+        match told {
+            Told::Chat(row, items, report) => {
+                stood.insert(report.id, report.state);
+                let mut all = self.0.told.lock().unwrap();
+                all.push((Instant::now(), *row, items));
+            }
+            Told::Chats(reports) => {
+                let all = reports.into_iter();
+                *stood = all.map(|report| (report.id, report.state)).collect();
+            }
         }
     }
 
@@ -132,6 +144,7 @@ impl Stage {
             installed: Mutex::new(vec![Works::Claude, Works::Codex]),
             front: Mutex::default(),
             told: Mutex::default(),
+            stood: Mutex::default(),
             closed: AtomicBool::new(false),
             clock: AtomicI64::new(RESET - 3_600),
             stop: AtomicI64::new(0),
@@ -182,6 +195,10 @@ impl Stage {
 
     fn time_passes(&self) {
         self.stop.store(i64::MAX, Ordering::SeqCst);
+    }
+
+    fn stood(&self, id: &str) -> Option<RunState> {
+        self.stood.lock().unwrap().get(id).copied()
     }
 
     fn may(&self, permit: Permit) {
@@ -597,6 +614,25 @@ fn an_answer_is_new_until_the_person_sees_it() {
     *stage.front.lock().unwrap() = Some(id.clone());
     desk.send(again(&id, &stage, "More")).unwrap();
     assert_eq!(settled(&desk, &id).state, State::Resting);
+}
+
+#[test]
+fn a_chat_needs_the_person_until_they_have_looked() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("question");
+    let id = desk.send(stage.message("Fix the label")).unwrap().0.id;
+    assert_eq!(stage.stood(&id), Some(RunState::Working));
+    until("asks", || stage.stood(&id) == Some(RunState::NeedsYou));
+    // Still so after a restart, and nobody has to open the page for it.
+    let later = stage.desk();
+    later.follow(stage.who.lock().unwrap().as_ref());
+    assert_eq!(stage.stood(&id), Some(RunState::NeedsYou));
+    assert_eq!(later.chat(&id).unwrap().0.state, State::Needs);
+    assert_eq!(stage.stood(&id), Some(RunState::Resting));
+    assert_eq!(row(&stage.desk(), &id).state, State::Needs);
+    later.delete(&id).unwrap();
+    assert_eq!(stage.stood(&id), None);
 }
 
 #[test]

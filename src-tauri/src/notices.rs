@@ -1,5 +1,6 @@
-//! How the terminals and coding tasks stand: for the pages of the Factory, and
-//! on a small card at the bottom of the screen when an agent needs the person.
+//! How the terminals, coding tasks and chats stand: for the pages of the
+//! Factory, and on a small card at the bottom of the screen when an agent needs
+//! the person.
 //!
 //! What a state means is decided in [`keebye_core::run_state`], and what stands
 //! on the card, and when, in [`keebye_core::notice`]. One thread brings both
@@ -26,7 +27,7 @@ use crate::windows::{only_from, NOTICE, SETTINGS, TERMINALS};
 
 /// How one run stands now, sent only when it changed.
 const STATE: &str = "factory-state";
-/// How many terminals and tasks need the person, for the dashboard.
+/// How many terminals, tasks and chats need the person, for the dashboard.
 const NEEDS_YOU: &str = "factory-needs-you";
 /// For the card: ask [`notice_card`] again.
 const CHANGED: &str = "notice-changed";
@@ -144,17 +145,25 @@ impl Desk {
         self.queue.remove(id);
     }
 
-    /// Takes how one run stands and returns whether that is new. Runs while the
-    /// desk is locked, so that the pages hear two changes in their order.
-    fn take(&mut self, app: &AppHandle, report: Report, now: u64) -> bool {
-        let Some(told) = self.board.take(report, now) else {
-            return false;
-        };
+    /// Takes how one run stands without a notice. The pages hear
+    /// of it.
+    fn note(&mut self, app: &AppHandle, report: Report, now: u64) -> Option<Report> {
+        let told = self.board.take(report, now)?;
         for window in [TERMINALS, SETTINGS] {
             let _ = app.emit_to(window, STATE, &told);
         }
-        self.queue.news(told, now);
-        true
+        Some(told)
+    }
+
+    /// Takes how one run stands and returns whether that is new. Runs while the
+    /// desk is locked, so that the pages hear two changes in their order.
+    fn take(&mut self, app: &AppHandle, report: Report, now: u64) -> bool {
+        let told = self.note(app, report, now);
+        let news = told.is_some();
+        if let Some(told) = told {
+            self.queue.news(told, now);
+        }
+        news
     }
 }
 
@@ -189,6 +198,7 @@ fn run(app: &AppHandle) {
     let mut in_front = false;
     loop {
         // All of this may wait for others, so it comes before the lock.
+        crate::agent_chat::follow(app);
         read_tasks(app);
         if let Some(state) = app.try_state::<AppState>() {
             notices.desk().obey(&state.current_settings());
@@ -291,15 +301,35 @@ fn on_desk<T>(app: &AppHandle, change: impl FnOnce(&mut Desk, u64) -> T) -> Opti
     drop(desk);
     if forgot {
         crate::factory_terminals::tell_again();
+        crate::agent_chat::tell_again();
     }
     Some(done)
 }
 
-/// How a terminal stands, which may be the same as before.
+/// How a terminal or a chat stands, which may be the same as before.
 pub(crate) fn report(app: &AppHandle, report: Report) {
     if on_desk(app, |desk, now| desk.take(app, report, now)) == Some(true) {
         look(app);
     }
+}
+
+/// All chats of who is signed in. One that waits since an earlier start of
+/// Keebye is on the list, but no notice comes for it again.
+pub(crate) fn chats(app: &AppHandle, reports: Vec<Report>) {
+    on_desk(app, |desk, now| {
+        let gone = |known: &Report| {
+            let is_chat = known.kind == RunKind::Chat;
+            is_chat && !reports.iter().any(|report| report.id == known.id)
+        };
+        let known = desk.board.all();
+        for report in known.iter().filter(|known| gone(known)) {
+            desk.forget(&report.id);
+        }
+        for report in reports {
+            desk.note(app, report, now);
+        }
+    });
+    look(app);
 }
 
 /// Says `line` out loud, as soon as no microphone listens.
@@ -441,7 +471,7 @@ pub fn notice_open(
     Ok(())
 }
 
-/// The terminal or task that the person opened from a notice. Said once.
+/// The terminal, task or chat that the person opened from a notice. Said once.
 #[tauri::command]
 pub fn notice_target(
     notices: tauri::State<'_, Notices>,

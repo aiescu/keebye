@@ -65,6 +65,9 @@ pub struct Head {
     /// A mark of what the agent was told last in it.
     #[serde(default)]
     pub told: Option<String>,
+    /// Something in it waits for the eyes of the person.
+    #[serde(default)]
+    pub unseen: bool,
 }
 
 impl Head {
@@ -114,6 +117,7 @@ mod tests {
             },
             session: Some("0f7c2f5e-6a3b-4c1d-9e8f-1a2b3c4d5e6f".into()),
             told: None,
+            unseen: false,
         }
     }
 

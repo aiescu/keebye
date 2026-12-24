@@ -173,9 +173,13 @@ impl Around for App {
     fn tell(&self, told: Told) {
         for window in WINDOWS {
             let _ = match &told {
-                Told::Chat(row, items) => self.0.emit_to(window, CHAT, News { row, items }),
-                Told::Chats => self.0.emit_to(window, CHATS, ()),
+                Told::Chat(row, items, _) => self.0.emit_to(window, CHAT, News { row, items }),
+                Told::Chats(_) => self.0.emit_to(window, CHATS, ()),
             };
+        }
+        match told {
+            Told::Chat(_, _, report) => crate::notices::report(&self.0, report),
+            Told::Chats(reports) => crate::notices::chats(&self.0, reports),
         }
     }
 
@@ -212,7 +216,21 @@ pub(crate) fn close() {
 fn end(cut: Cut) {
     if let Some(desk) = DESK.get() {
         desk.leave(cut);
-        desk.around.tell(Told::Chats);
+        desk.tell_all();
+    }
+}
+
+/// Makes sure that the chats belong to who is signed in now, also when no page
+/// has asked for them yet.
+pub(crate) fn follow(app: &AppHandle) {
+    let desk = desk(app);
+    desk.follow(desk.around.who().as_ref());
+}
+
+/// Whoever keeps how the chats stand has forgotten it.
+pub(crate) fn tell_again() {
+    if let Some(desk) = DESK.get() {
+        desk.tell_again();
     }
 }
 
