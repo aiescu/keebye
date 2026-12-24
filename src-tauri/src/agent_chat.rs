@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use keebye_core::agent::{Access, MOST_NAME_CHARS, MOST_NOTE_CHARS, NAME};
 use keebye_core::chat::record::{Folder, Row};
+use keebye_core::chat::standing::Cut;
 use keebye_core::chat::turn::Moment;
 use keebye_core::chat::{Item, Works};
 use keebye_core::owner::Account;
@@ -190,6 +191,24 @@ static DESK: OnceLock<Arc<Desk>> = OnceLock::new();
 
 fn desk(app: &AppHandle) -> Arc<Desk> {
     DESK.get_or_init(|| Desk::new(App(app.clone()))).clone()
+}
+
+/// Called on sign-out and whenever the session is another one. The chats stay in
+/// the database for the next time.
+pub(crate) fn leave() {
+    end(Cut::SignedOut);
+}
+
+/// Keebye closes. A chat that worked says so the next time.
+pub(crate) fn close() {
+    end(Cut::Closed);
+}
+
+fn end(cut: Cut) {
+    if let Some(desk) = DESK.get() {
+        desk.leave(cut);
+        desk.around.tell(Told::Chats);
+    }
 }
 
 /// For everything that is there without Pro too: a person can always read,

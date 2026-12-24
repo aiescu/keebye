@@ -336,6 +336,8 @@ pub fn run() {
                 auth::reopen(app);
             }
             if let tauri::RunEvent::Exit = event {
+                // Before the reset, which takes this for a sign-out.
+                agent_chat::close();
                 assistant::reset(app);
                 factory_terminals::end_all();
                 factory_runs::settle();

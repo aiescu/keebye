@@ -110,10 +110,11 @@ pub(crate) fn forget_drafts(app: &AppHandle) {
     }
 }
 
-/// Drop all account-bound drafts and stop any coding jobs before another
-/// account can reuse this window.
+/// Drop all account-bound drafts and stop any coding jobs and chats before
+/// another account can reuse this window.
 pub(crate) fn reset(app: &AppHandle) {
     forget_drafts(app);
+    crate::agent_chat::leave();
     factory_tasks::revoke(app);
 }
 
