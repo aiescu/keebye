@@ -149,7 +149,7 @@ export function keptWords(plan: AccountPlan, history: HistoryState | null): stri
   const chats = pays(plan) ? " and your chats with Kee" : "";
   const here = history?.recording_enabled === false ? `Your dictionary${chats}, but no new dictations.`
     : `Your dictations for 30 days${chats ? `, your dictionary${chats}` : " and your dictionary"}.`;
-  return `${here} Your name, email and plan are kept online with your account.`;
+  return `${here} Your name, email and plan are kept online.`;
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */

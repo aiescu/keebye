@@ -80,7 +80,7 @@ test("under it stands when the plan was checked, and that nobody has to do it", 
 });
 
 test("one line says what is kept on this computer and what is not, as far as it is true", () => {
-  const online = "Your name, email and plan are kept online with your account.";
+  const online = "Your name, email and plan are kept online.";
   expect(keptWords(plan(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days, your dictionary and your chats with Kee. ${online}`);
   // Kee needs Pro.
   expect(keptWords(free(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days and your dictionary. ${online}`);
