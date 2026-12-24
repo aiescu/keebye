@@ -1,5 +1,5 @@
-//! How a terminal or a coding task stands: it needs the person, a result is
-//! ready, it works, it waits for a usage limit, or it rests.
+//! How a terminal, a coding task or a chat stands: it needs the person, a
+//! result is ready, it works, it waits for a usage limit, or it rests.
 //!
 //! Nothing here has a clock. Every time is passed in, in milliseconds on any
 //! steady clock.
@@ -11,6 +11,8 @@
 use serde::Serialize;
 
 use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
+use crate::chat::record::Row;
+use crate::chat::standing::State;
 use crate::crew::CrewId;
 use crate::insights::days_from_civil;
 use crate::questions::last_question;
@@ -419,14 +421,43 @@ pub fn of_task(job: &Job, unix: i64, utc_offset: i32) -> (Standing, Option<Strin
     }
 }
 
+/// The same for a chat. `asks`: the last word in it is a question of the agent.
+///
+/// A person can leave a chat without an answer, and it stays on the list for as
+/// long as they like. So it needs them only until they have seen it (`unseen`).
+pub fn of_chat(
+    row: &Row,
+    asks: bool,
+    unseen: bool,
+    unix: i64,
+    utc_offset: i32,
+) -> (Standing, Option<String>) {
+    let line = Some(row.line.clone()).filter(|line| !line.is_empty());
+    match row.state {
+        State::Working => (RunState::Working.into(), line),
+        State::Limit if row.retry_at.is_some() => {
+            let until = row.retry_at.as_deref().and_then(unix_seconds);
+            let line = continues(until, unix, utc_offset);
+            (Standing::waits(until), Some(line))
+        }
+        _ if !unseen => (RunState::Resting.into(), line),
+        State::Limit => (Standing::needs(Why::Limit), line),
+        State::Needs if asks => (Standing::needs(Why::Question), line),
+        State::Needs => (Standing::needs(Why::Other), line),
+        State::Ready => (RunState::Ready.into(), line),
+        State::Resting => (RunState::Resting.into(), line),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunKind {
     Terminal,
     Task,
+    Chat,
 }
 
-/// How one terminal or task stands: the event `factory-state`.
+/// How one terminal, task or chat stands: the event `factory-state`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub id: String,
@@ -448,7 +479,8 @@ pub struct Report {
 /// While something works, its line changes at most this often.
 const LINE_EVERY: u64 = 15_000;
 
-/// The last report of every terminal and task, so that only a change is told.
+/// The last report of every terminal, task and chat, so that only a change is
+/// told.
 #[derive(Debug, Default)]
 pub struct Board {
     told: Vec<(Report, u64)>,
@@ -500,6 +532,8 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::Access;
+    use crate::chat::Works;
 
     const NOW: u64 = 1_000_000;
 
@@ -1034,6 +1068,50 @@ mod tests {
         assert!(board
             .take(report(RunState::NeedsYou, "And this?"), 15_002)
             .is_some());
+    }
+
+    #[test]
+    fn a_chat_needs_the_person_until_they_have_seen_it() {
+        let row = |state, line: &str, retry_at: Option<&str>| Row {
+            id: "c-1".into(),
+            title: "The form".into(),
+            project: None,
+            works: Works::Claude,
+            access: Access::Read,
+            state,
+            line: line.into(),
+            updated_at: String::new(),
+            keep_going: false,
+            retry_at: retry_at.map(Into::into),
+        };
+        let of = |row: &Row, asks, unseen| {
+            let (standing, line) = of_chat(row, asks, unseen, 1_797_940_800, 0);
+            (standing.state, standing.why, line.unwrap_or_default())
+        };
+        let asks = row(State::Needs, "Which one?", None);
+        let question = |state, why| (state, why, "Which one?".to_owned());
+        assert_eq!(
+            of(&asks, true, true),
+            question(RunState::NeedsYou, Some(Why::Question))
+        );
+        assert_eq!(
+            of(&asks, false, true),
+            question(RunState::NeedsYou, Some(Why::Other))
+        );
+        assert_eq!(of(&asks, true, false), question(RunState::Resting, None));
+        let ready = row(State::Ready, "Done.", None);
+        assert_eq!(of(&ready, false, true).0, RunState::Ready);
+        assert_eq!(of(&ready, false, false).0, RunState::Resting);
+        let limit = row(State::Limit, "At its limit", None);
+        assert_eq!(of(&limit, false, true).1, Some(Why::Limit));
+        // It goes on by itself, whether somebody looks or not.
+        let waits = row(State::Limit, "", Some("2026-12-22T13:45:00Z"));
+        assert_eq!(
+            of(&waits, false, false),
+            (RunState::Waiting, None, "Continues at 13:45".into())
+        );
+        let works = row(State::Working, "Reading app.css", None);
+        assert_eq!(of(&works, false, false).0, RunState::Working);
     }
 
     #[test]
