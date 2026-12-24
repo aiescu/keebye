@@ -338,7 +338,10 @@ test("steps and words arrive while it works, and Stop takes the place of Send", 
   await settle();
   expect(all(".now .step-text").map(one => one.textContent)).toEqual(["Reading home.css"]);
   app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Read home.css", detail: null, state: "done" }, { seq: 3, kind: "agent", text: "It is the ", done: false }]);
-  app.kee.does(chat.id, [{ seq: 3, kind: "agent", text: "It is the picture.", done: true }], { state: "ready", line: "It is the picture." });
+  // Only the end is read aloud, not each part of the way there.
+  app.kee.does(chat.id, [{ seq: 3, kind: "agent", text: "It is the picture.", done: true }]);
+  expect($("#term-announce").textContent).toBe("");
+  app.kee.does(chat.id, [{ seq: 4, kind: "agent", text: "It is the picture.", done: true }], { state: "ready", line: "It is the picture." });
   await settle();
   expect($(".answer").textContent).toBe("It is the picture.");
   expect($(".work-name").textContent).toMatch(/^Worked for /);
@@ -430,6 +433,45 @@ test("each chat keeps the words that were not sent, and so does the first page",
   expect(field().value).toBe("More about one");
   await click("#chat-new");
   expect(field().value).toBe("A new thought");
+  // Once they are sent, the next new chat begins empty.
+  await press("Enter");
+  expect(view()).toBe("chat");
+  await click("#chat-new");
+  expect(field().value).toBe("");
+});
+
+/** The app takes its time with a message. Answers with what lets it go on. */
+function slowly(): () => Promise<void> {
+  let go = (): void => {};
+  bridge.invoke = (command: string, args: unknown) => command === "agent_send" ? new Promise((done, fail) => { go = () => { try { done(app.invoke(command, args)); } catch (e) { fail(e); } }; }) : app.invoke(command, args);
+  return async () => { go(); await settle(50); };
+}
+
+test("whoever goes to another chat while a message is on its way stays there", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "One" });
+  await start();
+  const arrive = slowly();
+  await say("Something new");
+  await click(named("One. Resting"));
+  await type("#kee-input", "More about one");
+  await arrive();
+  expect([$("#chat-title").textContent, field().value]).toEqual(["One", "More about one"]);
+  expect(all(".run[data-kind=chat] .run-name").map(one => one.textContent)).toEqual(["Something new", "One"]);
+});
+
+test("a message that is answered after another person signed in shows nothing", async () => {
+  await start();
+  let arrive!: (chat: unknown) => void;
+  bridge.invoke = (command: string, args: unknown) => command === "agent_send" ? new Promise(done => { arrive = done; }) : app.invoke(command, args);
+  await say("Something secret");
+  app.auth = { ...app.auth, user: { email: "grace@example.com" }, session_revision: 2 };
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  arrive(app.kee.add([{ kind: "you", text: "Something secret" }], { title: "Something secret" }));
+  await settle(50);
+  expect([view(), field().value]).toEqual(["start", ""]);
+  expect(all(".run")).toEqual([]);
+  expect(document.body.textContent).not.toContain("Something secret");
 });
 
 test("the view stays at the end only while the person is there", async () => {
