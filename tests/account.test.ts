@@ -459,8 +459,11 @@ test("below the card stands the month: what Insights counts, and the apps with t
   expect(apps[1].querySelector<HTMLElement>("[data-initial]")!.dataset.initial).toBe("L");
   expect(apps[0].dataset.hover).toBe("5 of 10 dictations went into Slack");
   const best = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date(2026, 11, 6));
-  expect(text("month-note")).toBe(`Where you dictated most. Best day: ${best}, with 3,000 words. Longest streak: 2 days.`);
+  expect(text("month-note")).toBe(`Share of your dictations by app. Best day: ${best}, with 3,000 words. Longest streak: 2 days.`);
   expect(el("month-insights").dataset.navigate).toBe("insights");
+  // What the numbers measure can be read without a pointer too.
+  expect(el("month-apps").getAttribute("aria-label")).toBe("Share of your dictations by app");
+  expect(el("month-saved").parentElement!.textContent).toBe("saved compared with typing 40 words per minute1 h 50 min");
 });
 
 test("the dictionary has its row while the month has no list of apps", async () => {

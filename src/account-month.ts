@@ -155,8 +155,10 @@ export function renderMonth(stats: InsightsStats, apps: Apps | null | undefined)
   write(byId("month-days"), used.toLocaleString());
   const savedStat = byId("month-saved").parentElement!;
   savedStat.hidden = saved === null;
-  savedStat.dataset.hover = `Compared with typing ${TYPING_WPM} words per minute`;
+  const than = `compared with typing ${TYPING_WPM} words per minute`;
+  savedStat.dataset.hover = than[0].toUpperCase() + than.slice(1);
+  write(byId("month-saved-than"), ` ${than}`);
   renderApps(apps);
   const day = best && new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(best.date);
-  write(byId("month-note"), [!byId("month-apps").hidden && "Where you dictated most.", day && `Best day: ${day}, with ${plural(best.words, "word")}.`, longest > 1 && `Longest streak: ${plural(longest, "day")}.`].filter(Boolean).join(" "));
+  write(byId("month-note"), [!byId("month-apps").hidden && "Share of your dictations by app.", day && `Best day: ${day}, with ${plural(best.words, "word")}.`, longest > 1 && `Longest streak: ${plural(longest, "day")}.`].filter(Boolean).join(" "));
 }
