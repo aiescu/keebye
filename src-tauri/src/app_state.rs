@@ -1543,6 +1543,11 @@ impl AppState {
         self.history.clone()
     }
 
+    /// Why it did not, in the words of the History window.
+    pub(crate) fn history_problem(&self) -> Option<String> {
+        self.history_problem.clone()
+    }
+
     /// The history database, or why it could not be opened. An isolated debug
     /// session has neither.
     fn saved_history(&self) -> Result<Option<&Db>, String> {

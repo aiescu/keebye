@@ -17,7 +17,7 @@ use keebye_core::chat::{Action, Item, Works};
 use keebye_core::owner::Account;
 use keebye_core::run_state::RunState;
 
-use super::desk::{Around, Desk, Message, Told, SIGNED_OUT};
+use super::desk::{Around, Desk, Message, Told, NOT_KEPT, SIGNED_OUT};
 use super::NEED_PRO;
 use crate::db::{tests::mem_db, Db};
 use crate::local_agents::{Permit, Program};
@@ -56,6 +56,8 @@ struct Stage {
     stood: Mutex<HashMap<String, RunState>>,
     /// The database is not open yet.
     closed: AtomicBool,
+    /// It will not open at all, for this reason.
+    unkept: Mutex<Option<String>>,
     /// Moves only while a chat waits, and not beyond `stop`.
     clock: AtomicI64,
     stop: AtomicI64,
@@ -75,6 +77,10 @@ impl Around for Seen {
     fn db(&self) -> Option<Arc<Db>> {
         let closed = self.0.closed.load(Ordering::SeqCst);
         (!closed).then(|| self.0.db.clone())
+    }
+
+    fn unkept(&self) -> Option<String> {
+        self.0.unkept.lock().unwrap().clone()
     }
 
     fn program(&self, works: Works) -> Option<Program> {
@@ -147,6 +153,7 @@ impl Stage {
             told: Mutex::default(),
             stood: Mutex::default(),
             closed: AtomicBool::new(false),
+            unkept: Mutex::default(),
             clock: AtomicI64::new(RESET - 3_600),
             stop: AtomicI64::new(0),
             root,
@@ -726,6 +733,22 @@ fn chats_come_as_soon_as_the_database_is_open() {
 }
 
 #[test]
+fn nobody_hears_that_something_is_kept_when_it_is_not() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.closed.store(true, Ordering::SeqCst);
+    let choose = || desk.set_own(|own| own.works = Some(Works::Codex));
+    // Not open yet. What is kept there is not known either.
+    assert_eq!(choose(), Err(NOT_KEPT.into()));
+    assert_eq!(desk.own().unwrap().works, None);
+    // It stays closed until Keebye starts again. So long the choice counts.
+    let why = "Keebye could not open your saved history.";
+    *stage.unkept.lock().unwrap() = Some(why.into());
+    assert_eq!(choose(), Err(why.into()));
+    assert_eq!(desk.own().unwrap().works, Some(Works::Codex));
+}
+
+#[test]
 fn every_way_to_fail_leaves_a_way_on() {
     let stage = Stage::new();
     let desk = stage.desk();
@@ -808,8 +831,10 @@ fn the_page_gets_a_chat_in_one_piece() {
         works: None,
         found: vec![Works::Codex],
         blocked: None,
+        unkept: None,
     });
-    let expected = r#"{"blocked":null,"found":["codex"],"name":"Kee","note":"","works":null}"#;
+    let expected =
+        r#"{"blocked":null,"found":["codex"],"name":"Kee","note":"","unkept":null,"works":null}"#;
     assert_eq!(setup.unwrap().to_string(), expected);
 }
 

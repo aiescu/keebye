@@ -58,6 +58,8 @@ pub struct AgentSetup {
     pub found: Vec<Works>,
     /// Why Kee cannot work now.
     pub blocked: Option<Blocked>,
+    /// Why nothing here is saved now.
+    pub unkept: Option<String>,
 }
 
 /// The page goes by `why` and shows `text`.
@@ -168,6 +170,12 @@ impl Around for App {
         self.0
             .try_state::<crate::app_state::AppState>()?
             .history_db()
+    }
+
+    fn unkept(&self) -> Option<String> {
+        self.0
+            .try_state::<crate::app_state::AppState>()?
+            .history_problem()
     }
 
     fn program(&self, works: Works) -> Option<Program> {
@@ -310,7 +318,7 @@ async fn away<T: Send + 'static>(
         .map_err(|_| FAILED.to_string())?
 }
 
-fn setup(app: &AppHandle, own: OwnAgent) -> AgentSetup {
+fn setup(app: &AppHandle, desk: &Desk, own: OwnAgent) -> AgentSetup {
     let found = found();
     AgentSetup {
         name: match own.name.as_str() {
@@ -321,6 +329,7 @@ fn setup(app: &AppHandle, own: OwnAgent) -> AgentSetup {
         works: works(own.works, &found),
         found,
         blocked: blocked(app),
+        unkept: desk.around.unkept(),
     }
 }
 
@@ -330,7 +339,8 @@ pub async fn agent_setup(app: AppHandle, webview: tauri::Webview) -> Result<Agen
     let handle = app.clone();
     // Signed out, it says so in `blocked`.
     away(app, move |desk| {
-        Ok(setup(&handle, desk.own().unwrap_or_default()))
+        let own = desk.own().unwrap_or_default();
+        Ok(setup(&handle, &desk, own))
     })
     .await
 }
@@ -347,7 +357,7 @@ pub async fn agent_save(
     let handle = app.clone();
     away(app, move |desk| {
         let own = desk.set_own(|own| (own.name, own.note) = words)?;
-        Ok(setup(&handle, own))
+        Ok(setup(&handle, &desk, own))
     })
     .await
 }
@@ -362,7 +372,7 @@ pub async fn agent_choose(
     let handle = app.clone();
     away(app, move |desk| {
         let own = desk.set_own(|own| own.works = Some(works))?;
-        Ok(setup(&handle, own))
+        Ok(setup(&handle, &desk, own))
     })
     .await
 }

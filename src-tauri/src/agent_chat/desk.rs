@@ -38,7 +38,8 @@ const NOTHING_TO_REPEAT: &str = "There is no message in this chat to try again."
 const NO_THREAD: &str = "Keebye could not start the work. Try again in a moment.";
 const NOT_READ: &str = "This chat could not be opened. Try again in a moment.";
 const NOT_DELETED: &str = "This chat could not be deleted. Try again in a moment.";
-const NOT_KEPT: &str = "Keebye cannot open its saved data right now. Try again in a moment.";
+pub(super) const NOT_KEPT: &str =
+    "Keebye cannot open its saved data right now. Try again in a moment.";
 
 /// Most characters of one message.
 const MOST_MESSAGE: usize = 20_000;
@@ -60,6 +61,8 @@ pub(super) trait Around: Send + Sync + 'static {
     /// Whether work of `owner` may go on right now.
     fn permit(&self, owner: &Account) -> Permit;
     fn db(&self) -> Option<Arc<Db>>;
+    /// Why there will be no database until Keebye starts again.
+    fn unkept(&self) -> Option<String>;
     /// Looks the program up anew. It can be updated or removed at any time.
     fn program(&self, works: Works) -> Option<Program>;
     /// The checked folder of a project.
@@ -826,22 +829,25 @@ impl Desk {
         self.open(|inner, _| Ok(inner.own.clone()))
     }
 
-    /// Changes how the person wants Kee.
+    /// Changes how the person wants Kee. Where nothing can be kept it counts
+    /// until Keebye closes, and the answer is the reason.
     pub fn set_own(&self, change: impl FnOnce(&mut OwnAgent)) -> Result<OwnAgent, String> {
-        let db = self.around.db();
+        let (db, unkept) = (self.around.db(), self.around.unkept());
         let own = self.open(|inner, _| {
             let mut own = inner.own.clone();
             change(&mut own);
             if let Some((db, owner)) = db.zip(inner.owner()) {
                 let kept = db.save_own_agent(owner.person(), &own);
                 kept.map_err(|_| NOT_KEPT)?;
+            } else if unkept.is_none() {
+                return Err(NOT_KEPT.into());
             }
             inner.own = own.clone();
             Ok(own)
         })?;
         // The list and the notices call it by its new name.
         self.tell_all();
-        Ok(own)
+        unkept.map_or(Ok(own), Err)
     }
 
     /// Chats that work or wait, for whoever wants to end Keebye.
