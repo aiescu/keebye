@@ -34,6 +34,8 @@ You choose this for each chat, and it counts from the next message on.
 | **Only look** | Read the folder you picked and search the web. Nothing is changed. Every new chat with a folder starts with it. |
 | **May change files** | Also change files in that folder. Stopping does not undo a change, and Keebye keeps no copy of what was there before, so use a folder that you can restore, for example with Git. |
 
+You pick the folder yourself, from the list or in the dialog of your system. It can be any folder of yours on this computer and needs no Git. Without Git nothing brings back what Kee changed, so make a copy first. Keebye refuses your whole home folder, folders of the system, links, and folders on a network drive, and says so. Terminals and [coding tasks](voice-tasks.md#start-a-coding-task) still need a Git project.
+
 The two agents keep to this in different ways:
 
 - **Claude Code** gets only the tools for reading, searching and, if you allow it, changing files. It cannot run commands, so it cannot run your tests either. With a folder it sees the results of a web search and cannot open the pages, so that a page cannot make it give away what stands in your files.
