@@ -261,6 +261,22 @@ test("Check now stands in the row for offline use, for Pro only", async () => {
   expect(el("offline-row").hidden).toBe(true);
 });
 
+test("a check of one account answers nothing about the next, which is asked for itself", async () => {
+  const answers: Array<(value: unknown) => void> = [];
+  replies.account_plan_refresh = () => new Promise(resolve => { answers.push(resolve); });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  account.render({ ...ada, session_revision: 5, user: { email: "grace@example.com", name: null } }, true); await settle();
+  el("pro-check").click(); await settle();
+  expect(answers).toHaveLength(2);
+  answers[0](plan({ plan: "lifetime" })); await settle();
+  expect(el("account-plan").textContent).toBe("Pro yearly");
+  expect(el("account-checked").textContent).toBe("Checking your plan…");
+  answers[1](plan({ plan: "monthly" })); await settle();
+  expect(el("account-plan").textContent).toBe("Pro monthly");
+  expect(el("account-checked").textContent).toMatch(/^Checked /);
+});
+
 test("what came of a check stays true while the page stays open", async () => {
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   try {
@@ -458,6 +474,7 @@ test("below the card stands the month: what Insights counts, and the apps with t
   // An app without an icon here shows its first letter, as on Home.
   expect(apps[1].querySelector<HTMLElement>("[data-initial]")!.dataset.initial).toBe("L");
   expect(apps[0].dataset.hover).toBe("5 of 10 dictations went into Slack");
+  expect(apps.map(app => app.querySelector<HTMLElement>(".month-line")!.style.getPropertyValue("--share"))).toEqual(["0.5", "0.3", "0.1"]);
   const best = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date(2026, 11, 6));
   expect(text("month-note")).toBe(`Share of your dictations by app. Best day: ${best}, with 3,000 words. Longest streak: 2 days.`);
   expect(el("month-insights").dataset.navigate).toBe("insights");
