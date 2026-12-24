@@ -151,6 +151,10 @@ test("the dots of the answer to What needs me? are as light by day as by night, 
   const night = read("theme.css").split("@media (prefers-color-scheme: light)")[0], answer = rule(read("chat.css"), ".kee-report {");
   for (const name of ["amber", "success", "teal"]) expect(answer, name).toContain(`--${name}: ${new RegExp(`--${name}: (#\\w+);`).exec(night)![1]};`);
 });
+test("a text to copy ends right over its button", () => {
+  // The space under every paragraph of an answer has two names. One name alone would lose against it.
+  expect(rule(read("chat.css"), ":is(.answer, .aside) .md-words > p {")).toContain("margin: 0;");
+});
 
 test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
   const css = read("settings.css"), correction = read("correction.css");

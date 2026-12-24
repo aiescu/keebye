@@ -147,7 +147,7 @@ body:has(.kee:not([hidden])) .term-notice { top: 54px; bottom: auto; }
 .md-bar button.quiet { min-height: 26px; padding: 2px 9px; border-radius: 7px; font-size: 12.5px; }
 .md-code pre { margin: 0; padding: 4px 14px 13px; overflow-x: auto; font-size: 13px; line-height: 1.6; overflow-wrap: normal; tab-size: 2; }
 .md-words { border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
-.md-words > p { margin: 0; padding: 13px 16px 4px; white-space: pre-wrap; }
+:is(.answer, .aside) .md-words > p { margin: 0; padding: 13px 16px 4px; white-space: pre-wrap; }
 .md-words .md-bar { justify-content: flex-end; padding: 0 6px 6px; }
 
 /* --- In the list ------------------------------------------------------------------- */
