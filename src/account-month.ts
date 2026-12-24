@@ -6,27 +6,25 @@ import { write } from "./activation";
 import { appLabel } from "./app-icons";
 import { appName } from "./app-name";
 import { formatSaved, savedMinutes, TYPING_WPM } from "./dashboard";
-import { HEAT_DAYS, localDate, type InsightsStats } from "./insights";
+import { lastMonth, localDate, type InsightsStats } from "./insights";
 
-export interface Month {
+/** What the page says of a month besides its words, which stand on the card. */
+export interface MonthNumbers {
   dictations: number;
   /** Minutes, or null while no pace is known. */
   saved: number | null;
-  /** Days with a dictation. */
-  days: number;
-  /** The most of them in a row. */
+  /** Days with a dictation, and the most of them in a row. */
+  used: number;
   longest: number;
   best: { date: Date; words: number } | null;
 }
 
-export function monthOf(stats: InsightsStats): Month {
-  const days = stats.days.slice(-HEAT_DAYS);
+export function monthOf(stats: InsightsStats): MonthNumbers {
+  const { days, words, dictations, used, longest } = lastMonth(stats);
   const best = days.reduce((most, day) => day.words > most.words ? day : most, { date: "", words: 0 });
   return {
-    dictations: stats.dictations_total,
-    saved: savedMinutes(stats.words_total, stats.wpm ? Math.round(stats.wpm) : null),
-    days: days.filter(day => day.dictations > 0).length,
-    longest: stats.streak_longest,
+    dictations, used, longest,
+    saved: savedMinutes(words, stats.wpm ? Math.round(stats.wpm) : null),
     best: best.words ? { date: localDate(best.date), words: best.words } : null,
   };
 }
@@ -89,7 +87,7 @@ function appRow({ name, count }: AppCount, total: number): HTMLLIElement {
 
 /** Fewer say nothing about anyone. */
 const ENOUGH = 10;
-export const enough = (stats: InsightsStats | null) => !!stats && stats.dictations_total >= ENOUGH;
+export const enough = (stats: InsightsStats | null) => !!stats && lastMonth(stats).dictations >= ENOUGH;
 
 const show = (id: string, visible: boolean) => { byId(id).hidden = !visible; };
 const only = (numbers: boolean) => {
@@ -98,8 +96,9 @@ const only = (numbers: boolean) => {
 };
 
 /** What the page says while there is little to count. */
-export function renderStart(dictations: number): void {
+export function renderStart(stats: InsightsStats): void {
   only(false);
+  const { dictations } = lastMonth(stats);
   write(byId("month-start-count"), dictations ? `${plural(dictations, "dictation")} so far` : "No dictations yet");
   write(byId("month-start-text"), `${dictations ? "With a few more" : "Once there are some"}, you see here how much time you save and which apps you talk into.`);
 }
@@ -107,10 +106,10 @@ export function renderStart(dictations: number): void {
 /** What the page says about a month with enough dictations in it. */
 export function renderMonth(stats: InsightsStats, apps: Apps | null): void {
   only(true);
-  const { dictations, saved, days, longest, best } = monthOf(stats);
+  const { dictations, saved, used, longest, best } = monthOf(stats);
   write(byId("month-dictations"), dictations.toLocaleString());
   write(byId("month-saved"), saved === null ? "" : formatSaved(saved));
-  write(byId("month-days"), days.toLocaleString());
+  write(byId("month-days"), used.toLocaleString());
   const savedStat = byId("month-saved").parentElement!;
   savedStat.hidden = saved === null;
   savedStat.dataset.hover = `Compared with typing ${TYPING_WPM} words per minute`;

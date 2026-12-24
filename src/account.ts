@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { countApps, enough, renderMonth, renderStart } from "./account-month";
 import { write } from "./activation";
-import { HEAT_DAYS, readStats, type InsightsStats } from "./insights";
+import { HEAT_DAYS, lastMonth, readStats, type InsightsStats } from "./insights";
 import { prefersMotion } from "./motion";
 import { released } from "./press";
 import { drawRibbon } from "./ribbon";
@@ -154,7 +154,7 @@ export function keptWords(plan: AccountPlan, history: HistoryState | null): stri
 
 /** The caption under the ribbon. History is the only place that counts words. */
 export function wordsText(stats: InsightsStats | null, recording: boolean): string {
-  const words = stats ? stats.days.slice(-HEAT_DAYS).reduce((sum, entry) => sum + entry.words, 0) : 0;
+  const words = stats ? lastMonth(stats).words : 0;
   if (words > 0) return `${words.toLocaleString()} ${words === 1 ? "word" : "words"} on this computer in the last ${HEAT_DAYS} days`;
   return recording ? "Your words of the last 30 days appear here" : "History is off, so Keebye counts no words";
 }
@@ -277,11 +277,11 @@ export function createAccount(report: (message: string) => void, reload: () => v
     history = state;
     draw();
     write(byId("account-words"), wordsText(stats, state?.recording_enabled !== false));
-    const days = (stats?.days ?? []).slice(-HEAT_DAYS).map(entry => entry.words);
+    const days = stats ? lastMonth(stats).days.map(entry => entry.words) : [];
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
     // Where nothing is saved there is nothing to look forward to.
     const starts = state?.recording_enabled === true && !state.problem;
-    if (stats && enough(stats)) renderMonth(stats, apps); else if (stats) renderStart(stats.dictations_total);
+    if (stats && enough(stats)) renderMonth(stats, apps); else if (stats) renderStart(stats);
     show("account-month", enough(stats) || !!stats && starts);
   };
   /** For news while the page is on the screen. Opening it counts anyway. */

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createAccount, checkedWords, keptWords, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
-import type { InsightsStats } from "../src/insights";
+import { refreshInsights, type InsightsStats } from "../src/insights";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn(), listen: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
@@ -370,9 +370,10 @@ test("the ribbon has a bar for every day with words and a dot for every silent o
 
 // --- The last 30 days ---------------------------------------------------------------
 
-const month = (words: number[], more: Partial<InsightsStats> = {}): InsightsStats => ({
-  words_total: words.reduce((sum, count) => sum + count, 0), dictations_total: words.length * 4, wpm: 150, streak_current: 1, streak_longest: 6,
-  days: words.map((count, i) => ({ date: `2026-12-${String(i + 1).padStart(2, "0")}`, words: count, dictations: count ? 4 : 0 })), ...more,
+/** A reply whose totals are those of its days, `each` dictations on every day with words. */
+const month = (words: number[], more: Partial<InsightsStats> = {}, each = 4): InsightsStats => ({
+  words_total: words.reduce((sum, count) => sum + count, 0), dictations_total: words.filter(Boolean).length * each, wpm: 150, streak_current: 1, streak_longest: 6,
+  days: words.map((count, i) => ({ date: `2026-12-${String(i + 1).padStart(2, "0")}`, words: count, dictations: count ? each : 0 })), ...more,
 });
 const into = (...bundles: string[]) => bundles.map((target_bundle, id) => ({ id: id + 1, text: "Good morning", target_bundle }));
 const text = (id: string) => el(id).textContent;
@@ -383,7 +384,7 @@ test("below the card stands the month: what Insights counts, and the apps with t
   const account = page();
   account.render(ada, true); account.opened(); await settle();
   expect(el("account-month").hidden).toBe(false);
-  expect([text("month-dictations"), text("month-saved"), text("month-days")]).toEqual(["24", "1 h 50 min", "4"]);
+  expect([text("month-dictations"), text("month-saved"), text("month-days")]).toEqual(["16", "1 h 50 min", "4"]);
   const apps = [...document.querySelectorAll<HTMLElement>("#month-apps li")];
   expect(apps.map(app => app.textContent)).toEqual(["Slack50%", "Linear30%", "Mail10%"]);
   expect(apps[0].querySelector("img")!.src).toContain("/icons/apps/slack.png");
@@ -391,12 +392,25 @@ test("below the card stands the month: what Insights counts, and the apps with t
   expect(apps[1].querySelector<HTMLElement>("[data-initial]")!.dataset.initial).toBe("L");
   expect(apps[0].dataset.hover).toBe("5 of 10 dictations went into Slack");
   const best = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date(2026, 11, 6));
-  expect(text("month-note")).toBe(`Where you dictated most. Best day: ${best}, with 3,000 words. Longest streak: 6 days.`);
+  expect(text("month-note")).toBe(`Where you dictated most. Best day: ${best}, with 3,000 words. Longest streak: 2 days.`);
   expect(el("month-insights").dataset.navigate).toBe("insights");
 });
 
+test("someone who dictates every day reads the same numbers here and in Insights", async () => {
+  // 30 times 24 hours touch 31 days, and the reply counts them all.
+  const days = Array.from({ length: 31 }, (_, i) => new Date(2026, 10, 23 + i)).map(date =>
+    ({ date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`, words: 310, dictations: 20 }));
+  replies.insights_stats = () => ({ words_total: 9610, dictations_total: 620, wpm: 150, streak_current: 31, streak_longest: 31, days });
+  const account = page();
+  account.render(ada, true); account.opened(); await refreshInsights(); await settle();
+  expect([text("month-dictations"), text("month-days")]).toEqual(["600", "30"]);
+  expect(text("month-note")).toMatch(/Longest streak: 30 days\.$/);
+  expect(text("account-words")).toBe("9,300 words on this computer in the last 30 days");
+  expect([text("insights-words"), text("insights-dictations"), text("insights-streak"), text("insights-streak-longest")]).toEqual(["9,300", "600", "30 days", "Longest: 30 days"]);
+});
+
 test("without the list of dictations the numbers stand alone, and without a pace nothing is said to be saved", async () => {
-  replies.insights_stats = () => month([40, 60], { dictations_total: 12, wpm: null, streak_longest: 1 });
+  replies.insights_stats = () => month([40, 0, 60], { wpm: null }, 6);
   const account = page();
   account.render(ada, true); account.opened(); await settle();
   expect(el("account-month").hidden).toBe(false);
@@ -406,7 +420,7 @@ test("without the list of dictations the numbers stand alone, and without a pace
 });
 
 test("a dictation made while the page is open is counted, and one made while it is closed waits", async () => {
-  replies.insights_stats = () => month([400, 0, 0]);
+  replies.insights_stats = () => month([400, 0, 0], {}, 12);
   const account = page();
   account.render(ada, true); await settle();
   heard["history-updated"](); await settle();
@@ -414,9 +428,9 @@ test("a dictation made while the page is open is counted, and one made while it 
   el("panel-account").hidden = false;
   account.opened(); await settle();
   expect(text("month-dictations")).toBe("12");
-  replies.insights_stats = () => month([400, 0, 0, 643]);
+  replies.insights_stats = () => month([400, 0, 0, 643], {}, 12);
   heard["history-updated"](); await settle();
-  expect(text("month-dictations")).toBe("16");
+  expect(text("month-dictations")).toBe("24");
   // Whoever signs in on this page sees the month without opening it again.
   account.render({ authenticated: false, session_revision: 5, user: null }, false);
   account.render({ ...ada, session_revision: 6 }, true); await settle();
@@ -432,7 +446,7 @@ test("nothing below the card is seen before it has its place, and it never waits
     const account = page();
     account.render(ada, true); account.opened(); await settle();
     expect(waits()).toBe(true);
-    answer(month([400, 0, 643])); await settle();
+    answer(month([400, 0, 643], {}, 6)); await settle();
     expect(waits()).toBe(false);
     // What stands there already stays in sight while it is counted again.
     account.opened(); await settle();
@@ -445,7 +459,7 @@ test("nothing below the card is seen before it has its place, and it never waits
 });
 
 test("the month is only there for someone who is signed in", async () => {
-  replies.insights_stats = () => month([400, 0, 643]);
+  replies.insights_stats = () => month([400, 0, 643], {}, 6);
   replies.history_list = () => into("com.apple.mail");
   const account = page();
   account.render(ada, true); account.opened(); await settle();
@@ -456,12 +470,12 @@ test("the month is only there for someone who is signed in", async () => {
   expect(el("account-month").hidden).toBe(true);
 });
 
-test.each<[string, Partial<InsightsStats>, string]>([
-  ["no dictation", { dictations_total: 0 }, "No dictations yet|Once there are some, you see here how much time you save and which apps you talk into."],
-  ["one", { dictations_total: 1 }, "1 dictation so far|With a few more, you see here how much time you save and which apps you talk into."],
-  ["nine", { dictations_total: 9 }, "9 dictations so far|With a few more, you see here how much time you save and which apps you talk into."],
-])("with %s the month is one kind line and the practice box, not a row of small numbers", async (_, more, line) => {
-  replies.insights_stats = () => month([3], more);
+test.each<[string, number, string]>([
+  ["no dictation", 0, "No dictations yet|Once there are some, you see here how much time you save and which apps you talk into."],
+  ["one", 1, "1 dictation so far|With a few more, you see here how much time you save and which apps you talk into."],
+  ["nine", 9, "9 dictations so far|With a few more, you see here how much time you save and which apps you talk into."],
+])("with %s the month is one kind line and the practice box, not a row of small numbers", async (_, count, line) => {
+  replies.insights_stats = () => month([count && 3], {}, count);
   replies.history_stats = () => ({ recording_enabled: true, problem: null });
   const account = page();
   account.render(ada, true); account.opened(); await settle();
@@ -472,7 +486,7 @@ test.each<[string, Partial<InsightsStats>, string]>([
   for (const id of ["month-stats", "month-insights", "month-apps", "month-note"]) expect(el(id).hidden, id).toBe(true);
   // Nobody needs the shares of so few, so the history stays unread.
   expect(calls("history_list")).toHaveLength(0);
-  replies.insights_stats = () => month([400], { dictations_total: 10 });
+  replies.insights_stats = () => month([400], {}, 10);
   account.opened(); await settle();
   expect(el("month-start").hidden).toBe(true);
   for (const id of ["month-stats", "month-insights", "month-note"]) expect(el(id).hidden, id).toBe(false);
@@ -482,7 +496,7 @@ test.each([
   ["history is off", { recording_enabled: false, problem: null }],
   ["the history could not be opened", { recording_enabled: true, problem: "Keebye could not open your saved history." }],
 ])("where %s, nothing is said about a month nobody counted", async (_, history) => {
-  replies.insights_stats = () => month([], { dictations_total: 0 });
+  replies.insights_stats = () => month([]);
   replies.history_stats = () => history;
   const account = page();
   account.render(ada, true); account.opened(); await settle();
