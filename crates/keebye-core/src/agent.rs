@@ -407,6 +407,7 @@ mod tests {
             "## Code",
             &[
                 "find the cause first",
+                "name file, line and how to see it",
                 "Make the smallest change that does it.",
                 "If you cannot, name the commands.",
                 "Never change a test only so that it passes",
