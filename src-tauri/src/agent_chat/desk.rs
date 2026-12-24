@@ -36,6 +36,7 @@ const TOO_MANY: &str = "Three chats are working already. Stop one, or wait until
 const NOTHING_TO_REPEAT: &str = "There is no message in this chat to try again.";
 const NO_THREAD: &str = "Keebye could not start the work. Try again in a moment.";
 const NOT_READ: &str = "This chat could not be opened. Try again in a moment.";
+const NOT_DELETED: &str = "This chat could not be deleted. Try again in a moment.";
 
 /// Most characters of one message.
 const MOST_MESSAGE: usize = 20_000;
@@ -702,6 +703,45 @@ impl Desk {
             Some(until) => self.begin(id, Start::Wait(until), |_, _| Ok(())),
             None => Ok(row),
         }
+    }
+
+    pub fn rename(&self, id: &str, called: &str) -> Result<Row, String> {
+        let called = title(called);
+        let row = self.open_chat(id, |chat, _| {
+            chat.head.row.title = called;
+            Ok(chat.head.row.clone())
+        })?;
+        self.publish_and_save(id);
+        Ok(row)
+    }
+
+    /// Deletes a chat for good. The program's own files about it stay.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let db = self.around.db();
+        // Out of the list first. After that nobody writes it down again.
+        let (person, mut chat) = self.open(|inner, _| {
+            let person = inner.owner.as_ref().map(|owner| owner.person().to_owned());
+            let is_it = |chat: &Chat| chat.head.row.id == id;
+            let at = inner.chats.iter().position(is_it).ok_or(GONE)?;
+            Ok((person.ok_or(SIGNED_OUT)?, inner.chats.remove(at)))
+        })?;
+        if let Some(cancel) = chat.work.take().and_then(|work| work.cancel) {
+            cancel.stop();
+        }
+        let gone = {
+            let _saving = lock(&self.saving);
+            db.map_or(Ok(()), |db| db.remove_chat(&person, id))
+        };
+        if gone.is_err() {
+            let mut inner = self.inner();
+            let same = |owner: &Account| owner.person() == person;
+            if inner.owner.as_ref().is_some_and(same) {
+                chat.head.row.stands(Standing::default());
+                inner.chats.push(chat);
+            }
+        }
+        self.around.tell(Told::Chats);
+        gone.map_err(|_| NOT_DELETED.into())
     }
 
     /// Chats that work or wait, for whoever wants to end Keebye.

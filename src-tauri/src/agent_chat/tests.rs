@@ -484,6 +484,19 @@ fn another_name_for_the_same_person_disturbs_nothing() {
 }
 
 #[test]
+fn a_deleted_chat_is_gone_even_while_it_works() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("blocked");
+    let id = desk.send(stage.message("Wait")).unwrap().0.id;
+    desk.delete(&id).unwrap();
+    until("is let go", || Arc::strong_count(&desk) == 1);
+    assert!(desk.rows().unwrap().is_empty());
+    assert!(stage.db.chats("ana@example.com").unwrap().is_empty());
+    assert!(desk.delete(&id).is_err());
+}
+
+#[test]
 fn a_chat_that_cannot_be_read_is_not_written_over() {
     let stage = Stage::new();
     let desk = stage.desk();
