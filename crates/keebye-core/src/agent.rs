@@ -93,6 +93,25 @@ fn one_line(name: &str, most: usize) -> String {
     words.join(" ").chars().take(most).collect()
 }
 
+/// `text` as a string in TOML, which is how Codex reads a setting on its
+/// command line. Everything stays on one line.
+pub fn toml_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +299,26 @@ mod tests {
         let note = "ă".repeat(MOST_NOTE_CHARS + 1);
         let text = instructions(&note, &facts(None, Access::Read));
         assert_eq!(text.matches('ă').count(), MOST_NOTE_CHARS);
+    }
+
+    #[test]
+    fn a_text_becomes_one_line_of_toml() {
+        assert_eq!(
+            toml_string("Say \"hi\".\n\tC:\\new\u{1}\u{7f} ăș 👋"),
+            r#""Say \"hi\".\n\tC:\\new\u0001\u007F ăș 👋""#
+        );
+    }
+
+    #[test]
+    fn codex_reads_the_same_text_as_claude_code() {
+        let text = instructions(
+            "Say \"tu\" to me.\r\n\tC:\\work",
+            &facts(None, Access::Read),
+        );
+        let line = toml_string(&text);
+        assert!(!line.contains(char::is_control));
+        // JSON writes these texts the same way, so its reader can judge.
+        let read: String = serde_json::from_str(&line).unwrap();
+        assert_eq!(read, text);
     }
 }
