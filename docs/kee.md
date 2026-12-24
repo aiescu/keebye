@@ -12,6 +12,8 @@ Kee needs Claude Code or Codex, installed and signed in.
 - With both, Keebye asks once which one Kee should work with.
 - With neither, the page has a link to each. Install one, sign in there once, and choose **Check again**.
 
+An older Claude Code or Codex may not know everything that Keebye asks it for. The options of a chat were compared with the help of Claude Code 2.1.357 and Codex 0.179.0. Older versions were not tried, so if yours is older and a chat does not start, update it first.
+
 To change it later, choose **with Claude Code** or **with Codex** under the field. The choice counts for new chats. There you can also give Kee another name and write down what it should always know, such as what you do and how you like your texts. What Kee is told besides is the same for everybody and stands in [the source code](../crates/keebye-core/src/agent).
 
 ## Write or speak
