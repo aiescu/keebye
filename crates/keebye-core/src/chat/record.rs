@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::standing::{interrupted, Standing, State};
+use super::standing::{interrupted, Cut, Standing, State};
 use super::{Item, Log, Works};
 use crate::agent::Access;
 
@@ -64,15 +64,24 @@ pub struct Head {
     pub session: Option<String>,
 }
 
+impl Head {
+    /// Work was under way when it was written down.
+    pub fn was_cut_off(&self) -> bool {
+        self.row.state == State::Working || self.row.retry_at.is_some()
+    }
+}
+
 /// A chat from an earlier start of Keebye. What was under way then has ended,
 /// and nothing begins again by itself.
 pub fn reopen(head: &mut Head, items: Vec<Item>, name: &str) -> Log {
     let mut log = Log::load(items);
-    let waited = head.row.retry_at.is_some();
-    if head.row.state == State::Working || waited {
-        let standing = interrupted(&mut log, name, waited);
-        head.row.stands(standing);
-    }
+    let cut = match head.row.state {
+        State::Working => Cut::Closed,
+        _ if head.row.retry_at.is_some() => Cut::ClosedWaiting,
+        _ => return log,
+    };
+    let standing = interrupted(&mut log, name, cut);
+    head.row.stands(standing);
     log
 }
 
@@ -150,6 +159,7 @@ mod tests {
         for state in [State::Resting, State::Ready, State::Needs, State::Limit] {
             let mut kept = head();
             kept.row.state = state;
+            assert!(!kept.was_cut_off() && head().was_cut_off());
             assert!(reopen(&mut kept, vec![], "Kee").items().is_empty());
             assert_eq!(kept.row.state, state);
         }

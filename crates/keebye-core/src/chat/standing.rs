@@ -175,18 +175,32 @@ pub fn stopped(log: &mut Log, name: &str) -> Standing {
     Standing::new(State::Resting, "Stopped")
 }
 
-/// Keebye ended while the agent worked. Nothing starts again by itself.
-/// `waited`: it was at a limit until its reset.
-pub fn interrupted(log: &mut Log, name: &str, waited: bool) -> Standing {
+/// Why Keebye itself ended the work in a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    Closed,
+    /// It closed while the chat was at a limit until its reset.
+    ClosedWaiting,
+    /// The person signed out, or their login ran out.
+    SignedOut,
+}
+
+/// The work was cut off. Nothing starts again by itself.
+pub fn interrupted(log: &mut Log, name: &str, cut: Cut) -> Standing {
     log.stops();
-    let what = if waited {
-        "waiting for the limit to reset"
-    } else {
-        "working"
+    let text = match cut {
+        Cut::Closed => format!("Keebye closed while {name} was working."),
+        Cut::ClosedWaiting => {
+            format!("Keebye closed while {name} was waiting for the limit to reset.")
+        }
+        Cut::SignedOut => format!("{name} stopped because Keebye was signed out."),
     };
-    let text = format!("Keebye closed while {name} was {what}.");
     log.note(Tone::Info, &text, Some(Action::Retry));
-    Standing::new(State::Resting, "Stopped when Keebye closed")
+    let line = match cut {
+        Cut::SignedOut => "Stopped when you were signed out",
+        _ => "Stopped when Keebye closed",
+    };
+    Standing::new(State::Resting, line)
 }
 
 #[cfg(test)]
@@ -365,10 +379,14 @@ mod tests {
         let mut log = asked();
         assert_eq!(stopped(&mut log, "Kee").state, State::Resting);
         assert_eq!(notes(&log), [("You stopped Kee.", None)]);
-        let mut log = asked();
-        assert_eq!(interrupted(&mut log, "Kee", false).state, State::Resting);
-        let text = "Keebye closed while Kee was working.";
-        assert_eq!(notes(&log), [(text, Some(Action::Retry))]);
+        for (cut, text) in [
+            (Cut::Closed, "Keebye closed while Kee was working."),
+            (Cut::SignedOut, "Kee stopped because Keebye was signed out."),
+        ] {
+            let mut log = asked();
+            assert_eq!(interrupted(&mut log, "Kee", cut).state, State::Resting);
+            assert_eq!(notes(&log), [(text, Some(Action::Retry))]);
+        }
     }
 
     #[test]
