@@ -294,6 +294,7 @@ export function wireKee(owner: KeeOwner): Kee {
     folder: () => owner.offer().projects.find(one => one.id === field.read().project),
     fill(text) { field.set(text); field.focus(); },
     report: () => report(owner.runs()),
+    focus,
     chosen(answer) { setup = answer; draw(); field.focus(); },
   });
   const head = wireHead({
@@ -321,6 +322,8 @@ export function wireKee(owner: KeeOwner): Kee {
     },
   });
   const thread = wireThread(el("chat-thread"), { act, open: owner.openLink, copy: (text, button) => void copyText(text).then(ok => copied(button, ok)) });
+
+  function focus(): void { if (form.hidden) start.focus(); else field.focus(); }
 
   /** A button with a word says it with the word, one with a picture by its picture. */
   function copied(button: HTMLButtonElement, ok: boolean): void {
@@ -352,7 +355,7 @@ export function wireKee(owner: KeeOwner): Kee {
     name: called,
     open: openChat,
     start: () => { if (current) begin(); },
-    focus() { if (form.hidden) start.focus(); else field.focus(); },
+    focus,
     listens: () => !root.hidden && field.hasKeyboard(),
     seen,
     tick(now) { if (row()?.state === "working") thread.tick(now); start.refresh(); },

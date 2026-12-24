@@ -286,6 +286,30 @@ test("without an agent the page says how to get one, and looks again when asked"
   expect(view()).toBe("start");
 });
 
+test("Check again shows that it looks, and says when nothing has changed", async () => {
+  Object.assign(app.kee.setup, { works: null, found: [] });
+  app.agents = { claude: false, codex: false, blocked: null };
+  await start();
+  let answer = () => {};
+  bridge.invoke = (command: string, args: unknown) => command === "agent_setup" ? new Promise(done => { answer = () => done(app.invoke(command, args)); }) : app.invoke(command, args);
+  const again = named("Check again") as HTMLButtonElement, still = $("#kee-solve [role=status]"), heard: string[] = [];
+  new MutationObserver(() => heard.push(still.textContent!)).observe(still, { childList: true });
+  for (let i = 0; i < 2; i++) {
+    again.focus();
+    await click(again);
+    expect([again.disabled, still.textContent]).toEqual([true, ""]);
+    answer();
+    await settle(50);
+    expect([again.disabled, still.textContent, document.activeElement]).toEqual([false, "Still no Claude Code or Codex on this computer.", again]);
+  }
+  expect(heard.filter(Boolean)).toHaveLength(2);
+  app.kee.setup.found = ["codex"];
+  await click(again);
+  answer();
+  await settle(50);
+  expect([view(), document.activeElement]).toEqual(["start", field()]);
+});
+
 test("without Pro the page says what the Factory is and leads to the plans", async () => {
   const [, blocked] = readFileSync("src-tauri/src/factory_terminals.rs", "utf8").match(/NEED_PRO: &str = "(.+)"/)!;
   app.kee.setup.blocked = app.agents.blocked = blocked;

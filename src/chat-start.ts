@@ -28,6 +28,8 @@ export interface StartOwner {
   report(): Line[];
   /** Which agent Kee works with was chosen. */
   chosen(setup: AgentSetup): void;
+  /** Put the keyboard on what comes first now. */
+  focus(): void;
   /** The main window, where Keebye is set up. */
   back(): void;
   notice(text: string): void;
@@ -142,10 +144,22 @@ export function wireStart(owner: StartOwner): Start {
       one.onclick = run;
       return one;
     };
-    const again = button("Check again", "quiet", "Looks again whether Kee can work", () => void owner.load());
-    if (hurdle === "none") solve.replaceChildren(...GET.map(([name, url]) => button(name, "kee-key", "Opens the page of its maker in your browser", () => owner.openLink(url))), again);
-    else if (pro) solve.replaceChildren(button("See plans", "kee-key", "Opens the plans in your browser", () => void calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))), again);
-    else solve.replaceChildren(button("Open Keebye", "kee-key", "Go back to the main window", owner.back), again);
+    const again = button("Check again", "quiet", "Looks again whether Kee can work", () => void look()), still = make("p", "kee-still");
+    still.setAttribute("role", "status");
+    const look = async () => {
+      again.disabled = true;
+      write(still, "");
+      await owner.load();
+      again.disabled = false;
+      const free = [again, document.body].includes(document.activeElement as HTMLElement);
+      // What stood in the way is gone, and this button with it.
+      if (solve.hidden || !again.isConnected) return void (free && owner.focus());
+      if (free) again.focus();
+      write(still, hurdle === "none" ? "Still no Claude Code or Codex on this computer." : pro ? "This account still has no Pro." : "Nothing has changed yet.");
+    };
+    if (hurdle === "none") solve.replaceChildren(...GET.map(([name, url]) => button(name, "kee-key", "Opens the page of its maker in your browser", () => owner.openLink(url))), again, still);
+    else if (pro) solve.replaceChildren(button("See plans", "kee-key", "Opens the plans in your browser", () => void calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))), again, still);
+    else solve.replaceChildren(button("Open Keebye", "kee-key", "Go back to the main window", owner.back), again, still);
   }
 
   el("kee-choose").addEventListener("submit", event => {
