@@ -41,7 +41,7 @@
   <img alt="Any app with a text field" src="https://img.shields.io/badge/%2B%20any%20app%20with%20a%20text%20field-555555">
 </p>
 
-![Home in Keebye: the dictation key, the speech model that runs on this computer, and the dictations of today](docs/readme/home.png)
+![Home in Keebye: the dictation key, the speech model that runs on this computer, what else you can do, and the dictations of today](docs/readme/home.png)
 
 ## Watch the 2-minute demo
 
