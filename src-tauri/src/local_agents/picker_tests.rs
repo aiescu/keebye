@@ -328,7 +328,7 @@ fn a_chat_works_in_any_folder_of_the_person() {
 
 #[test]
 fn a_folder_that_no_chat_gets_has_its_own_reason() {
-    use folders::{BROKEN_GIT, HOME, MISSING, NAME, NOT_HERE, SYSTEM};
+    use folders::{BROKEN_GIT, HOME, MISSING, NAME, SYSTEM};
     let sandbox = Sandbox::new();
     let make = |name: &str| {
         let path = sandbox.root.join(name);
@@ -348,7 +348,7 @@ fn a_folder_that_no_chat_gets_has_its_own_reason() {
     {
         let link = sandbox.root.join("link");
         std::os::unix::fs::symlink(make("papers"), &link).unwrap();
-        refused.push((link, NOT_HERE));
+        refused.push((link, folders::NOT_HERE));
     }
     #[cfg(target_os = "macos")]
     for path in ["/usr", "/usr/bin", "/private", "/private/etc", "/Volumes"] {
