@@ -52,11 +52,6 @@
 .account-notice p { margin: 0; flex: 1; font-size: 12.5px; line-height: 1.5; }
 .account-notice button { flex: none; }
 
-.plan-has { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 32px; margin: 0 0 24px; }
-.plan-has .group-title { margin-left: 0; }
-.plan-has ul { margin: 0; padding: 0; list-style: none; }
-.plan-has li { padding: 6px 0; border-top: 1px solid var(--hairline); font-size: 13px; line-height: 1.45; }
-.plan-has[data-paused="true"] > :last-child ul { color: var(--faint); }
 .pass[data-tone="empty"] :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: var(--faint); }
 :is(#offline-pro, #account-note)[data-tone="warn"] { color: var(--amber); }
 #sign-out-answer { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -84,7 +79,6 @@ body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
   .pass-main { padding: 18px 20px 16px; }
   .pass-stub { flex-direction: row; align-items: center; justify-content: space-between; padding: 12px 20px; border-left: 0; border-top: 1.5px dashed #ffffff59; }
   .pass-stub > button { margin: 0; flex: none; }
-  .plan-has { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .account-notice { flex-wrap: wrap; }
 }
 @media (prefers-color-scheme: dark) {

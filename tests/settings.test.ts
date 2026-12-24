@@ -1259,12 +1259,9 @@ test('Vocabulary navigation preserves both unsaved editor drafts', async () => {
   expect(el('#dict-from').value).toBe('heard'); expect(el('#dict-to').value).toBe('written');
   expect(el('#snippet-expansion').value).toBe('draft text'); expect(writes).toHaveLength(0);
 });
-test('Account names what every plan has and what Pro adds', () => {
-  const text = el('.plan-has').textContent;
-  for (const fact of ['without a monthly limit', 'Apple Speech and Parakeet', '100 voice snippets', '30 days of history', 'up to 5 minutes per recording']) expect(text).toContain(fact);
-  expect(el('#plan-extra').textContent).toBe('With your Pro');
-  // Cloud speech is not released, so no plan promises it.
-  expect(text).not.toMatch(/cloud/i);
+test('Account says what one has, and compares no plans', () => {
+  expect(document.querySelector('#panel-account ul')).toBeNull();
+  expect(el('#panel-account').textContent).not.toMatch(/In every plan|With your Pro|Pro adds/);
 });
 test('permission rows show granted states, needed actions and query recovery', async () => {
   expect(el('#permission-mic-state').textContent).toBe('Granted'); expect(el('#permission-mic-state').dataset.state).toBe('granted'); expect(el('#permission-mic').hidden).toBe(true);

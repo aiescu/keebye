@@ -161,7 +161,6 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   expect(buttons()).toEqual(["Check now"]);
   expect(el("offline-pro").textContent).toMatch(/^Paused since/);
   expect(el("pro-check").hidden).toBe(true);
-  expect(el("plan-extra").textContent).toBe("With Pro, paused");
   el("account-retry").click(); await settle();
   expect(calls("account_plan_refresh")).toHaveLength(1);
   expect(el("account-checked").textContent).toContain("could not reach its server");

@@ -186,9 +186,6 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("offline-sign-in-row", offline.signIn !== "");
     show("account-offline", offline.pro !== "" || offline.signIn !== "");
 
-    const paused = plan.status === "paused" || plan.status === "payment_due" && plan.pro_until_ms === null;
-    write(byId("plan-extra"), !pays(plan) ? "Pro adds" : paused ? "With Pro, paused" : "With your Pro");
-    byId("plan-extra").closest<HTMLElement>(".plan-has")!.dataset.paused = String(paused);
     for (const id of ["account-leave", "sign-out-row"]) show(id, auth.authenticated);
     if (!auth.authenticated) askToLeave(false);
 
