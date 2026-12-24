@@ -144,6 +144,12 @@ test("Drafts keeps the arrangement it has beside the open sidebar, so nothing on
   expect(page.match(/h1\.display \{[^}]*font-size:clamp\([^;]*/g)!.every(size => size.includes("(100cqi - max(0px, var(--spare, 0px) - 16px))"))).toBe(true);
   expect(keeps()).toContain(".factory-intro");
 });
+test("on the invitation only the paper takes the room the sidebar leaves, and its words stay on their lines", () => {
+  const [, sky, paper] = /\.invite \{ display: grid; grid-template-columns: minmax\(0, (\d+)fr\) minmax\(0, (\d+)fr\);/.exec(readFileSync("src/refer.css", "utf8"))!.map(Number);
+  // The sky keeps the share it has beside the open sidebar, and so its line of bars does not grow.
+  expect(lines()).toContain(`[role="tabpanel"] .invite { grid-template-columns: calc((100% - var(--spare)) * ${sky} / ${sky + paper}) minmax(0, 1fr); }`);
+  expect(lines()).toContain(".invite-paper { padding-inline-end: calc(14px + var(--spare)); }");
+});
 test("in a narrow window the banner changes its arrangement on the way and not at the click", () => {
   // It asks for the room it has. The state of the sidebar is known before anything has moved.
   expect(css.split("\n").filter(line => line.includes("data-collapsed") && /home-|ready-|keycap/.test(line))).toEqual([]);

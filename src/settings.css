@@ -112,6 +112,8 @@ body[data-animate-sidebar][data-collapsed="true"] .nav-label:has(+ .nav-badge:no
     .set-copy, .chip-picker, .snippet-list p, .int-copy, .sub-hint, .command code), [role="tabpanel"] #custom-hotkey-controls p { margin-inline-end: var(--spare); }
   #dict-table th:not(:last-child) { width: calc((min(880px, 100vw - 276px) - 157px) / 2); }
   #dict-table :is(th, td):last-child { width: auto; }
+  [role="tabpanel"] .invite { grid-template-columns: calc((100% - var(--spare)) * 5 / 12) minmax(0, 1fr); }
+  [role="tabpanel"] .invite-paper { padding-inline-end: calc(14px + var(--spare)); }
 }
 
 /* --- Toolbar ---------------------------------------------------------------- */
