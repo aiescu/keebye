@@ -29,7 +29,7 @@ use crate::db::{Db, OwnAgent};
 use crate::factory_tasks::{permit_for, signed_in, work_scope};
 use crate::local_agents::{self, picker, Agent, Permit, Program};
 use crate::windows::{SETTINGS, TERMINALS};
-use desk::{Around, Desk, Message, Told, SIGNED_OUT};
+use desk::{Around, Desk, Message, Place, Told, SIGNED_OUT};
 
 /// How a chat stands, and what is new in it.
 const CHAT: &str = "agent-chat";
@@ -184,8 +184,12 @@ impl Around for App {
         local_agents::program(tool(works))
     }
 
-    fn folder(&self, path: &str) -> Result<PathBuf, String> {
-        picker::reopen(Path::new(path)).map(|folder| folder.dir().to_owned())
+    fn folder(&self, path: &str) -> Result<Place, String> {
+        let folder = picker::reopen(Path::new(path))?;
+        Ok(Place {
+            dir: folder.dir().to_owned(),
+            git: true,
+        })
     }
 
     fn own_folder(&self) -> Result<PathBuf, String> {

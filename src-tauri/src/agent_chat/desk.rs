@@ -65,8 +65,8 @@ pub(super) trait Around: Send + Sync + 'static {
     fn unkept(&self) -> Option<String>;
     /// Looks the program up anew. It can be updated or removed at any time.
     fn program(&self, works: Works) -> Option<Program>;
-    /// The checked folder of a project.
-    fn folder(&self, path: &str) -> Result<PathBuf, String>;
+    /// The folder of a chat, checked again.
+    fn folder(&self, path: &str) -> Result<Place, String>;
     /// Kee's own empty folder.
     fn own_folder(&self) -> Result<PathBuf, String>;
     fn now(&self) -> Moment;
@@ -77,6 +77,12 @@ pub(super) trait Around: Send + Sync + 'static {
     fn pause(&self, time: Duration);
     /// Keeps the computer awake until the value is dropped.
     fn stay_awake(&self) -> Option<crate::keep_awake::Guard>;
+}
+
+/// Where a chat works.
+pub(super) struct Place {
+    pub dir: PathBuf,
+    pub git: bool,
 }
 
 /// A message, as the page sends it.

@@ -26,6 +26,7 @@ pub(super) struct Order<'a> {
     pub dir: &'a Path,
     /// `dir` is a folder of the person, not Kee's own empty one.
     pub project: bool,
+    pub git: bool,
     pub access: Access,
     /// The conversation to go on with.
     pub session: Option<&'a str>,
@@ -159,7 +160,7 @@ fn codex(command: &mut Command, order: &Order) {
             "read-only"
         },
     ]);
-    if !order.project {
+    if !order.git {
         command.arg("--skip-git-repo-check");
     }
     if let Some(session) = order.session {
@@ -183,6 +184,7 @@ mod tests {
             program,
             dir: Path::new("/code/site"),
             project: true,
+            git: true,
             access: Access::Read,
             session: None,
             instructions: "Be brief.\nSay \"yes\".",
@@ -243,14 +245,17 @@ mod tests {
     #[test]
     fn codex_stays_in_its_sandbox_without_the_persons_own_rules() {
         let program = program();
-        for (project, access, sandbox) in [
-            (true, Access::Read, "read-only"),
-            (true, Access::Edit, "workspace-write"),
-            (false, Access::Read, "read-only"),
-            (false, Access::Edit, "read-only"),
+        for (project, git, access, sandbox) in [
+            (true, true, Access::Read, "read-only"),
+            (true, true, Access::Edit, "workspace-write"),
+            (true, false, Access::Read, "read-only"),
+            (true, false, Access::Edit, "workspace-write"),
+            (false, false, Access::Read, "read-only"),
+            (false, false, Access::Edit, "read-only"),
         ] {
             let ready = prepare(&Order {
                 project,
+                git,
                 access,
                 ..order(Works::Codex, &program)
             })
@@ -268,9 +273,9 @@ mod tests {
                 assert!(args.iter().any(|arg| arg == option), "{option}");
             }
             assert!(follows(&args, "--disable", "apps"));
-            // Only its own empty folder is no project with a history.
+            // It would not start in a folder without Git otherwise.
             let unchecked = args.iter().any(|arg| arg == "--skip-git-repo-check");
-            assert_eq!(unchecked, !project);
+            assert_eq!(unchecked, !git);
             assert_eq!(args.last().unwrap(), "-");
         }
     }

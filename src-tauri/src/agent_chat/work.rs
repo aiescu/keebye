@@ -15,7 +15,7 @@ use keebye_core::task_limit::{resume_prompt, stays_awake, Limit, Next};
 use sha2::{Digest, Sha256};
 
 use super::command::{prepare, Order};
-use super::desk::{Chat, Desk, Inner};
+use super::desk::{Chat, Desk, Inner, Place};
 use crate::local_agents::command::session_id;
 use crate::local_agents::exchange::{exchange, STOPPED};
 use crate::local_agents::process::{Cancellation, Process};
@@ -238,12 +238,18 @@ impl Ticket {
         let around = &self.desk.around;
         let folder = match &job.project {
             Some(path) => around.folder(path),
-            None => around.own_folder(),
+            None => around.own_folder().map(|dir| Place { dir, git: false }),
         };
-        let dir = match folder {
-            Ok(dir) => dir,
+        let Place { dir, git } = match folder {
+            Ok(place) => place,
             Err(why) => return quietly(End::NotStarted(why)),
         };
+        // Somebody can begin or delete a repository at any time.
+        self.with(|_, chat| {
+            if let Some(project) = &mut chat.head.row.project {
+                project.git = git;
+            }
+        })?;
         let Some(program) = around.program(job.works) else {
             let agent = job.works.label();
             let why = format!("{agent} is not on this computer any more. Install it again.");
@@ -254,6 +260,7 @@ impl Ticket {
             program: &program,
             dir: &dir,
             project: job.project.is_some(),
+            git,
             access: job.access,
             session: job.session.as_deref(),
             instructions: &job.instructions,

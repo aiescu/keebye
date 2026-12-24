@@ -17,7 +17,7 @@ use keebye_core::chat::{Action, Item, Works};
 use keebye_core::owner::Account;
 use keebye_core::run_state::RunState;
 
-use super::desk::{Around, Desk, Message, Told, NOT_KEPT, SIGNED_OUT};
+use super::desk::{Around, Desk, Message, Place, Told, NOT_KEPT, SIGNED_OUT};
 use super::{News, CHAT, CHATS, NEED_PRO};
 use crate::db::{tests::mem_db, Db};
 use crate::local_agents::{Permit, Program};
@@ -58,6 +58,8 @@ pub(super) struct Stage {
     stood: Mutex<HashMap<String, RunState>>,
     /// The database is not open yet.
     closed: AtomicBool,
+    /// The folder has Git.
+    git: AtomicBool,
     /// It will not open at all, for this reason.
     unkept: Mutex<Option<String>>,
     /// Moves only while a chat waits, and not beyond `stop`.
@@ -94,8 +96,11 @@ impl Around for Seen {
         })
     }
 
-    fn folder(&self, path: &str) -> Result<PathBuf, String> {
-        Ok(path.into())
+    fn folder(&self, path: &str) -> Result<Place, String> {
+        Ok(Place {
+            dir: path.into(),
+            git: self.0.git.load(Ordering::SeqCst),
+        })
     }
 
     fn own_folder(&self) -> Result<PathBuf, String> {
@@ -162,6 +167,7 @@ impl Stage {
             sent: Mutex::default(),
             stood: Mutex::default(),
             closed: AtomicBool::new(false),
+            git: AtomicBool::new(true),
             unkept: Mutex::default(),
             clock: AtomicI64::new(RESET - 3_600),
             stop: AtomicI64::new(0),
@@ -793,6 +799,23 @@ fn without_a_folder_there_is_nothing_to_change() {
     let read = |name: &str| fs::read_to_string(Path::new(&stage.own()).join(name)).unwrap();
     assert_eq!(read("start-stdin"), "What is a mutex?");
     assert!(read("start-args").contains("dontAsk"));
+}
+
+#[test]
+fn a_folder_that_lost_its_git_is_no_hurdle_and_the_page_hears_of_it() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let first = Message {
+        works: Works::Codex,
+        ..stage.message("Hello")
+    };
+    let id = desk.send(first).unwrap().0.id;
+    assert!(settled(&desk, &id).project.unwrap().git);
+    assert!(!stage.read("start-args").contains("--skip-git-repo-check"));
+    stage.git.store(false, Ordering::SeqCst);
+    desk.send(again(&id, &stage, "And now?")).unwrap();
+    assert!(!settled(&desk, &id).project.unwrap().git);
+    assert!(stage.read("resume-args").contains("--skip-git-repo-check"));
 }
 
 #[test]
