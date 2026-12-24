@@ -30,8 +30,9 @@ body:not([data-maximized="true"]) .correction-backdrop { border-radius: 16px; }
 .icon-button { margin-left: auto; display: grid; place-items: center; width: 28px; min-height: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--faint); }
 .icon-button:hover:not(:disabled) { background: var(--hover); color: var(--ink); border: 0; }
 .icon-button .glyph { width: 17px; height: 17px; }
-/* Folded, there is no room beside the dots. The button then stands past the edge, at the head of the page's own bar. */
-#sidebar-toggle { position: absolute; left: 168px; }
+/* It stands still beside the dots, so a second press finds it again. Folded, that is past the edge, at the head of the
+   page's own bar. */
+#sidebar-toggle { position: absolute; left: 90px; }
 /* The symbol has its bar on the right, the window has it on the left. */
 #sidebar-toggle .glyph { transform: scaleX(-1); }
 button.window-dot { --dot: #ff5f57; --rim: #e2463f; --glyph: #4c0002; position: relative; display: grid; place-items: center; width: 12px; height: 12px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 .5px var(--rim); color: var(--glyph); cursor: default; }
@@ -88,14 +89,12 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 .account-copy > span { color: var(--faint); font-size: 11.5px; }
 
 body[data-collapsed="true"] .sidebar { width: 72px; }
-body[data-collapsed="true"] #sidebar-toggle { left: 90px; }
 @media (min-width: 701px) { body[data-collapsed="true"] #context-title { margin-left: 30px; } }
 body[data-collapsed="true"] .nav-badge { top: 3px; right: 3px; }
 body[data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { opacity: 0; visibility: hidden; }
 /* A click moves the edge, and the page takes what it leaves, so its words run along. All of it is on one clock, and a
    second click turns it around where it is. A saved state and a new window size are there at once (dashboard.ts). */
 body[data-animate-sidebar] .sidebar { transition: width var(--t-4) var(--ease-fold); }
-body[data-animate-sidebar] #sidebar-toggle { transition: left var(--t-4) var(--ease-fold), background-color var(--t-1), color var(--t-1); }
 body[data-animate-sidebar] #context-title { transition: margin-left var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fold), right var(--t-4) var(--ease-fold); }
 body[data-animate-sidebar] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 180ms linear 90ms, visibility 0s; }

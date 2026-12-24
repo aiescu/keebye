@@ -22,10 +22,16 @@ test("folded, a row keeps its height, its paddings and its gaps", () => {
   for (const line of rows) expect(line).not.toMatch(/[{;\s](display|gap|height|min-height|padding|margin(-\w+)?|justify-content|align-items|flex-direction): /);
 });
 
-test("folded, the button stands past the edge and the title of the page makes room for it", () => {
-  const folded = px(`${FOLDED} .sidebar`, "width"), left = px(`${FOLDED} #sidebar-toggle`, "left"), room = Number(/#context-title \{ margin-left: (\d+)px/.exec(css)![1]);
+test("the button that folds the sidebar stands still, so a second press finds it again", () => {
+  // Beside it lie only parts that drag the window. A second press there would enlarge the window instead.
+  expect(css.split("\n").filter(line => line.includes("#sidebar-toggle") && /[{;\s](left|right|top|margin(-\w+)?|translate|transition): /.test(line)))
+    .toEqual([expect.stringMatching(/^#sidebar-toggle \{ position: absolute; left: \d+px; \}$/)]);
+  const left = px("#sidebar-toggle", "left"), end = left + px(".icon-button", "width"), folded = px(`${FOLDED} .sidebar`, "width");
+  // Open, it stands beside the window dots. Folded, there is no room for it there: it is past the edge, and the title makes room.
+  expect(end).toBeLessThan(px(".sidebar", "width"));
   expect(left).toBeGreaterThanOrEqual(folded);
-  expect(left + px(".icon-button", "width")).toBeLessThanOrEqual(folded + px(".page", "--gutter") + room);
+  const room = Number(/#context-title \{ margin-left: (\d+)px/.exec(css)![1]);
+  expect(end).toBeLessThanOrEqual(folded + px(".page", "--gutter") + room);
   // Under 700px there is no button and so no room for one.
   expect(css).toContain("@media (min-width: 701px) { body[data-collapsed=\"true\"] #context-title {");
 });
@@ -42,7 +48,7 @@ test("the names in the sidebar are cut by its edge and never squeezed", () => {
 test("the edge of the sidebar, the page and all that goes with them move on one clock", () => {
   // The page takes what the sidebar leaves, so its text runs along with the edge.
   expect(value(".page", "grid-template-columns")).toBe("auto minmax(0, 1fr)");
-  const moving = { ".sidebar": ["width"], "#sidebar-toggle": ["left"], "#context-title": ["margin-left"], ".nav-badge": ["top", "right"] };
+  const moving = { ".sidebar": ["width"], "#context-title": ["margin-left"], ".nav-badge": ["top", "right"] };
   for (const [name, properties] of Object.entries(moving))
     for (const property of properties) expect(value(`body[data-animate-sidebar] ${name}`, "transition"), name).toContain(`${property} var(--t-4) var(--ease-fold)`);
   const [, time] = /--t-4: (\d+)ms/.exec(theme)!, [, start, end] = /--ease-fold: cubic-bezier\([\d.]+, ([\d.]+), [\d.]+, ([\d.]+)\)/.exec(theme)!;
