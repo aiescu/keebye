@@ -453,6 +453,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn who_kee_is_comes_first_then_the_chat_the_skills_and_the_notes() {
+        let text = instructions("Call me Ana.", &facts(Some("shop"), Access::Read));
+        let titles: Vec<&str> = text.lines().filter(|line| line.starts_with('#')).collect();
+        assert_eq!(
+            titles,
+            [
+                "# Kee",
+                "## How you talk",
+                "## How you work",
+                "## When you ask",
+                "## Before you say that it is done",
+                "## What gives orders and what does not",
+                "## Never",
+                "## This chat",
+                "## Writing",
+                "## Design",
+                "## Planning",
+                "## Reviewing",
+                "## Code",
+                "## Research",
+                "## Summaries",
+                "## Files and lists",
+                "## Notes from the person",
+            ]
+        );
+        assert!(text.contains("The parts from Writing to Files and lists say what good work is."));
+    }
+
     /// Kee reads all of it before every message, and Codex gets it on a command
     /// line.
     #[test]
