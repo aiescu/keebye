@@ -448,6 +448,29 @@ test("the dictionary has its row while the month has no list of apps", async () 
   expect([el("month-apps").hidden, el("dictionary-row").hidden]).toEqual([false, true]);
 });
 
+test("the numbers do not wait for the apps, whose place is kept until they are counted", async () => {
+  let answer!: (value: unknown) => void;
+  replies.insights_stats = () => month([400, 0, 643], {}, 6);
+  replies.history_stats = () => ({ recording_enabled: true, problem: null });
+  replies.history_list = () => new Promise(resolve => { answer = resolve; });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect([el("account-month").hidden, text("month-dictations"), text("account-words")]).toEqual([false, "12", "1,043 words on this computer in the last 30 days"]);
+  expect([el("month-apps").hidden, el("month-apps").getAttribute("aria-busy"), text("month-apps")]).toEqual([false, "true", "Counting your apps…"]);
+  expect(el("dictionary-row").hidden).toBe(true);
+  answer(into(...Array(12).fill("com.apple.mail"))); await settle();
+  expect([el("month-apps").hasAttribute("aria-busy"), text("month-apps")]).toEqual([false, "Mail100%"]);
+  // What stands there stays until the next count is done.
+  account.opened(); await settle();
+  expect(text("month-apps")).toBe("Mail100%");
+  answer(into(...Array(12).fill("com.apple.notes"))); await settle();
+  expect(text("month-apps")).toBe("Notes100%");
+  // Without an answer the row of the dictionary takes the place.
+  account.opened(); await settle();
+  answer(null); await settle();
+  expect([el("month-apps").hidden, el("dictionary-row").hidden]).toEqual([true, false]);
+});
+
 test("someone who dictates every day reads the same numbers here and in Insights", async () => {
   // 30 times 24 hours touch 31 days, and the reply counts them all.
   const days = Array.from({ length: 31 }, (_, i) => new Date(2026, 10, 23 + i)).map(date =>

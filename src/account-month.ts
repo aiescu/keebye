@@ -130,8 +130,24 @@ export function renderStart(dictations: number, history: HistoryState | null): v
   show("month-history", uncounted(history));
 }
 
-/** What the page says about a month with enough dictations in it. */
-export function renderMonth(stats: InsightsStats, apps: Apps | null): void {
+/** The list of the apps, or its place while nobody has counted them yet. */
+function renderApps(apps: Apps | null | undefined): void {
+  const list = byId("month-apps"), drawn = apps === undefined ? "counting" : JSON.stringify(apps);
+  list.hidden = apps === null || apps?.apps.length === 0;
+  if (list.dataset.drawn === drawn) return;
+  list.dataset.drawn = drawn;
+  list.removeAttribute("aria-busy");
+  if (apps === undefined) {
+    const place = document.createElement("li");
+    place.className = "month-wait";
+    place.textContent = "Counting your apps…";
+    list.setAttribute("aria-busy", "true");
+    list.replaceChildren(place);
+  } else list.replaceChildren(...(apps?.apps ?? []).map(app => appRow(app, apps!.total)));
+}
+
+/** What the page says about a month with enough dictations in it. Its apps take longer than its numbers and are undefined until they are counted. */
+export function renderMonth(stats: InsightsStats, apps: Apps | null | undefined): void {
   only(true);
   const { dictations, saved, used, longest, best } = monthOf(stats);
   write(byId("month-dictations"), dictations.toLocaleString());
@@ -140,8 +156,7 @@ export function renderMonth(stats: InsightsStats, apps: Apps | null): void {
   const savedStat = byId("month-saved").parentElement!;
   savedStat.hidden = saved === null;
   savedStat.dataset.hover = `Compared with typing ${TYPING_WPM} words per minute`;
-  byId("month-apps").replaceChildren(...(apps?.apps ?? []).map(app => appRow(app, apps!.total)));
-  byId("month-apps").hidden = !apps?.apps.length;
+  renderApps(apps);
   const day = best && new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(best.date);
-  write(byId("month-note"), [!!apps?.apps.length && "Where you dictated most.", day && `Best day: ${day}, with ${plural(best.words, "word")}.`, longest > 1 && `Longest streak: ${plural(longest, "day")}.`].filter(Boolean).join(" "));
+  write(byId("month-note"), [!byId("month-apps").hidden && "Where you dictated most.", day && `Best day: ${day}, with ${plural(best.words, "word")}.`, longest > 1 && `Longest streak: ${plural(longest, "day")}.`].filter(Boolean).join(" "));
 }

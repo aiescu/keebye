@@ -5,7 +5,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { appCounter, enough, plural, renderMonth, renderStart, uncounted } from "./account-month";
+import { appCounter, enough, plural, renderMonth, renderStart, uncounted, type Apps } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, lastMonth, readStats, type InsightsStats } from "./insights";
 import { prefersMotion } from "./motion";
@@ -278,6 +278,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
   };
   const taught = () => invoke<Settings>("get_settings").catch(() => null);
   const countApps = appCounter();
+  let apps: Apps | null | undefined;
   const countUp = async (opened: boolean) => {
     const request = ++counts;
     if (!auth?.authenticated) {
@@ -292,7 +293,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
     const settings = await taught();
-    const apps = stats && enough(stats) ? await countApps(stats, opened).catch(() => null) : null;
+    const full = stats && enough(stats) ? stats : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
     history = state;
@@ -301,14 +302,21 @@ export function createAccount(report: (message: string) => void, reload: () => v
     write(byId("account-words"), wordsText(stats, state));
     const days = stats ? lastMonth(stats).days.map(entry => entry.words) : [];
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
-    if (stats && enough(stats)) renderMonth(stats, apps); else renderStart(stats ? lastMonth(stats).dictations : 0, state);
+    if (full) renderMonth(full, apps); else renderStart(stats ? lastMonth(stats).dictations : 0, state);
     // Without an answer about the history there is nothing true to say about what comes.
-    show("account-month", enough(stats) || uncounted(state) || !!stats && state !== null);
+    show("account-month", !!full || uncounted(state) || !!stats && state !== null);
     // The line of the month leads there already.
-    show("kept-settings", enough(stats) || !uncounted(state));
+    show("kept-settings", !!full || !uncounted(state));
     write(byId("account-dictionary"), dictionaryWords(settings));
     // The apps take its place once there are any.
-    show("dictionary-row", !enough(stats) || byId("month-apps").hidden);
+    const spare = () => show("dictionary-row", !full || byId("month-apps").hidden);
+    spare();
+    if (!full) return;
+    const counted = await countApps(full, opened).catch(() => null);
+    await released();
+    if (request !== counts || !auth?.authenticated) return;
+    renderMonth(full, apps = counted);
+    spare();
   };
   /** For news while the page is on the screen. Opening it counts anyway. */
   const countShown = () => { if (!byId("panel-account").hidden) void count(false); };
