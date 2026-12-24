@@ -564,6 +564,23 @@ test("a chat that has gone on while it was read is read once more", async () => 
   expect([$(".answer").textContent, $("#kee-stop").hidden]).toEqual(["Good morning.", true]);
 });
 
+test("a chat that somebody writes in, or that has just ended, stands first in the list", async () => {
+  for (const title of ["The menu", "The letter", "The trip"]) app.kee.add([{ kind: "you", text: title }], { title });
+  const order = () => all(".run[data-kind=chat] .run-name").map(one => one.textContent);
+  await start();
+  expect(order()).toEqual(["The trip", "The letter", "The menu"]);
+  await click(all(".run[data-kind=chat]")[2]);
+  vi.advanceTimersByTime(1000);
+  await say("With less salt");
+  expect(order()).toEqual(["The menu", "The trip", "The letter"]);
+  // One that works behind it ends.
+  await click(all(".run[data-kind=chat]")[1]);
+  await say("By train");
+  app.kee.does("c-1", [{ kind: "agent", text: "Done.", done: true }], { state: "ready" });
+  await settle();
+  expect(order()).toEqual(["The menu", "The trip", "The letter"]);
+});
+
 test("news that was missed is read again", async () => {
   const chat = await working();
   const count = calls("agent_chat").length, listener = bridge.listeners.get("agent-chat")!;

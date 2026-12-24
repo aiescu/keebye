@@ -129,11 +129,11 @@ export function wireKee(owner: KeeOwner): Kee {
 
   // --- What the app says -------------------------------------------------------
 
-  /** False: a later row is there already, and it stays. */
+  /** The chat that was touched last stands first, as in the app. False: a later row is there already, and it stays. */
   function place(next: ChatRow): boolean {
-    const at = rows.findIndex(one => one.id === next.id);
-    if (rows[at]?.change > next.change) return false;
-    if (at < 0) rows.unshift(next); else rows[at] = next;
+    const at = rows.findIndex(one => one.id === next.id), known: ChatRow | undefined = rows[at];
+    if (known && known.change > next.change) return false;
+    if (known?.updatedAt === next.updatedAt) rows[at] = next; else rows = [next, ...rows.filter(one => one !== known)];
     return true;
   }
 
