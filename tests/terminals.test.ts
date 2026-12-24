@@ -167,7 +167,7 @@ test("two projects with one name are told apart on the start screen too", async 
 test("the keyboard meets the start screen in the order one reads it", async () => {
   await start();
   const stops = () => all("#term-empty :is(select, button)").filter(node => !node.closest("[hidden]") && !(node as HTMLButtonElement).disabled).map(node => node.textContent!.trim());
-  expect(stops()).toEqual(["LookoutSays what happened and who needs you", "keebyewebsite", "Browse…", "Claude Code", "Codex", "Shell", "Give a task in the background", "More options"]);
+  expect(stops()).toEqual(["keebyewebsite", "Browse…", "Claude Code", "Codex", "Shell", "Give a task in the background", "More options"]);
   await click("#empty-more");
   expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
 });

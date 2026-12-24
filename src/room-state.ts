@@ -137,14 +137,6 @@ export function calm(shown: Shown | undefined, next: Run, now: number): Shown {
   return { ...next, at: shown && shown.line === next.line && shown.state === next.state ? shown.at : now };
 }
 
-const ORDER = TITLES.map(([state]) => state);
-/** How the figures on the shelf stand. The Lookout looks at everything, each other one at its own runs. */
-export function crewStates(runs: Run[]): Record<FigureId, RunState> {
-  const of = (found: Run[]): RunState => ORDER.find(state => found.some(run => run.state === state)) ?? "resting";
-  const own = (id: FigureId) => of(runs.filter(run => run.crew === id));
-  return { lookout: of(runs), reader: own("reader"), planner: own("planner"), designer: own("designer"), writer: own("writer") };
-}
-
 /** `says` goes on where `who` stops. Without a run it is a sentence of its own. */
 export interface Line { state: RunState; who: string; says: string; /** The run it leads to. */ key: string | null }
 const LINES = 3;
@@ -164,7 +156,7 @@ function tells(run: Run): string {
   return { needs_you: "needs you", ready: "is ready", working: "is still working", resting: "rests" }[state] + (line && !Object.values(NO_MORE).includes(line) ? ": " + line : "");
 }
 
-/** The Lookout's report: what came of each run, what needs the person first. */
+/** What came of each run, and what needs the person first. */
 export function report(runs: Run[]): Line[] {
   const plain = (says: string): Line => ({ state: "resting", who: "", says, key: null });
   const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), rest = all.slice(LINES);

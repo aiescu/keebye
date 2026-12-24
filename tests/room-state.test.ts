@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { calm, crewStates, jobRun, limitWords, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
+import { calm, jobRun, limitWords, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
 import type { Job } from "../src/tasks";
 import { clock, type Terminal } from "../src/terminal-state";
 
@@ -118,12 +118,6 @@ test("the sentence of a working run changes at most every fifteen seconds, every
   expect(shown).toMatchObject({ state: "needs_you", line: "Which one?" });
   // Something to say never waits for nothing.
   expect(calm(calm(undefined, says(""), 0), says("Reading"), 1_000).line).toBe("Reading");
-});
-
-test("a figure stands as its most urgent run does, and the Lookout as the most urgent of all", () => {
-  const states = crewStates([run("a", "working", { crew: "planner" }), run("b", "needs_you", { crew: "planner" }), run("c", "ready", { crew: "writer" }), run("d", "waiting")]);
-  expect(states).toEqual({ lookout: "needs_you", reader: "resting", planner: "needs_you", designer: "resting", writer: "ready" });
-  expect(crewStates([]).lookout).toBe("resting");
 });
 
 test("a terminal a member of the crew works in carries its name, and why a check could not run", () => {

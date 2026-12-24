@@ -13,11 +13,10 @@ import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
-import { crewFrom, doers, type Member } from "./crew";
-import { openReport, wireShelf } from "./shelf";
+import { crewFrom, doers } from "./crew";
 import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
-import { AGENTS, handover, NO_PLAN, placeName, planned, workerName, type Agent, type Terminal } from "./terminal-state";
+import { handover, NO_PLAN, placeName, planned, workerName, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
@@ -26,7 +25,7 @@ import { afterPress, released } from "./press";
 import { wireHover } from "./hover";
 import { wireThemeChange } from "./motion";
 import { wireList } from "./room-list";
-import { crewStates, needing, overview, report, terminalRun, type News, type Run, type RunState } from "./room-state";
+import { needing, overview, terminalRun, type News, type Run, type RunState } from "./room-state";
 import { wireAccount } from "./room-account";
 import { TaskPane } from "./task-pane";
 import { createTasks, DRAFT, type Job } from "./tasks";
@@ -216,39 +215,6 @@ function drawList(): void {
     const run = runs.find(one => one.key === keyOf(pane));
     if (run) pane.stand(run.crew, run.state);
   }
-  drawShelf();
-}
-
-// --- The crew ----------------------------------------------------------------
-
-/** Why this one cannot help now, or "". */
-function refuses(member: Member): string {
-  const { agents } = offered();
-  if (agents.blocked) return member.id === "lookout" && runs.length ? "" : agents.blocked;
-  // The Lookout is Keebye itself. Nothing has to be started for it.
-  if (member.id === "lookout") return "";
-  if (!member.agents.length) return "Cannot be started yet.";
-  if (!doers(member, agents).length) return `Needs ${member.agents.map(agent => AGENTS[agent]).join(" or ")} on this computer.`;
-  return panes.length >= MOST ? `${MOST} terminals are open, which is the most at once.` : "";
-}
-
-let closeReport: (() => void) | null = null;
-const crewOwner = {
-  refuses,
-  press(member: Member, button: HTMLElement) {
-    if (member.id !== "lookout") return sheet.show(undefined, undefined, member.id);
-    if (closeReport) return closeReport();
-    closeReport = openReport(button, member.name, report(runs), key => { showList(false); openRun({ key }); }, () => { closeReport = null; });
-  },
-};
-const shelves = [wireShelf(el("shelf-row"), crewOwner), wireShelf(el("empty-crew"), crewOwner)];
-
-function drawShelf(): void {
-  const { crew } = offered(), states = crewStates(runs);
-  for (const shelf of shelves) shelf.draw(crew, states);
-  // While nothing is open, the crew stands large in the middle.
-  el("shelf").hidden = !tiles().length;
-  write(el("shelf-line"), crew.some(member => member.id !== "lookout" && !refuses(member)) ? "Who should help you?" : "Ask the Lookout what happened");
 }
 
 /** In a small window the list lies over the panes while it is asked for. */
@@ -643,7 +609,6 @@ async function loadOffer(): Promise<void> {
     readTalk(),
   ]);
   offer = { agents, projects, crew: crewFrom(crew), limits: crew !== null, talk };
-  drawShelf();
   drawBar();
   sheet.refresh();
 }

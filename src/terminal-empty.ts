@@ -1,8 +1,7 @@
-// The Factory while nothing is open: the crew on a large shelf, and below it,
-// plainly, a terminal or a task in the background. One click starts either.
+// The Factory while nothing is open: a terminal or a task in the background.
+// One click starts either.
 
 import { preventHeldActivation } from "./activation";
-import { doers } from "./crew";
 import { sayTalk } from "./talk-key";
 import { calls, type Project } from "./terminal-calls";
 import { describe, el, hover, make, write } from "./terminal-dom";
@@ -129,11 +128,9 @@ export function wireEmpty(owner: EmptyOwner): Empty {
 
   return {
     draw() {
-      const { agents, crew } = owner.offer(), { blocked, claude, codex } = agents, none = !claude && !codex, pro = blocked === NEEDS_PRO;
-      const helps = crew.some(member => doers(member, agents).length);
+      const { agents } = owner.offer(), { blocked, claude, codex } = agents, none = !claude && !codex, pro = blocked === NEEDS_PRO;
       el("term-empty").dataset.state = blocked ? "blocked" : none ? "none" : "ready";
-      write(el("empty-title"), pro ? "The Factory is part of Pro" : blocked ? "The Factory is not ready yet" : none ? "No coding agent found"
-        : helps ? "Who should help you?" : "Put your agents side by side");
+      write(el("empty-title"), pro ? "The Factory is part of Pro" : blocked ? "The Factory is not ready yet" : none ? "No coding agent found" : "Put your agents side by side");
       if (pro) write(text, `Coding agents work for you here, in up to nine terminals and in the background. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`);
       else if (blocked) write(text, blocked);
       else if (none) write(text, "Keebye found neither Claude Code nor Codex on this computer. Install one and check again, or open a plain shell.");
