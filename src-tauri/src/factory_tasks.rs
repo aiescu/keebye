@@ -85,14 +85,22 @@ fn permit(app: &AppHandle, scope: local_agents::Scope) -> Permit {
     let usable = auth.task_session_epoch().is_some();
     let refusal = auth.pro_refusal(TASKS_NEED_PRO);
     let open = work_scope(app) == Some(scope);
-    permit_for(open, signed_in(app) == Some(scope), usable, refusal)
+    let same = signed_in(app) == Some(scope);
+    permit_for(open, same, usable, refusal, TASKS_NEED_PRO)
 }
 
-fn permit_for(open: bool, same: bool, usable: bool, refusal: &'static str) -> Permit {
+/// `needs` is what `refusal` says when Pro has ended and is not only paused.
+pub(crate) fn permit_for(
+    open: bool,
+    same: bool,
+    usable: bool,
+    refusal: &'static str,
+    needs: &'static str,
+) -> Permit {
     match (open, same) {
         (true, _) => Permit::Open,
         (_, false) => Permit::Closed(SESSION_ENDED),
-        _ if usable && refusal == TASKS_NEED_PRO => Permit::Closed(TASKS_NEED_PRO),
+        _ if usable && refusal == needs => Permit::Closed(needs),
         _ => Permit::Paused,
     }
 }
@@ -675,7 +683,8 @@ mod tests {
             ),
             (false, false, true, paused, Permit::Closed(SESSION_ENDED)),
         ] {
-            assert_eq!(permit_for(open, same, usable, refusal), permit);
+            let given = permit_for(open, same, usable, refusal, TASKS_NEED_PRO);
+            assert_eq!(given, permit);
         }
     }
 
