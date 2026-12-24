@@ -8,7 +8,7 @@ import type { Terminal } from "./terminal-state";
 export type Works = "claude" | "codex";
 /** Why nobody can write to it now. The page goes by `why` and shows `text`. `paused`: there is Pro, but that has to be checked again. */
 export interface Blocked { why: "signedOut" | "pro" | "paused" | "other"; text: string }
-export interface AgentSetup { name: string; note: string; works: Works | null; found: Works[]; blocked: Blocked | null }
+export interface AgentSetup { name: string; note: string; works: Works | null; found: Works[]; blocked: Blocked | null; /** The sentence why nothing about Kee is saved now. */ unkept: string | null }
 
 export interface ChatRow {
   id: string;

@@ -853,6 +853,35 @@ test("Kee takes another name, notes and another agent, and stays open when that 
   expect([$("#kee-with").textContent, field().getAttribute("aria-label")]).toEqual(["with Codex", "Message to Nova"]);
 });
 
+const UNKEPT = "Keebye could not open your saved history. Nothing was deleted, but new dictations and chats are not being saved.";
+
+test("when nothing can be saved, that stands over the field, on the first page and in a chat", async () => {
+  app.kee.setup.unkept = UNKEPT;
+  await start();
+  const shown = () => all("#kee-text, #kee-unkept").filter(one => !one.closest("[hidden]")).map(one => one.textContent);
+  expect([$("#kee-title").textContent, shown()]).toEqual(["What should get done?", [UNKEPT]]);
+  await say("Hello");
+  expect([view(), shown()]).toEqual(["chat", [UNKEPT]]);
+  app.kee.setup.unkept = null;
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  expect(shown()).toEqual([]);
+});
+
+test("a choice that cannot be saved counts until Keebye closes, and the page says so", async () => {
+  Object.assign(app.kee.setup, { works: null, unkept: UNKEPT });
+  await start();
+  expect(view()).toBe("choose");
+  $<HTMLFormElement>("#kee-choose").dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle(50);
+  expect([$("#term-notice-text").textContent, view(), document.activeElement]).toEqual([UNKEPT, "start", field()]);
+  await click("#kee-with");
+  await type("#kee-name", "Nova");
+  $<HTMLFormElement>("#kee-about").dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle(50);
+  expect([$<HTMLDialogElement>("#kee-dialog").open, $("#kee-about-problem").textContent, $("#kee").getAttribute("aria-label")]).toEqual([true, UNKEPT, "Nova"]);
+});
+
 test("the menu of a chat hangs under its button and not over the list", async () => {
   app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello" });
   await start();

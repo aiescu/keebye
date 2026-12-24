@@ -43,6 +43,7 @@ button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
 .kee-form { position: relative; width: 100%; max-width: var(--column); }
 :is(.kee-field, .kee-choose) { width: 100%; max-width: var(--column); border-radius: 16px; background: var(--card); color: var(--ink); box-shadow: 0 14px 34px -18px #0a142a8c; }
 .kee-field { cursor: text; }
+.kee-unkept { margin: 0 18px 10px; color: var(--muted); font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
 /* Without Pro an open chat can be read, and this stands where one would write. */
 .kee-held { margin: 0; padding: 14px 18px 6px; font-size: 14px; line-height: 1.5; cursor: default; }
 .kee-line button.kee-held-go { min-height: 32px; margin-left: auto; padding: 3px 16px; font-size: 13px; }

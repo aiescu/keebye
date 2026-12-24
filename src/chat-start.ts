@@ -163,14 +163,19 @@ export function wireStart(owner: StartOwner): Start {
   el("kee-choose").addEventListener("submit", event => {
     event.preventDefault();
     const picked = el("kee-choose").querySelector<HTMLInputElement>("input:checked")!.value as Works;
-    void chatCalls.choose(picked).then(owner.chosen, error => owner.notice(uiError(error)));
+    void chatCalls.choose(picked).then(owner.chosen, async error => {
+      owner.notice(uiError(error));
+      // What cannot be saved may count all the same, until Keebye closes.
+      await owner.load();
+      owner.focus();
+    });
   });
 
   return {
-    draw({ name, blocked }, hurdle, awake) {
+    draw({ name, blocked, unkept }, hurdle, awake) {
       const pro = blocked?.why === "pro";
       const [title, text] = {
-        start: ["What should get done?", ""],
+        start: ["What should get done?", unkept ?? ""],
         choose: [`Which one should ${name} work with?`, "Both are on this computer, each with your own sign-in. You can change it at any time."],
         none: [`${name} works with Claude Code or Codex`, "Neither is on this computer yet. Get one of them, sign in there once, and come back."],
         blocked: pro ? ["The Factory is part of Pro", `${name} works for you here, and so do your own terminals, up to nine side by side. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`]

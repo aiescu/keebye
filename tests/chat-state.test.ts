@@ -90,7 +90,7 @@ test("only the question itself is answered by Keebye", () => {
 });
 
 test("with one agent there is nothing to ask, with two the person says which", () => {
-  const setup = { name: "Kee", note: "", blocked: null };
+  const setup = { name: "Kee", note: "", blocked: null, unkept: null };
   expect(worksWith({ ...setup, works: null, found: ["codex"] })).toBe("codex");
   expect(worksWith({ ...setup, works: null, found: ["claude", "codex"] })).toBeNull();
   expect(worksWith({ ...setup, works: "codex", found: ["claude", "codex"] })).toBe("codex");

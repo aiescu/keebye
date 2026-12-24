@@ -7,7 +7,7 @@ import type { Project } from "../src/terminal-calls";
 type NewItem = ChatItem extends infer One ? One extends ChatItem ? Omit<One, "seq" | "at"> & { seq?: number; at?: string } : never : never;
 
 export class FakeKee {
-  setup: AgentSetup = { name: "Kee", note: "", works: "claude", found: ["claude", "codex"], blocked: null };
+  setup: AgentSetup = { name: "Kee", note: "", works: "claude", found: ["claude", "codex"], blocked: null, unkept: null };
   /** The newest first. */
   chats: Chat[] = [];
   /** What the page says that the person has in front of them. */
@@ -64,8 +64,8 @@ export class FakeKee {
     if (blocked && (blocked.why === "signedOut" ? command !== "agent_setup" : ["agent_send", "agent_retry", "agent_sign_in"].includes(command) || command === "agent_options" && this.more(args))) throw blocked.text;
     switch (command) {
       case "agent_setup": return this.setup;
-      case "agent_save": return Object.assign(this.setup, { name: args.name.trim() || "Kee", note: args.note });
-      case "agent_choose": return Object.assign(this.setup, { works: args.works });
+      case "agent_save": return this.own({ name: args.name.trim() || "Kee", note: args.note });
+      case "agent_choose": return this.own({ works: args.works });
       case "agent_chats": return this.chats.map(chat => this.row(chat));
       case "agent_chat": {
         const chat = this.get(args.id);
@@ -86,6 +86,13 @@ export class FakeKee {
       case "agent_delete": this.get(args.id); this.chats = this.chats.filter(chat => chat.id !== args.id); return this.emit("agent-chats-changed");
     }
     throw new Error("Unknown command " + command);
+  }
+
+  /** Where nothing can be saved it counts until Keebye closes, and the answer is the reason. */
+  private own(change: Partial<AgentSetup>): AgentSetup {
+    Object.assign(this.setup, change);
+    if (this.setup.unkept) throw this.setup.unkept;
+    return this.setup;
   }
 
   /** Lets the chat do more than it may now. */

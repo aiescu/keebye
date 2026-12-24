@@ -13,7 +13,7 @@ import { prefersMotion, TRAVEL } from "./motion";
 import { afterPress, released } from "./press";
 import { flat, report, type Run } from "./room-state";
 import { calls } from "./terminal-calls";
-import { el } from "./terminal-dom";
+import { el, write } from "./terminal-dom";
 import type { Offer, Wish } from "./terminal-new";
 import { uiError } from "./ui-error";
 
@@ -95,6 +95,9 @@ export function wireKee(owner: KeeOwner): Kee {
     el("chat-head").hidden = scroll.hidden = !talks;
     el("kee-hello").hidden = el("kee-below").hidden = talks;
     form.hidden = !talks && stands !== "start";
+    // The first page has a place of its own for it.
+    el("kee-unkept").hidden = !talks || !setup.unkept;
+    write(el("kee-unkept"), setup.unkept);
     head.draw(chat, setup);
     field.draw(chat, called(), worksWith(setup), talks ? setup.blocked : null);
     start.draw(setup, talks ? "start" : stands, field.hasKeyboard() && document.hasFocus());
@@ -191,7 +194,7 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   async function load(): Promise<void> {
-    const who = account, answer = await chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: { why: "other", text: uiError(error) } });
+    const who = account, answer = await chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: { why: "other", text: uiError(error) }, unkept: null });
     if (who !== account) return;
     setup = answer;
     await readRows();
@@ -332,7 +335,11 @@ export function wireKee(owner: KeeOwner): Kee {
         draw();
         owner.changed();
         return "";
-      } catch (error) { return uiError(error); }
+      } catch (error) {
+        // What cannot be saved may count all the same, until Keebye closes.
+        await load();
+        return uiError(error);
+      }
     },
   });
   const thread = wireThread(el("chat-thread"), { act, open: owner.openLink, copy: (text, button) => void copyText(text).then(ok => copied(button, ok)) });
