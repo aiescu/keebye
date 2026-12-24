@@ -528,7 +528,7 @@ test("Return while it works keeps the words, and Stop ends the work", async () =
   $("#kee-stop").focus();
   await click("#kee-stop");
   expect(calls("agent_stop")).toEqual([{ id: chat.id }]);
-  expect($(".note").textContent).toBe("Stopped.");
+  expect($(".note").textContent).toBe("You stopped Kee.");
   expect(field().value).toBe("And the other page?");
   expect(document.activeElement).toBe(field());
 });
