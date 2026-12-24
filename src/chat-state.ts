@@ -37,7 +37,8 @@ export function turns(items: ChatItem[], working: boolean): Turn[] {
     }
   }
   if (working && all.length) all[all.length - 1].over = false;
-  for (const turn of all) if (turn.over) turn.work.push(...turn.now.splice(0));
+  // "Thinking" makes room for what comes next. At the end nothing came.
+  for (const turn of all) if (turn.over) turn.work.push(...turn.now.splice(0).filter(step => step.icon !== "think" || step.state !== "running"));
   return all;
 }
 

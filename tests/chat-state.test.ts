@@ -37,6 +37,12 @@ test("what the agent does after its words stands below them while it works, and 
   expect([over.work.map(one => one.seq), over.now, over.notes.map(one => one.seq)]).toEqual([[2, 4], [], [5]]);
 });
 
+test("a thought that led to nothing is no step once the work is over", () => {
+  const items: ChatItem[] = [you(1), step(2), says(3, "Done.", 20), { ...step(4, "running"), icon: "think", text: "Thinking" }];
+  expect(turns(items, true)[0].now.map(one => one.seq)).toEqual([4]);
+  expect(worked(turns(items, false)[0])).toBe("Worked for 20 seconds, 1 step");
+});
+
 test("without a question in front there is still a turn, and with nothing there is none", () => {
   expect(turns([], false)).toEqual([]);
   expect(turns([note(1)], false).map(one => [one.you, one.notes.length])).toEqual([[null, 1]]);
