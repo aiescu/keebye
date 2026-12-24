@@ -5,12 +5,13 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { countApps, enough, renderMonth, renderStart, uncounted } from "./account-month";
+import { countApps, enough, plural, renderMonth, renderStart, uncounted } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, lastMonth, readStats, type InsightsStats } from "./insights";
 import { prefersMotion } from "./motion";
 import { released } from "./press";
 import { drawRibbon } from "./ribbon";
+import type { Settings } from "./settings-types";
 import { uiError } from "./ui-error";
 
 type Plan = "signed_out" | "free" | "pro" | "monthly" | "yearly" | "lifetime";
@@ -154,6 +155,16 @@ export function keptWords(plan: AccountPlan, history: HistoryState | null, left 
   return `${here[0].toUpperCase()}${here.slice(1)}. ${online}`;
 }
 
+/** What one has taught Keebye. Null while the settings cannot be read. */
+export function dictionaryWords(settings: Pick<Settings, "dictionary" | "voice_snippets"> | null): string {
+  const purpose = "Names that Keebye mishears, and phrases that insert a longer text.";
+  if (!settings) return purpose;
+  const replacements = settings.dictionary.length, snippets = settings.voice_snippets?.length ?? 0;
+  if (!replacements && !snippets) return `Still empty. ${purpose}`;
+  const both = [replacements && plural(replacements, "replacement"), snippets && plural(snippets, "snippet")].filter(Boolean).join(" and ");
+  return `${both}. Keebye uses ${replacements + snippets === 1 ? "it" : "them"} when you dictate.`;
+}
+
 /** The caption under the ribbon. History is the only place that counts words. */
 export function wordsText(stats: InsightsStats | null, history: HistoryState | null): string {
   const words = stats ? lastMonth(stats).words : 0;
@@ -275,6 +286,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     }
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
+    const settings = await invoke<Settings>("get_settings").catch(() => null);
     const apps = enough(stats) ? await countApps().catch(() => null) : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
@@ -289,6 +301,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-month", enough(stats) || uncounted(state) || !!stats && state !== null);
     // The line of the month leads there already.
     show("kept-settings", enough(stats) || !uncounted(state));
+    write(byId("account-dictionary"), dictionaryWords(settings));
+    // The apps take its place once there are any.
+    show("dictionary-row", !enough(stats) || byId("month-apps").hidden);
   };
   /** For news while the page is on the screen. Opening it counts anyway. */
   const countShown = () => { if (!byId("panel-account").hidden) void count(); };

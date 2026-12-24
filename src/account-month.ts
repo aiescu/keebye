@@ -65,7 +65,7 @@ export function shareText(count: number, total: number): string {
 }
 
 const byId = (id: string) => document.getElementById(id)!;
-const plural = (count: number, one: string) => `${count.toLocaleString()} ${count === 1 ? one : one + "s"}`;
+export const plural = (count: number, one: string) => `${count.toLocaleString()} ${count === 1 ? one : one + "s"}`;
 
 function appRow({ name, count }: AppCount, total: number): HTMLLIElement {
   const row = document.createElement("li");

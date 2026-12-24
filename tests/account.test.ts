@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createAccount, checkedWords, keptWords, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
+import { createAccount, checkedWords, dictionaryWords, keptWords, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
 import { refreshInsights, type InsightsStats } from "../src/insights";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn(), listen: vi.fn(), openUrl: vi.fn() }));
@@ -92,6 +92,19 @@ test("one line says what is kept on this computer and what is not, as far as it 
   expect(keptWords(free(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
   expect(keptWords(plan(), { recording_enabled: true, problem: "The key is gone." })).toBe(`Your dictionary, and the file with your dictations and chats, which Keebye cannot open now. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: "The key is gone." })).toBe(`Your dictionary, and the file with your dictations, which Keebye cannot open now. ${online}`);
+});
+
+test("the dictionary is told in numbers, and an empty one says what it is for", () => {
+  const pairs = (count: number) => Array.from({ length: count }, (_, i): [string, string] => [`heard ${i}`, `written ${i}`]);
+  const words = (replacements: number, snippets: number) => dictionaryWords({ dictionary: pairs(replacements), voice_snippets: pairs(snippets) });
+  expect(words(12, 3)).toBe("12 replacements and 3 snippets. Keebye uses them when you dictate.");
+  expect(words(1, 0)).toBe("1 replacement. Keebye uses it when you dictate.");
+  expect(words(0, 1)).toBe("1 snippet. Keebye uses it when you dictate.");
+  expect(words(1, 1)).toBe("1 replacement and 1 snippet. Keebye uses them when you dictate.");
+  const empty = "Names that Keebye mishears, and phrases that insert a longer text.";
+  expect(words(0, 0)).toBe(`Still empty. ${empty}`);
+  // Without an answer nobody knows how many there are.
+  expect(dictionaryWords(null)).toBe(empty);
 });
 
 test("an answer of a later version is read as far as it is understood", () => {
@@ -412,6 +425,21 @@ test("below the card stands the month: what Insights counts, and the apps with t
   const best = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date(2026, 11, 6));
   expect(text("month-note")).toBe(`Where you dictated most. Best day: ${best}, with 3,000 words. Longest streak: 2 days.`);
   expect(el("month-insights").dataset.navigate).toBe("insights");
+});
+
+test("the dictionary has its row while the month has no list of apps", async () => {
+  replies.get_settings = () => ({ dictionary: [["kube control", "kubectl"]], voice_snippets: [] });
+  replies.insights_stats = () => month([30], {}, 3);
+  replies.history_stats = () => ({ recording_enabled: true, problem: null });
+  replies.history_list = () => into(...Array(12).fill("com.apple.mail"));
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect(el("dictionary-row").hidden).toBe(false);
+  expect(text("account-dictionary")).toBe("1 replacement. Keebye uses it when you dictate.");
+  expect(el("dictionary-row").querySelector("button")!.dataset.navigate).toBe("dictionary");
+  replies.insights_stats = () => month([400], {}, 12);
+  account.opened(); await settle();
+  expect([el("month-apps").hidden, el("dictionary-row").hidden]).toEqual([false, true]);
 });
 
 test("someone who dictates every day reads the same numbers here and in Insights", async () => {
