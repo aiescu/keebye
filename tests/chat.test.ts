@@ -786,6 +786,18 @@ test("only the terminal in which one signs in has the line over it", async () =>
   expect(all(".pane-guide")).toHaveLength(0);
 });
 
+for (const [works, name, url] of [["claude", "Claude Code", "https://code.claude.com/docs/en/setup#update-claude-code"], ["codex", "Codex", "https://learn.chatgpt.com/docs/codex/cli#getting-started"]] as const) test(`a ${name} that is too old leads to the page of its maker about updating it`, async () => {
+  app.kee.setup.works = works;
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: `This ${name} is too old for Keebye.`, action: "update" }, { kind: "note", tone: "info", text: "When you have updated it, try again.", action: "retry" }], { state: "needs", line: name + " needs an update" });
+  await settle();
+  await click(named("How to update"));
+  expect(bridge.openUrl.mock.calls).toEqual([[url]]);
+  expect(view()).toBe("chat");
+  await click(named("Try again"));
+  expect(calls("agent_retry")).toEqual([{ id: chat.id, works: null }]);
+});
+
 test("a chat is renamed in its place", async () => {
   const chat = await working();
   await click("#chat-more");

@@ -76,6 +76,7 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
   function noteButton(action: Action, { works, keepGoing, retryAt }: ChatRow): [label: string, hover: string] {
     switch (action) {
       case "signIn": return ["Sign in", "Opens the agent in a terminal, where you sign in"];
+      case "update": return ["How to update", "Opens the page of its maker in your browser"];
       case "retry": return ["Try again", "Sends your last message once more"];
       case "pro": return ["See plans", "Opens the plans in your browser"];
       case "otherAgent": return ["Continue with " + AGENTS[other(works)], "Hands this chat over, with everything said so far"];

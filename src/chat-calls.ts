@@ -32,7 +32,7 @@ export type You = { seq: number; kind: "you"; text: string; at: string };
 /** Markdown. The same `seq` comes again while it grows. */
 export type Answer = { seq: number; kind: "agent"; text: string; at: string; done: boolean };
 export type Step = { seq: number; kind: "step"; icon: "read" | "edit" | "search" | "run" | "web" | "think"; text: string; detail: string | null; state: "running" | "done" | "failed" };
-export type Note = { seq: number; kind: "note"; tone: "info" | "problem"; text: string; action: "signIn" | "retry" | "keepGoing" | "otherAgent" | "pro" | null };
+export type Note = { seq: number; kind: "note"; tone: "info" | "problem"; text: string; action: "signIn" | "update" | "retry" | "keepGoing" | "otherAgent" | "pro" | null };
 export type ChatItem = You | Answer | Step | Note;
 
 export interface Chat extends ChatRow { items: ChatItem[] }

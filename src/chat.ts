@@ -70,6 +70,9 @@ const SEEN = 4000;
 /** More of an answer is not read aloud by itself. */
 const ALOUD = 400;
 
+/** What the maker of each agent says about updating it. */
+const UPDATE: Record<Works, string> = { claude: "https://code.claude.com/docs/en/setup#update-claude-code", codex: "https://learn.chatgpt.com/docs/codex/cli#getting-started" };
+
 export function wireKee(owner: KeeOwner): Kee {
   const root = el("kee"), scroll = el("chat-scroll"), form = el("kee-form"), newest = el("chat-newest");
   let setup: AgentSetup | null = null, rows: ChatRow[] = [], current: string | null = null;
@@ -281,6 +284,7 @@ export function wireKee(owner: KeeOwner): Kee {
     if (!chat) return;
     switch (action) {
       case "signIn": { const problem = await owner.signIn(chat.works); if (problem) owner.notice(problem); return; }
+      case "update": return owner.openLink(UPDATE[chat.works]);
       case "pro": return calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`));
       case "retry": return change(({ id }) => chatCalls.retry(id, null));
       case "otherAgent": return change(({ id, works }) => chatCalls.retry(id, other(works)));
