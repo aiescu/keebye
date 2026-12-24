@@ -3,6 +3,7 @@
 // Windows arm behind `#[cfg]`, exposing the same public API so the orchestration
 // modules (`app_state`, `injector`) need no platform branches. See
 // `docs/WINDOWS.md` for what is implemented vs stubbed on Windows.
+mod agent_chat;
 pub mod app_state;
 pub mod ask;
 mod assistant;

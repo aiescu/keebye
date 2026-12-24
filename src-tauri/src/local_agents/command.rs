@@ -41,7 +41,7 @@ pub(super) fn review_input(agent: Agent, level: &str, allow_repair: bool) -> Str
 
 // Both CLIs also accept names and other selectors. Never resume by name,
 // relative path, or a switch such as --last.
-pub(super) fn session_id(id: &str) -> bool {
+pub(crate) fn session_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil())
 }
 

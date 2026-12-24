@@ -31,6 +31,7 @@ mod first_prompt;
 mod input_line;
 mod keys;
 mod launch;
+pub(crate) use launch::foreign_variables;
 mod output;
 mod pty;
 pub mod quit;
