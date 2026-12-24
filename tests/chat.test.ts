@@ -701,6 +701,32 @@ for (const [what, state] of [["a question", "needs"], ["a limit", "limit"]] as c
   expect($("#term-needs").hidden).toBe(true);
 });
 
+test("a chat that comes to the front because the last terminal was closed has been seen as well", async () => {
+  const pane = app.add(), chat = await working();
+  await click(`[data-run="terminal:${pane.id}"]`);
+  expect(view()).toBe("panes");
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "Which page do you mean?", done: true }], { state: "needs", line: "Which page do you mean?", seen: false });
+  await settle(50);
+  expect($(".run[data-kind=chat]").dataset.state).toBe("needs_you");
+  app.exit(pane.id, 0);
+  await settle(50);
+  await click(named("Remove"));
+  await settle(5000);
+  expect([view(), $(".run[data-kind=chat]").dataset.state]).toEqual(["chat", "resting"]);
+});
+
+test("a chat that is opened behind another window has not been seen", async () => {
+  await start();
+  app.kee.add([{ kind: "you", text: "Hello" }, { kind: "agent", text: "Which day?", done: true }], { state: "needs", line: "Which day?", seen: false });
+  app.emit("agent-chats-changed");
+  await settle(50);
+  const front = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await click(".run[data-kind=chat]");
+  await settle(5000);
+  expect(calls("agent_chat").map(call => (call as { seen: boolean }).seen)).toEqual([false]);
+  front.mockRestore();
+});
+
 test("a chat that is opened needs the person no more, and What needs me? agrees", async () => {
   for (const title of ["One", "Two"]) app.kee.add([{ kind: "you", text: "Hello" }, { kind: "agent", text: "Which one?", done: true }], { title, state: "needs", line: "Which one?" });
   await start();

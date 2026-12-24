@@ -91,6 +91,8 @@ function tellFront(): void {
   if (chat === toldChat) return;
   toldChat = chat;
   if (chat || !typing) tellFocus(chat);
+  // It may have come to the front by itself, when the last terminal was closed.
+  if (chat) kee.seen();
 }
 
 const owner: PaneOwner = {
