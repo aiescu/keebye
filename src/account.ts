@@ -182,7 +182,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
     show("pro-check", pays(plan) && offline !== "" && plan.action !== "check_plan");
 
-    for (const id of ["account-leave", "sign-out-row"]) show(id, auth.authenticated);
+    show("sign-out-ask", auth.authenticated);
     if (!auth.authenticated) askToLeave(false);
 
     // The sidebar repeats only what needs a hand: an offer, or a payment.
@@ -234,9 +234,8 @@ export function createAccount(report: (message: string) => void, reload: () => v
   /** Nobody to count for: the line of the voice without a word on it. */
   const silence = () => drawMonth(Array<number>(HEAT_DAYS).fill(0));
   const askToLeave = (asked: boolean) => {
-    show("sign-out-ask", !asked);
+    document.querySelector<HTMLElement>(".account-foot")!.hidden = asked;
     show("sign-out-answer", asked);
-    write(byId("sign-out-text"), asked ? "Sign out now?" : "Sign out");
   };
   const leave = async (button: HTMLButtonElement) => {
     button.disabled = true;
@@ -283,7 +282,8 @@ export function createAccount(report: (message: string) => void, reload: () => v
       line("account-note", `Could not read your account: ${uiError(error)}`);
       for (const id of ["account-name", "account-email", "account-when", "account-more", "account-checked", "account-offline"]) line(id, "");
       silence();
-      for (const id of ["account-words", "pro-check", "account-leave", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
+      askToLeave(false);
+      for (const id of ["account-words", "pro-check", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },

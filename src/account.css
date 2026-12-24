@@ -56,8 +56,10 @@
 .account-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: -8px 2px 18px; }
 .account-foot .hint { margin: 0; }
 #account-offline[data-tone="warn"] { color: var(--amber); }
-#sign-out-answer { display: flex; flex-wrap: wrap; gap: 8px; }
-.group button.danger { color: var(--error); }
+#sign-out-ask { margin-left: auto; }
+#sign-out-answer { display: flex; align-items: flex-start; gap: 8px; margin: -8px 2px 18px; }
+#sign-out-answer .hint { flex: 1; margin: 0; }
+#sign-out-answer strong { display: block; color: var(--ink); font-weight: 600; }
 
 .upgrade-text { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .upgrade-card .pill-button { width: 100%; }
@@ -81,7 +83,8 @@ body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
   .pass-main { padding: 18px 20px 16px; }
   .pass-stub { flex-direction: row; align-items: center; justify-content: space-between; padding: 12px 20px; border-left: 0; border-top: 1.5px dashed #ffffff59; }
   .pass-stub > button { margin: 0; flex: none; }
-  .account-notice { flex-wrap: wrap; }
+  .account-notice, #sign-out-answer { flex-wrap: wrap; }
+  #sign-out-answer .hint { flex-basis: 100%; }
 }
 @media (prefers-color-scheme: dark) {
   .pass[data-tone="sky"] { background: var(--sky); }

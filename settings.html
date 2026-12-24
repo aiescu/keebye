@@ -477,14 +477,12 @@
           <div class="account-foot">
             <p id="account-offline" class="hint" hidden></p><button id="pro-check" type="button" class="quiet" hidden data-hover="Asks the server for your plan now">Check now</button>
             <p id="account-checked" class="hint" role="status" hidden></p>
+            <button id="sign-out-ask" type="button" class="quiet" hidden data-hover="Asks once more before it signs you out">Sign out…</button>
           </div>
-          <section id="account-leave" class="group" aria-label="Sign out" hidden>
-            <div class="group-list">
-              <div id="sign-out-row" class="set-row" hidden><div class="set-copy"><span id="sign-out-text" class="set-label" role="status">Sign out</span><p class="hint">Dictation stops until you sign in again. Open drafts are cleared and running tasks end. Your dictionary, history and settings stay on this computer.</p></div>
-                <button id="sign-out-ask" type="button" class="pill-button" data-hover="Asks once more before it signs you out">Sign out…</button>
-                <div id="sign-out-answer" class="set-control" hidden><button id="sign-out" type="button" class="pill-button danger" data-hover="Signs you out on this computer">Sign out</button><button id="sign-out-stay" type="button" class="pill-button" data-hover="Keeps you signed in">Stay signed in</button></div></div>
-            </div>
-          </section>
+          <div id="sign-out-answer" role="group" aria-label="Sign out now?" aria-describedby="sign-out-lost" hidden>
+            <p id="sign-out-lost" class="hint"><strong>Sign out now?</strong> Dictation stops until you sign in again. Open drafts are cleared and running tasks end. Your dictionary, history and settings stay on this computer.</p>
+            <button id="sign-out" type="button" class="pill-button danger" data-hover="Signs you out on this computer">Sign out</button><button id="sign-out-stay" type="button" class="pill-button" data-hover="Keeps you signed in">Stay signed in</button>
+          </div>
         </div>
       </main>
       <footer class="statusbar"><button id="settings-retry" type="button" hidden data-hover="Reads your saved settings again">Reload settings</button><p id="status" class="status" role="status" aria-live="polite"></p></footer>

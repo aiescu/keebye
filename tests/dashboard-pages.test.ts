@@ -275,10 +275,20 @@ test("with history off, Home says today is not counted instead of showing zeros"
 test("signed out, search does not offer the account row that is hidden", async () => {
   replies.auth_get_state = () => ({ authenticated: false, user: null, entitlement: null });
   await boot();
-  expect(el("account-leave").hidden).toBe(true);
+  expect(el("sign-out-ask").hidden).toBe(true);
   el("dashboard-search").value = "sign out";
   el("dashboard-search").dispatchEvent(new Event("input", { bubbles: true }));
   expect(el("search-results").textContent).toBe("No setting by that name.");
+});
+
+test("signed in, search leads to signing out and to the line for offline use", async () => {
+  await boot();
+  findSetting("log out");
+  expect(el("panel-account").hidden).toBe(false);
+  expect(document.activeElement).toBe(el("sign-out-ask"));
+  el("tab-home").click();
+  findSetting("offline");
+  expect(document.activeElement?.closest("#account-pass")).not.toBeNull();
 });
 
 test("search finds the Factory before what is only about it, in the order of the sidebar", async () => {

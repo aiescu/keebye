@@ -58,8 +58,8 @@ test("the text beside a wide control keeps room for a few words in a narrow wind
     expect(Number(rule(css, row).match(/flex-basis: (\d+)px/)![1]), row).toBeLessThanOrEqual(198);
 });
 test("a long address wraps on Account at every width", () => {
-  const css = read("settings.css");
-  const at = css.indexOf("#panel-account .set-copy { overflow-wrap: anywhere; }");
+  const css = read("account.css");
+  const at = css.indexOf(".pass-who span { overflow-wrap: anywhere; }");
   const before = css.slice(0, at);
   expect(at).toBeGreaterThan(0);
   expect(before.split("{").length).toBe(before.split("}").length);

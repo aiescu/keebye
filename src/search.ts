@@ -8,7 +8,7 @@ import { isWindows } from "./custom-hotkey";
 
 interface Entry { title: string; alias?: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
 
-const PAGES: Record<string, string> = { "panel-settings": "settings", "panel-integrations": "integrations", "panel-account": "account", "panel-dictionary": "dictionary" };
+const PAGES: Record<string, string> = { "panel-settings": "settings", "panel-integrations": "integrations", "panel-dictionary": "dictionary" };
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 function entries(): Entry[] {
@@ -26,7 +26,9 @@ function entries(): Entry[] {
   }
   const keys = isWindows() ? "right shift right ctrl" : "right option right command";
   list.push({ title: "Draft shortcut", alias: "factory shortcut", text: keys, page: "factory", pageLabel: "Drafts", target: document.getElementById("draft-quick")! });
-  list.push({ title: "Your plan", text: "account billing payment price upgrade pro free", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
+  list.push({ title: "Your plan", text: "account billing payment price upgrade pro free offline", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
+  const leave = document.getElementById("sign-out-ask")!;
+  if (!leave.hidden) list.push({ title: "Sign out", alias: "log out", text: "", page: "account", pageLabel: "Account", target: leave });
   list.push({ title: "Invite friends", text: "share recommend link message mail", page: "invite", pageLabel: "Invite friends", target: document.getElementById("invite-text")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {

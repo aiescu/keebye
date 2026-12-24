@@ -153,7 +153,7 @@ test("details of one account never appear on the page of another", async () => {
   account.render({ authenticated: false, session_revision: 6, user: null }, false); await settle();
   expect(el("account-pass").textContent).not.toContain("grace");
   expect(buttons()).toEqual(["Sign in…"]);
-  for (const id of ["account-leave", "account-offline", "account-words", "upgrade-card"]) expect(el(id).hidden, id).toBe(true);
+  for (const id of ["sign-out-ask", "account-offline", "account-words", "upgrade-card"]) expect(el(id).hidden, id).toBe(true);
 });
 
 test("a paused Pro says why, checks when asked and says what came of it", async () => {
@@ -197,14 +197,18 @@ test("Check now stands next to the line for offline use, for Pro only", async ()
 
 test("signing out says what is lost and asks once", async () => {
   page().render(ada, true); await settle();
-  expect(el("account-leave").textContent).toContain("Open drafts are cleared and running tasks end");
   expect(el("sign-out-answer").hidden).toBe(true);
   el("sign-out-ask").click();
+  // The question takes the place of the line it was asked from, and says what is lost.
+  expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
+  expect(el("sign-out-answer").hidden).toBe(false);
+  expect(el("sign-out-lost").textContent).toContain("Open drafts are cleared and running tasks end");
+  expect(el("sign-out-answer").getAttribute("aria-describedby")).toBe("sign-out-lost");
   // The answer that keeps everything stands where the pointer is after the first click.
   expect(el("sign-out-answer").lastElementChild).toBe(el("sign-out-stay"));
-  expect(el("sign-out-text").textContent).toBe("Sign out now?");
   expect(document.activeElement).toBe(el("sign-out-stay"));
   el("sign-out-stay").click();
+  expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(false);
   expect(document.activeElement).toBe(el("sign-out-ask"));
   expect(calls("auth_logout")).toHaveLength(0);
   el("sign-out-ask").click(); el("sign-out").click(); await settle();
