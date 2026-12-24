@@ -508,6 +508,11 @@ fn now_ms() -> i64 {
 pub(crate) mod tests {
     use super::*;
 
+    /// Changes the file behind the back of [`Db`].
+    pub(crate) fn meddle(db: &Db, sql: &str) {
+        db.lock().execute_batch(sql).unwrap();
+    }
+
     pub(crate) fn mem_db() -> Db {
         let conn = Connection::open_in_memory().expect("open in-memory");
         migrate(&conn).expect("migrate");

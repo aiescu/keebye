@@ -19,7 +19,8 @@ use keebye_core::run_state::RunState;
 
 use super::desk::{Around, Desk, Message, Place, Told, NOT_KEPT, SIGNED_OUT};
 use super::{News, CHAT, CHATS, NEED_PRO};
-use crate::db::{tests::mem_db, Db};
+use crate::db::tests::{meddle, mem_db};
+use crate::db::Db;
 use crate::local_agents::{Permit, Program};
 
 /// When a limit of the stand-in resets.
@@ -749,6 +750,32 @@ fn chats_come_as_soon_as_the_database_is_open() {
     assert!(later.rows().unwrap().is_empty());
     stage.closed.store(false, Ordering::SeqCst);
     assert_eq!(later.rows().unwrap().len(), 1);
+}
+
+#[test]
+fn what_could_not_be_read_is_read_again_and_not_written_over() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    desk.set_own(|own| own.note = "I am a nurse.".into())
+        .unwrap();
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &id);
+    for table in ["agent_setup", "agent_chats"] {
+        meddle(&stage.db, &format!("ALTER TABLE {table} RENAME TO away"));
+        let later = stage.desk();
+        later.rows().unwrap();
+        // Neither the notes nor the choice of the agent are known.
+        assert_eq!(later.own(), Err(NOT_KEPT.into()));
+        let choose = || later.set_own(|own| own.works = Some(Works::Codex));
+        assert_eq!(choose(), Err(NOT_KEPT.into()));
+        // The page asks again whenever it is told that something changed.
+        let told = stage.sent.lock().unwrap().len();
+        later.rows().unwrap();
+        assert_eq!(stage.sent.lock().unwrap().len(), told);
+        meddle(&stage.db, &format!("ALTER TABLE away RENAME TO {table}"));
+        assert_eq!(later.rows().unwrap().len(), 1);
+        assert_eq!(choose().unwrap().note, "I am a nurse.");
+    }
 }
 
 #[test]

@@ -113,7 +113,8 @@ pub(super) struct Desk {
 #[derive(Default)]
 pub(super) struct Inner {
     owner: Option<Account>,
-    /// What the database has of them is here. It opens a moment after the app.
+    /// What the database has of them is here. It opens a moment after the app,
+    /// and what could not be read is read again at the next look.
     loaded: bool,
     /// The latest first.
     chats: Vec<Chat>,
@@ -365,10 +366,11 @@ impl Desk {
         if !renamed {
             self.leave(Cut::SignedOut);
         }
-        if let Some(who) = who {
-            self.take_in(who, db.as_deref());
+        let read = who.is_some_and(|who| self.take_in(who, db.as_deref()));
+        // Whoever hears it looks again.
+        if read || !same {
+            self.tell_all();
         }
-        self.tell_all();
     }
 
     /// The server can tell more about a person within their login. What goes on
@@ -387,19 +389,23 @@ impl Desk {
         true
     }
 
-    /// Adds what the database has of `who` to what is known already.
-    fn take_in(&self, who: &Account, db: Option<&Db>) {
-        let kept = db.map(|db| db.chats(who.person()).unwrap_or_default());
+    /// Adds what the database has of `who` to what is known already. Returns
+    /// whether all of it could be read.
+    fn take_in(&self, who: &Account, db: Option<&Db>) -> bool {
+        let kept = db.and_then(|db| db.chats(who.person()).ok());
         let own = db.and_then(|db| db.own_agent(who.person()).ok());
+        let read = kept.is_some() && own.is_some();
         let mut cut_off = Vec::new();
         {
             let mut inner = self.inner();
             if inner.owner.is_some() && !inner.belongs_to(who) {
-                return;
+                return false;
             }
             inner.owner = Some(who.clone());
-            inner.loaded = db.is_some();
-            inner.own = own.unwrap_or_default();
+            inner.loaded = read;
+            if let Some(own) = own {
+                inner.own = own;
+            }
             let name = inner.name();
             for mut head in kept.unwrap_or_default() {
                 let id = head.row.id.clone();
@@ -424,6 +430,7 @@ impl Desk {
         for id in cut_off {
             self.save(&id);
         }
+        read
     }
 
     /// Ends all work, because the person signs out or Keebye closes. The chats
@@ -832,7 +839,11 @@ impl Desk {
     }
 
     pub fn own(&self) -> Result<OwnAgent, String> {
-        self.open(|inner, _| Ok(inner.own.clone()))
+        let kept = self.around.db().is_some();
+        self.open(|inner, _| match kept && !inner.loaded {
+            true => Err(NOT_KEPT.into()),
+            false => Ok(inner.own.clone()),
+        })
     }
 
     /// Changes how the person wants Kee. Where nothing can be kept it counts
@@ -840,6 +851,10 @@ impl Desk {
     pub fn set_own(&self, change: impl FnOnce(&mut OwnAgent)) -> Result<OwnAgent, String> {
         let (db, unkept) = (self.around.db(), self.around.unkept());
         let own = self.open(|inner, _| {
+            if db.is_some() && !inner.loaded {
+                // It would replace what nobody has read.
+                return Err(NOT_KEPT.into());
+            }
             let mut own = inner.own.clone();
             change(&mut own);
             if let Some((db, owner)) = db.zip(inner.owner()) {
