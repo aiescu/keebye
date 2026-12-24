@@ -307,7 +307,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
     if (full) renderMonth(full, apps); else renderStart(stats ? lastMonth(stats).dictations : 0, state);
     // Without an answer about the history there is nothing true to say about what comes.
-    show("account-month", !!full || uncounted(state) || !!stats && state !== null);
+    show("account-month", !!full || !!stats && state !== null);
     // The line of the month leads there already.
     show("kept-settings", !!full || !uncounted(state));
     write(byId("account-dictionary"), dictionaryWords(settings));
