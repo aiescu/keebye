@@ -68,7 +68,7 @@ export function wireHead(owner: HeadOwner): Head {
     const { keepGoing } = open;
     closeMenu = popMenu(more, "More for this chat", [
       { label: "Rename", hover: "Give this chat another name", run: () => rename(true) },
-      { label: "Keep going after a limit", hover: "Goes on by itself when the usage limit of the agent has reset", checked: keepGoing, run: () => owner.keepGoing(!keepGoing) },
+      { label: "Keep going after a limit", hover: "Goes on by itself when the usage limit of the agent has reset", checked: keepGoing, disabled: !keepGoing && !!known.blocked, run: () => owner.keepGoing(!keepGoing) },
       { label: "Name and notes", hover: `What ${known.name} is called and should always know`, run: () => showAbout() },
       { label: "Delete chat", hover: "Asks before it deletes anything", run() {
         write(el("chat-delete-text"), `“${open!.title}” goes away for good, with everything said in it. Files that were changed stay as they are.`);

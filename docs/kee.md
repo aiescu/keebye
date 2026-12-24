@@ -55,7 +55,7 @@ Your message is handed over in a way that other programs on this computer cannot
 
 ## Your chats
 
-The chats stand in the list at the left, the newest first. ⌘N (Ctrl+Shift+N on Windows) starts a new one. The menu beside the title of a chat renames or deletes it.
+The chats stand in the list at the left, the newest first. ⌘N (Ctrl+Shift+N on Windows) starts a new one. The menu beside the title of a chat renames or deletes it. Without Pro you can still read, stop, rename and delete your chats.
 
 Keebye keeps the chats on this computer, in the same file as your dictation history, which is encrypted while **Lock saved history** is on. They belong to the account you are signed in with. Signing out hides them, and they are back when you sign in again.
 

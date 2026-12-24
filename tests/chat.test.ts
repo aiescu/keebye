@@ -365,6 +365,54 @@ test("a plan that has to be checked again is not taken for none", async () => {
   expect([named("See plans"), !!named("Open Keebye")]).toEqual([undefined, true]);
 });
 
+const NO_PRO = { why: "pro", text: "Kee is part of Keebye Pro." } as const;
+
+test("when Pro ends while a chat works, it can still be read and stopped, but not written to", async () => {
+  const chat = await working();
+  await type("#kee-input", "And then the other page");
+  app.kee.setup.blocked = NO_PRO;
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  expect([view(), $("#chat-title").textContent, $(".said").textContent]).toEqual(["chat", "Why is the page slow?", "Why is the page slow?"]);
+  expect([$("#kee-held").textContent, $("#kee-held").hidden, field().hidden, $("#kee-send").hidden]).toEqual(["Kee is part of Keebye Pro. You can still read this chat.", false, true, true]);
+  await click("#kee-stop");
+  expect(chat.state).toBe("resting");
+  expect([$("#kee-stop").hidden, document.activeElement]).toEqual([true, named("See plans")]);
+  await click(named("See plans"));
+  expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
+  // What was not sent waits in the field until Pro is back.
+  app.kee.setup.blocked = null;
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  expect([$("#kee-held").hidden, field().hidden, field().value, $("#kee-send").hidden]).toEqual([true, false, "And then the other page", false]);
+});
+
+test("without Pro a chat opens from the list, and can be renamed and deleted", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }, { kind: "agent", text: "Good morning.", done: true }], { title: "Hello", keepGoing: true });
+  Object.assign(app.kee.setup, { blocked: { why: "paused", text: "Keebye Pro is paused." } });
+  await start();
+  expect(view()).toBe("blocked");
+  await click(".run[data-kind=chat]");
+  expect([view(), $(".answer").textContent, document.activeElement]).toEqual(["chat", "Good morning.", named("Open Keebye")]);
+  const keep = async () => { await click("#chat-more"); return all(".menu-item").find(one => one.textContent!.startsWith("Keep going"))! as HTMLButtonElement; };
+  // Less is always possible, more is not.
+  await click(await keep());
+  expect(app.kee.chats[0].keepGoing).toBe(false);
+  expect((await keep()).disabled).toBe(true);
+  await press("Escape");
+  await click("#chat-more");
+  await click(all(".menu-item").find(one => one.textContent === "Rename")!);
+  await type("#chat-rename", "Morning");
+  $("#chat-rename").focus();
+  await press("Enter");
+  expect($("#chat-title").textContent).toBe("Morning");
+  await click("#chat-more");
+  await click(all(".menu-item").find(one => one.textContent === "Delete chat")!);
+  $<HTMLFormElement>("#chat-delete-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle(50);
+  expect([view(), app.kee.chats]).toEqual(["blocked", []]);
+});
+
 test("signed out, the chats are gone from the page and it leads back to Keebye", async () => {
   app.kee.add([{ kind: "you", text: "Secret" }], { title: "Secret plans" });
   await start();

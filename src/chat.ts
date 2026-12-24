@@ -86,14 +86,14 @@ export function wireKee(owner: KeeOwner): Kee {
 
   function draw(): void {
     if (!setup) return;
-    const chat = row(), stands = hurdle(), talks = !!chat && stands !== "blocked";
+    const chat = row(), stands = hurdle(), talks = !!chat;
     root.dataset.view = talks ? "chat" : stands;
     root.setAttribute("aria-label", called());
     el("chat-head").hidden = scroll.hidden = !talks;
     el("kee-hello").hidden = el("kee-below").hidden = talks;
     form.hidden = !talks && stands !== "start";
-    head.draw(talks ? chat : null, setup);
-    field.draw(talks ? chat : null, called(), worksWith(setup));
+    head.draw(chat, setup);
+    field.draw(chat, called(), worksWith(setup), talks ? setup.blocked : null);
     start.draw(setup, talks ? "start" : stands, field.hasKeyboard() && document.hasFocus());
     if (talks) drawThread(); else thread.draw(null, called());
   }
@@ -178,7 +178,7 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   async function readRows(): Promise<void> {
-    const who = account, all = await chatCalls.chats().catch(() => null);
+    const who = account, all = setup?.blocked?.why === "signedOut" ? [] : await chatCalls.chats().catch(() => null);
     await released();
     if (!all || who !== account) return;
     rows = all.map(one => { const known = rows.find(({ id }) => id === one.id); return known && known.change > one.change ? known : one; });
@@ -229,7 +229,7 @@ export function wireKee(owner: KeeOwner): Kee {
 
   async function send(): Promise<void> {
     const { text, project, access } = field.read(), chat = row(), who = account;
-    if (!text || sending) return;
+    if (!text || sending || setup?.blocked) return;
     if (!chat && asksForReport(text)) { field.set(""); return start.report(); }
     if (chat?.state === "working") return field.problem(`${called()} is still at the last one. Stop it, or wait a moment.`);
     sending = true;
@@ -293,6 +293,7 @@ export function wireKee(owner: KeeOwner): Kee {
     send: () => void send(),
     stop: () => void change(({ id }) => chatCalls.stop(id)),
     allow: access => void change(({ id, keepGoing }) => chatCalls.options(id, access, keepGoing)),
+    unblock: () => setup?.blocked?.why === "pro" ? void act("pro") : owner.back(),
     about: () => head.about(),
     picked: draw,
     typing: () => { draw(); owner.typing(); },
@@ -360,7 +361,7 @@ export function wireKee(owner: KeeOwner): Kee {
     ready: () => setup !== null,
     draw,
     runs: () => rows.map(chatRun),
-    chat: () => hurdle() === "blocked" ? null : row()?.id ?? null,
+    chat: () => row()?.id ?? null,
     name: called,
     open: openChat,
     start: () => { if (current) begin(); },

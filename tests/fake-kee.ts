@@ -39,11 +39,14 @@ export class FakeKee {
   }
 
   invoke(command: string, args: any): unknown {
+    const { blocked } = this.setup;
+    // Without Pro everything can be read, stopped, renamed and deleted. Only new work needs it.
+    if (blocked && (blocked.why === "signedOut" ? command !== "agent_setup" : ["agent_send", "agent_retry", "agent_sign_in"].includes(command) || command === "agent_options" && this.more(args))) throw blocked.text;
     switch (command) {
       case "agent_setup": return this.setup;
       case "agent_save": return Object.assign(this.setup, { name: args.name.trim() || "Kee", note: args.note });
       case "agent_choose": return Object.assign(this.setup, { works: args.works });
-      case "agent_chats": return this.setup.blocked ? [] : this.chats.map(chat => this.row(chat));
+      case "agent_chats": return this.chats.map(chat => this.row(chat));
       case "agent_chat": {
         const chat = this.get(args.id);
         if (!args.seen || chat.seen) this.row(chat);
@@ -63,6 +66,12 @@ export class FakeKee {
       case "agent_delete": this.get(args.id); this.chats = this.chats.filter(chat => chat.id !== args.id); return this.emit("agent-chats-changed");
     }
     throw new Error("Unknown command " + command);
+  }
+
+  /** Lets the chat do more than it may now. */
+  private more({ id, access, keepGoing }: any): boolean {
+    const chat = this.get(id);
+    return keepGoing && !chat.keepGoing || access === "edit" && chat.access === "read";
   }
 
   get(id: string): Chat {

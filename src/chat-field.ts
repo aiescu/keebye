@@ -2,7 +2,7 @@
 // folder it works in, what it may do there, and which agent does the work.
 
 import { deliberateReturn } from "./activation";
-import type { ChatRow, Works } from "./chat-calls";
+import type { Blocked, ChatRow, Works } from "./chat-calls";
 import { calls, type Project } from "./terminal-calls";
 import { describe, el, hover, write } from "./terminal-dom";
 import { projectOptions } from "./terminal-new";
@@ -15,6 +15,8 @@ export interface FieldOwner {
   stop(): void;
   /** The access of the open chat was changed. */
   allow(access: ChatRow["access"]): void;
+  /** Lead to where one can write again: the plans, or the main window. */
+  unblock(): void;
   /** Name, notes and agent. */
   about(): void;
   /** Another folder was chosen for the next chat. */
@@ -25,8 +27,8 @@ export interface FieldOwner {
 }
 
 export interface Field {
-  /** `chat` null: the next message begins one. */
-  draw(chat: ChatRow | null, name: string, works: Works | null): void;
+  /** `chat` null: the next message begins one. `blocked`: the open chat can only be read. */
+  draw(chat: ChatRow | null, name: string, works: Works | null, blocked: Blocked | null): void;
   /** What stands there now. `project` is the id of a listed folder. */
   read(): { text: string; project: string | null; access: ChatRow["access"] };
   set(text: string): void;
@@ -46,6 +48,7 @@ const remember = (path: string): void => { try { localStorage.setItem(FOLDER, pa
 export function wireField(owner: FieldOwner): Field {
   const input = el<HTMLTextAreaElement>("kee-input"), send = el<HTMLButtonElement>("kee-send"), stop = el<HTMLButtonElement>("kee-stop");
   const folder = el<HTMLSelectElement>("kee-folder"), access = el<HTMLSelectElement>("kee-access"), browse = el<HTMLButtonElement>("kee-browse");
+  const held = el("kee-held"), unblock = el<HTMLButtonElement>("kee-held-go");
   let listed = "", waits = false, open: ChatRow | null = null, called = "Kee", agent: Works | null = null;
 
   const chosen = (): Project | undefined => owner.projects().find(one => one.id === folder.value);
@@ -85,7 +88,7 @@ export function wireField(owner: FieldOwner): Field {
     write(el("kee-folder-name"), where?.name ?? "No folder");
     hover(folder, where ? inside(where.detail) : without(". Choose a folder to let it look at your work."));
     // Without a folder there is nothing that it could change.
-    el("kee-access-pick").hidden = open ? !place : !where;
+    el("kee-access-pick").hidden = !held.hidden || (open ? !place : !where);
     write(el("kee-access-name"), access.selectedOptions[0].textContent);
     access.setAttribute("aria-label", `What ${called} may do in ${(place ?? where)?.name ?? "the folder"}`);
     const edits = access.value === "edit";
@@ -129,14 +132,21 @@ export function wireField(owner: FieldOwner): Field {
     input.focus();
   };
   el("kee-with").onclick = () => owner.about();
+  unblock.onclick = () => owner.unblock();
+  const focus = () => (held.hidden ? input : unblock).focus();
 
   return {
-    draw(chat, name, works) {
+    draw(chat, name, works, blocked) {
       // The next chat may only look, whatever the last one could do.
       if (open?.id !== chat?.id) access.value = "read";
       open = chat;
       called = name;
       agent = chat?.works ?? works;
+      held.hidden = unblock.hidden = !blocked;
+      input.hidden = el("kee-with").hidden = !!blocked;
+      write(held, blocked && `${blocked.text} You can still read this chat.`);
+      write(unblock, blocked?.why === "pro" ? "See plans" : "Open Keebye");
+      hover(unblock, blocked?.why === "pro" ? "Opens the plans in your browser" : "Go back to the main window");
       drawFolders();
       if (chat) access.value = chat.access;
       drawLine();
@@ -144,17 +154,17 @@ export function wireField(owner: FieldOwner): Field {
       if (agent) describe(el("kee-with"), `${name} works with ${AGENTS[agent]}. Name and notes`, `Give ${name} a name and notes, or let another agent do the work`);
       input.placeholder = chat ? `Message to ${name}` : "Ask a question or describe the work";
       input.setAttribute("aria-label", `Message to ${name}`);
-      const busy = chat?.state === "working", held = document.activeElement === send || document.activeElement === stop;
-      send.hidden = busy;
+      const busy = chat?.state === "working", at = document.activeElement;
+      send.hidden = busy || !!blocked;
       stop.hidden = !busy;
-      if (held && document.activeElement !== (busy ? stop : send)) input.focus();
+      if ([input, send, stop].some(one => one === at && one.hidden)) focus();
       send.disabled = waits || !input.value.trim();
     },
     read: () => ({ text: input.value.trim(), project: folder.value || null, access: access.value as ChatRow["access"] }),
     set(text) { input.value = text; edited(); },
     wait(on) { waits = on; send.disabled = on || !input.value.trim(); },
     problem(text) { write(el("kee-problem"), text); },
-    focus() { input.focus(); },
+    focus,
     hasKeyboard: () => document.activeElement === input,
   };
 }
