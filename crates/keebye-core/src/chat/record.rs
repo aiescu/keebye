@@ -62,6 +62,9 @@ pub struct Head {
     /// The conversation of the program that works in this chat.
     #[serde(default)]
     pub session: Option<String>,
+    /// A mark of what the agent was told last in it.
+    #[serde(default)]
+    pub told: Option<String>,
 }
 
 impl Head {
@@ -110,6 +113,7 @@ mod tests {
                 retry_at: None,
             },
             session: Some("0f7c2f5e-6a3b-4c1d-9e8f-1a2b3c4d5e6f".into()),
+            told: None,
         }
     }
 

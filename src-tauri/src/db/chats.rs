@@ -155,6 +155,7 @@ mod tests {
                 retry_at: None,
             },
             session: None,
+            told: None,
         }
     }
 
