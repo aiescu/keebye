@@ -122,9 +122,8 @@ test("the other pages keep their lines too, and the chips of the languages stay 
   // These columns end at 880px. A page that has more room than that has nothing to spare.
   const most = px('[role="tabpanel"] > *', "max-width"), less = /100vw \+ (\d+)px/.exec(lines())![1];
   expect(lines()).toContain(`[role="tabpanel"] { container-type: inline-size; --spare: max(0px, min(${most}px, 100cqw) - min(${most}px, 100vw - ${less}px)); }`);
-  for (const text of [".set-copy", ".chip-picker", ".int-copy", ".sub-hint", ".command code", ".group-list > .hint", ".snippet-list p", ".empty-note", ".page-head .lede"]) expect(keeps()).toContain(text);
-  // An id outweighs the list, so this one is named beside it.
-  expect(lines()).toMatch(/\), \[role="tabpanel"\] #custom-hotkey-controls p \{ margin-inline-end: var\(--spare\); \}/);
+  for (const text of [".set-copy", ".chip-picker", ".int-copy", ".sub-hint", ".command code", ".group-list > .hint", ".snippet-list p", ".empty-note", ".page-head .lede", "#custom-hotkey-controls p",
+    "#desktop-note", ".draft-desktop .row"]) expect(keeps()).toContain(text);
 });
 test("the words of the dictionary keep their columns, and only the one with the buttons takes the room the sidebar leaves", () => {
   const [, most, less, rest] = /#dict-table th:not\(:last-child\) \{ width: calc\(\(min\((\d+)px, 100vw - (\d+)px\) - (\d+)px\) \/ 2\); \}/.exec(lines())!.map(Number);
