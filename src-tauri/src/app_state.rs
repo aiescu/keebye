@@ -2969,17 +2969,17 @@ impl HistoryProblem {
         match self {
             Self::KeyMissing => format!(
                 "Your saved history is locked, and its key is no longer in {store}. \
-                 Nothing was deleted, but new dictations are not being saved. \
+                 Nothing was deleted, but new dictations and chats are not being saved. \
                  If you can restore the key from a backup, do that and restart Keebye. {start_over}"
             ),
             Self::KeyUnavailable => format!(
                 "Keebye could not get the key to your saved history from {store}. \
-                 Nothing was deleted, but new dictations are not being saved. \
+                 Nothing was deleted, but new dictations and chats are not being saved. \
                  Restart Keebye, and allow access if you are asked."
             ),
             Self::CannotOpen => format!(
                 "Keebye could not open your saved history. \
-                 Nothing was deleted, but new dictations are not being saved. \
+                 Nothing was deleted, but new dictations and chats are not being saved. \
                  Restart Keebye to try again. {start_over}"
             ),
         }
@@ -3867,7 +3867,7 @@ mod premerge_state_tests {
             HistoryProblem::CannotOpen,
         ] {
             let message = problem.message(&folder.join("keebye.db"));
-            assert!(message.contains("new dictations are not being saved"));
+            assert!(message.contains("new dictations and chats are not being saved"));
             assert!(message.contains("Nothing was deleted"));
             assert!(message.contains("estart Keebye"));
             // A new history cannot be started while the key cannot be read.
