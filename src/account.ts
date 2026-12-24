@@ -4,6 +4,7 @@
 
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { countApps, enough, renderMonth, renderStart } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, readStats, type InsightsStats } from "./insights";
@@ -40,6 +41,8 @@ export interface AccountAuth {
   premium_verification_required?: boolean;
   premium_valid_until_ms?: number | null;
 }
+
+const ADDRESS = "hello@keebye.com";
 
 const PLANS: Record<Plan, string> = {
   signed_out: "Signed out", free: "Free", pro: "Pro", monthly: "Pro monthly", yearly: "Pro yearly", lifetime: "Lifetime",
@@ -211,6 +214,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("pro-check", pays(plan) && plan.action !== "check_plan");
     write(byId("account-kept"), keptWords(plan, history));
 
+    // Otherwise the button on the card leads there.
+    show("account-billing", pays(plan) && plan.action === "check_plan");
+    show("account-invite", auth.authenticated);
     show("sign-out-ask", auth.authenticated);
     if (!auth.authenticated) askToLeave(false);
 
@@ -325,7 +331,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       for (const id of ["account-name", "account-email", "account-when", "account-more"]) line(id, "");
       silence();
       askToLeave(false);
-      for (const id of ["account-month", "account-computer", "account-words", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
+      for (const id of ["account-month", "account-computer", "account-words", "account-billing", "account-invite", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },
@@ -337,9 +343,12 @@ export function createAccount(report: (message: string) => void, reload: () => v
       byId("upgrade").addEventListener("click", open("/#pricing", "the price list"));
       byId("upgrade-plans").addEventListener("click", () => known?.action === "update_payment"
         ? open("/dashboard/billing", "your billing page")() : open("/#pricing", "the price list")());
-      for (const id of ["manage-plan", "update-payment"]) byId(id).addEventListener("click", open("/dashboard/billing", "your billing page"));
+      for (const id of ["manage-plan", "update-payment", "account-billing"]) byId(id).addEventListener("click", open("/dashboard/billing", "your billing page"));
       byId("sign-in").addEventListener("click", () => {
         void emit("open-login").catch(error => report(`Could not open sign in: ${uiError(error)}`));
+      });
+      byId("write-to-us").addEventListener("click", () => {
+        void openUrl(`mailto:${ADDRESS}`).catch(() => report(`Could not open your mail app. The address is ${ADDRESS}.`));
       });
       byId("pro-check").addEventListener("click", () => void check(byId("pro-check")));
       byId("account-retry").addEventListener("click", () => { if (known) void check(byId("account-retry")); else reload(); });

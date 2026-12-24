@@ -4,9 +4,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createAccount, checkedWords, keptWords, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
 import type { InsightsStats } from "../src/insights";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn(), listen: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn(), listen: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ emit: ipc.emit, listen: ipc.listen }));
+
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: ipc.openUrl }));
 
 const DAY = 86_400_000;
 const NOW = new Date(2026, 11, 23, 12).getTime();
@@ -261,6 +263,32 @@ test("the page says what is saved here and leads to the setting for it", async (
   expect([way.textContent, way.dataset.navigate, way.dataset.focus]).toEqual(["History settings", "settings", "history-enabled"]);
   account.render({ authenticated: false, session_revision: 5, user: null }, false); await settle();
   expect(el("account-computer").hidden).toBe(true);
+});
+
+const foot = () => [...document.querySelectorAll<HTMLButtonElement>(".account-foot > button")].filter(button => !button.hidden).map(button => button.textContent);
+
+test("below the rows stands what one can do, and nothing the card does already", async () => {
+  ipc.openUrl.mockResolvedValue(undefined);
+  const account = page();
+  account.render(ada, true); await settle();
+  expect(foot()).toEqual(["Write to us", "Invite friends", "Sign out…"]);
+  el("write-to-us").click(); await settle();
+  expect(ipc.openUrl.mock.calls).toEqual([["mailto:hello@keebye.com"]]);
+  expect(report).not.toHaveBeenCalled();
+  expect(document.querySelector<HTMLElement>(".account-foot [data-navigate]")!.dataset.navigate).toBe("invite");
+  ipc.openUrl.mockRejectedValue("no mail app");
+  el("write-to-us").click(); await settle();
+  // Without a mail app the address is still of use.
+  expect(report.mock.calls).toEqual([["Could not open your mail app. The address is hello@keebye.com."]]);
+});
+
+test("someone who pays finds the billing page while the card asks for something else", async () => {
+  replies.account_plan_now = () => plan({ status: "paused", action: "check_plan", check: "needed" });
+  const account = page();
+  account.render({ ...ada, premium_verification_required: true }, true); await settle();
+  expect(foot()).toEqual(["Write to us", "Invite friends", "Billing page", "Sign out…"]);
+  el("account-billing").click(); await settle();
+  expect(calls("auth_open_site")).toEqual([{ path: "/dashboard/billing" }]);
 });
 
 test("signing out says what is lost and asks once", async () => {
