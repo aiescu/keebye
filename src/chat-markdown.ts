@@ -252,7 +252,7 @@ function block(lines: string[], reader: Reader, depth: number): Node {
   if (FENCE.test(line)) return drawCode(lines, reader);
   const heading = HEADING.exec(line);
   if (heading) {
-    const node = make(`h${Math.min(6, heading[1].length + 2)}` as "h3");
+    const node = make(`h${Math.min(6, heading[1].length + 3)}` as "h4");
     node.append(...words(heading[2] ?? "", reader));
     return sided(node);
   }

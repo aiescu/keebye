@@ -13,10 +13,12 @@ export function merge(items: ChatItem[], more: ChatItem[]): ChatItem[] {
 /** One question and what came of it. */
 export interface Turn {
   you: You | null;
-  /** Steps, and what the agent said on the way. */
+  /** Steps, and what the agent said on the way. It folds up to one line. */
   work: (Step | Answer)[];
-  /** Its last words, once it has stopped working. */
+  /** Its last words. They stand out as soon as they begin, so nothing moves when it is done. */
   answer: Answer | null;
+  /** What it does right now, after its last words. */
+  now: Step[];
   notes: Note[];
   over: boolean;
 }
@@ -25,16 +27,17 @@ export interface Turn {
 export function turns(items: ChatItem[], working: boolean): Turn[] {
   const all: Turn[] = [];
   for (const item of items) {
-    if (item.kind === "you" || !all.length) all.push({ you: item.kind === "you" ? item : null, work: [], answer: null, notes: [], over: true });
+    if (item.kind === "you" || !all.length) all.push({ you: item.kind === "you" ? item : null, work: [], answer: null, now: [], notes: [], over: true });
     const turn = all[all.length - 1];
     if (item.kind === "note") turn.notes.push(item);
-    else if (item.kind !== "you") turn.work.push(item);
+    else if (item.kind === "step") turn.now.push(item);
+    else if (item.kind === "agent") {
+      turn.work.push(...(turn.answer ? [turn.answer] : []), ...turn.now);
+      Object.assign(turn, { answer: item, now: [] });
+    }
   }
   if (working && all.length) all[all.length - 1].over = false;
-  for (const turn of all) if (turn.over) {
-    turn.answer = turn.work.filter((one): one is Answer => one.kind === "agent").pop() ?? null;
-    turn.work = turn.work.filter(one => one !== turn.answer);
-  }
+  for (const turn of all) if (turn.over) turn.work.push(...turn.now.splice(0));
   return all;
 }
 
@@ -49,9 +52,9 @@ function lasted(ms: number): string {
 }
 
 /** "Worked for 40 seconds, 6 steps", or "" when there is nothing to fold up. */
-export function worked({ you, work, answer }: Turn): string {
+export function worked({ you, work, answer, over }: Turn): string {
   if (!work.length) return "";
-  const steps = work.filter(one => one.kind === "step").length, took = you && answer ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
+  const steps = work.filter(one => one.kind === "step").length, took = over && you && answer ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
   return [took >= 0 ? "Worked for " + lasted(took) : "", steps ? count(steps, "step") : ""].filter(Boolean).join(", ") || "On the way";
 }
 

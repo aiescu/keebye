@@ -13,8 +13,8 @@ beforeEach(() => { box = document.createElement("div"); opened.mockReset(); copi
 
 test("paragraphs, headings and lines are told apart", () => {
   draw("# Result\n\nFirst line\nsecond line\n\n### Details ###\nText\n\n---\nEnd");
-  // The page has its own first headings, so those of an answer start below them.
-  expect([...box.children].map(one => one.tagName)).toEqual(["H3", "P", "H5", "P", "HR", "P"]);
+  // The name of who speaks is a heading too, so those of an answer start below it.
+  expect([...box.children].map(one => one.tagName)).toEqual(["H4", "P", "H6", "P", "HR", "P"]);
   expect(box.children[1].innerHTML).toBe("First line<br>second line");
   expect(box.children[2].textContent).toBe("Details");
 });

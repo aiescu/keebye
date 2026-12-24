@@ -18,15 +18,23 @@ test("an item that comes again takes the place it had, whatever it was, and a ne
 
 test("each question begins a turn with everything that came of it", () => {
   const [first, second] = turns([you(1), step(2), says(3, "One"), you(4), step(5, "running")], true);
-  expect([first.you!.seq, first.work.map(one => one.seq), first.answer!.text, first.over]).toEqual([1, [2], "One", true]);
-  expect([second.you!.seq, second.work.map(one => one.seq), second.answer, second.over]).toEqual([4, [5], null, false]);
+  expect([first.you!.seq, first.work.map(one => one.seq), first.answer!.text, first.now, first.over]).toEqual([1, [2], "One", [], true]);
+  expect([second.you!.seq, second.work, second.answer, second.now.map(one => one.seq), second.over]).toEqual([4, [], null, [5], false]);
 });
 
-test("while the agent works its words stand in line with the steps, and afterwards only the last ones are the answer", () => {
-  const items = [you(1), says(2, "I will look."), step(3), says(4, "It is the timeout."), note(5)];
+test("the last words stand out from the moment they begin, so nothing moves when the work is over", () => {
+  const items = [you(1), says(2, "I will look."), step(3), says(4, "It is the timeout.", 0, false)];
+  for (const working of [true, false]) {
+    const [turn] = turns(items, working);
+    expect([turn.work.map(one => one.seq), turn.answer!.seq, turn.now]).toEqual([[2, 3], 4, []]);
+  }
+});
+
+test("what the agent does after its words stands below them while it works, and with the rest afterwards", () => {
+  const items = [you(1), step(2), says(3, "Now the tests."), step(4), note(5)];
   const [busy] = turns(items, true), [over] = turns(items, false);
-  expect([busy.work.map(one => one.seq), busy.answer]).toEqual([[2, 3, 4], null]);
-  expect([over.work.map(one => one.seq), over.answer!.seq, over.notes.map(one => one.seq)]).toEqual([[2, 3], 4, [5]]);
+  expect([busy.work.map(one => one.seq), busy.now.map(one => one.seq)]).toEqual([[2], [4]]);
+  expect([over.work.map(one => one.seq), over.now, over.notes.map(one => one.seq)]).toEqual([[2, 4], [], [5]]);
 });
 
 test("without a question in front there is still a turn, and with nothing there is none", () => {
@@ -47,6 +55,9 @@ test("the work is told in one line: how long, and how many steps", () => {
   // An answer without any work needs no such line, and without an answer nobody knows how long it took.
   expect(one(12)).toBe("");
   expect(worked(turns([you(1), step(2), step(3), note(4)], false)[0])).toBe("2 steps");
+  // As long as it goes on, the time is not known either.
+  expect(worked(turns([you(1), step(2), says(3, "It", 40, false)], true)[0])).toBe("1 step");
+  expect(worked(turns([you(1), says(2, "First."), says(3, "It", 40, false)], true)[0])).toBe("On the way");
 });
 
 test("the figure stands as the chat does", () => {
