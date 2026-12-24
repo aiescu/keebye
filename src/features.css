@@ -3,9 +3,9 @@
 .features { container: features / inline-size; }
 .features-card { display: grid; grid-template-columns: 196px minmax(0, 1fr); border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; }
 .feature-list { display: grid; grid-auto-rows: 1fr; gap: 2px; padding: 8px; }
-.feature-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 33px; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; line-height: 1.3; text-align: start; white-space: normal; }
+.feature-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 33px; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 550; line-height: 1.3; text-align: start; white-space: normal; }
 .feature-list button:hover { color: var(--ink); background: var(--hover); }
-.feature-list button[aria-selected="true"] { color: var(--ink); background: var(--accent-soft); font-weight: 600; }
+.feature-list button[aria-selected="true"] { color: var(--ink); background: var(--accent-soft); }
 .feature-list button:focus-visible { outline-offset: -2px; }
 .feature-pro { color: var(--faint); font-size: 12px; font-weight: 500; }
 .feature { display: grid; grid-template: 142px minmax(54px, auto) / minmax(0, 1fr) auto; column-gap: 16px; align-items: center; padding: 8px 8px 0 0; }

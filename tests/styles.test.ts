@@ -68,6 +68,9 @@ test("keycaps sit in the middle of their sentence", () => {
   const css = read("settings.css");
   expect(rule(css, ".key-combo.compact {")).toContain("vertical-align: middle");
 });
+test("choosing a line on Home moves no other line, not even where the list wraps", () => {
+  expect(rule(read("features.css"), '.feature-list button[aria-selected="true"] {')).not.toMatch(/font|padding|border/);
+});
 test("the pass in Account keeps its answer readable: paper for a plan that waits, the sky for one that runs", () => {
   const css = read("account.css");
   expect(rule(css, '.pass:not([data-tone="sky"]) {')).toMatch(/color: var\(--ink\); background: var\(--card\)/);
