@@ -146,8 +146,9 @@ export interface HistoryState { recording_enabled: boolean; problem: string | nu
 export function keptWords(plan: AccountPlan, history: HistoryState | null): string {
   if (history?.problem) return "Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.";
   const chats = pays(plan) ? " and your chats with Kee" : "";
-  if (history?.recording_enabled === false) return `Your dictionary${chats}. New dictations are not saved, because history is off.`;
-  return `Your dictations for 30 days${chats ? `, your dictionary${chats}` : " and your dictionary"}. Keebye’s server holds your name, email and plan, and none of these.`;
+  const here = history?.recording_enabled === false ? `Your dictionary${chats}, but no new dictations.`
+    : `Your dictations for 30 days${chats ? `, your dictionary${chats}` : " and your dictionary"}.`;
+  return `${here} Your name, email and plan are kept online with your account.`;
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */

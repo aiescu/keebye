@@ -80,13 +80,13 @@ test("under it stands when the plan was checked, and that nobody has to do it", 
 });
 
 test("one line says what is kept on this computer and what is not, as far as it is true", () => {
-  const server = "Keebye’s server holds your name, email and plan, and none of these.";
-  expect(keptWords(plan(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days, your dictionary and your chats with Kee. ${server}`);
+  const online = "Your name, email and plan are kept online with your account.";
+  expect(keptWords(plan(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days, your dictionary and your chats with Kee. ${online}`);
   // Kee needs Pro.
-  expect(keptWords(free(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days and your dictionary. ${server}`);
-  expect(keptWords(free(), null)).toBe(`Your dictations for 30 days and your dictionary. ${server}`);
-  expect(keptWords(plan(), { recording_enabled: false, problem: null })).toBe("Your dictionary and your chats with Kee. New dictations are not saved, because history is off.");
-  expect(keptWords(free(), { recording_enabled: false, problem: null })).toBe("Your dictionary. New dictations are not saved, because history is off.");
+  expect(keptWords(free(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days and your dictionary. ${online}`);
+  expect(keptWords(free(), null)).toBe(`Your dictations for 30 days and your dictionary. ${online}`);
+  expect(keptWords(plan(), { recording_enabled: false, problem: null })).toBe(`Your dictionary and your chats with Kee, but no new dictations. ${online}`);
+  expect(keptWords(free(), { recording_enabled: false, problem: null })).toBe(`Your dictionary, but no new dictations. ${online}`);
   expect(keptWords(plan(), { recording_enabled: true, problem: "The key is gone." })).toBe("Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.");
 });
 
@@ -258,7 +258,7 @@ test("the page says what is saved here and leads to the setting for it", async (
   const account = page();
   account.render(ada, true); account.opened(); await settle();
   expect(el("account-computer").hidden).toBe(false);
-  expect(el("account-kept").textContent).toMatch(/history is off\.$/);
+  expect(el("account-kept").textContent).toMatch(/^Your dictionary and your chats with Kee, but no new dictations\./);
   const way = el("account-kept").closest(".set-row")!.querySelector("button")!;
   expect([way.textContent, way.dataset.navigate, way.dataset.focus]).toEqual(["History settings", "settings", "history-enabled"]);
   account.render({ authenticated: false, session_revision: 5, user: null }, false); await settle();
