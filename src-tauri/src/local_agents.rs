@@ -808,6 +808,7 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 
 // --- What is installed ------------------------------------------------------
 
+mod folders;
 mod install;
 use install::installed;
 pub(crate) mod picker;

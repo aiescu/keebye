@@ -185,10 +185,10 @@ impl Around for App {
     }
 
     fn folder(&self, path: &str) -> Result<Place, String> {
-        let folder = picker::reopen(Path::new(path))?;
+        let folder = picker::reopen_any(Path::new(path))?;
         Ok(Place {
             dir: folder.dir().to_owned(),
-            git: true,
+            git: folder.git(),
         })
     }
 

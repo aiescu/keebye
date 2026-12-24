@@ -1,5 +1,6 @@
 //! A manual choice binds a native checkout to this login and enabled period.
 //! The UI may display its location, but returns only the opaque ID at Start.
+use super::folders;
 use super::install::{self, Binary};
 use super::project::{DISTRUSTED, NO_GIT};
 use super::{new_id, project_at, store, Project, Repository, Scope, Store, STALE};
@@ -105,12 +106,15 @@ pub(crate) fn validate(path: &Path) -> Result<Picked, String> {
     validate_with(path, install::git())
 }
 
+/// Whether the person can read where a folder is.
+fn can_be_shown(path: &Path) -> bool {
+    let hidden =
+        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    path.to_str().is_some_and(|path| !path.contains(hidden))
+}
+
 pub(super) fn validate_with(path: &Path, git: Option<Binary>) -> Result<Picked, String> {
-    let display = path.to_str().ok_or(INVALID)?;
-    if display
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-    {
+    if !can_be_shown(path) {
         return Err(INVALID.into());
     }
     let repo = Repository::snapshot(path).ok_or(INVALID)?;
@@ -120,6 +124,27 @@ pub(super) fn validate_with(path: &Path, git: Option<Binary>) -> Result<Picked, 
             _ => INVALID.into(),
         })?;
     Ok(Picked(repo))
+}
+
+/// The same for a chat. It takes a folder without Git, and one with Git also
+/// where Git itself is missing.
+pub(super) fn validate_any_with(path: &Path, git: Option<Binary>) -> Result<Picked, String> {
+    if !can_be_shown(path) {
+        return Err(folders::NAME.into());
+    }
+    if let Some(reason) = folders::refused(path) {
+        return Err(reason.into());
+    }
+    let repo = Repository::look(path).ok_or(folders::BROKEN_GIT)?;
+    match repo.check_with(git) {
+        Err(reason) if reason == DISTRUSTED => Err(reason),
+        Err(reason) if reason != NO_GIT => Err(if repo.git {
+            folders::BROKEN_GIT.into()
+        } else {
+            folders::CHANGED.into()
+        }),
+        _ => Ok(Picked(repo)),
+    }
 }
 
 /// Used before opening a dialog and again at publication. A consumed or
@@ -221,7 +246,7 @@ pub fn list(scope: Option<Scope>, discovered: Vec<Project>) -> Vec<ProjectOption
     result
 }
 
-/// A listed project that one of Factory's terminals works in.
+/// A folder that one of Factory's terminals or a chat works in.
 #[derive(Clone)]
 pub(crate) struct Folder(Repository);
 
@@ -232,6 +257,10 @@ impl Folder {
 
     pub fn name(&self) -> String {
         project_at(&self.0.dir).name
+    }
+
+    pub fn git(&self) -> bool {
+        self.0.git
     }
 
     /// The same check as before a coding task, and again before a restart.
@@ -266,6 +295,11 @@ pub(super) fn folder_in(
 /// come from Keebye's own record: the list forgets what was chosen by hand.
 pub(crate) fn reopen(path: &Path) -> Result<Folder, String> {
     validate(path).map(|Picked(repo)| Folder(repo))
+}
+
+/// The same for the folder of a chat.
+pub(crate) fn reopen_any(path: &Path) -> Result<Folder, String> {
+    validate_any_with(path, install::git()).map(|Picked(repo)| Folder(repo))
 }
 
 /// The draft stores immutable identities, not a path looked up again at

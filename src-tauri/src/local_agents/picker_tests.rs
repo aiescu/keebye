@@ -304,3 +304,67 @@ fn linked_worktree_stays_distinct_from_its_main_checkout() {
     fs::write(marker, contents).unwrap();
     assert!(picker::snapshots(who, &[second.project]).is_empty());
 }
+
+#[test]
+fn a_chat_works_in_any_folder_of_the_person() {
+    let sandbox = Sandbox::new();
+    let papers = sandbox.root.join("My papers");
+    fs::create_dir(&papers).unwrap();
+    let nested = Path::new(&sandbox.project.id).join("nested");
+    fs::create_dir(&nested).unwrap();
+    for (path, git) in [
+        (&*papers, false),
+        (&*nested, false),
+        (Path::new(&sandbox.project.id), true),
+    ] {
+        let folder = picker::reopen_any(path).unwrap();
+        assert_eq!((folder.dir(), folder.git()), (path, git));
+        // Coding tasks and terminals keep to repositories.
+        assert_eq!(picker::reopen(path).is_ok(), git);
+    }
+}
+
+#[test]
+fn a_folder_that_no_chat_gets_has_its_own_reason() {
+    use folders::{BROKEN_GIT, HOME, MISSING, NAME, NOT_HERE, SYSTEM};
+    let sandbox = Sandbox::new();
+    let make = |name: &str| {
+        let path = sandbox.root.join(name);
+        fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let home = dirs::home_dir().unwrap();
+    let mut refused = vec![
+        (home.clone(), HOME),
+        (home.parent().unwrap().to_owned(), HOME),
+        (sandbox.root.join("gone"), MISSING),
+        (make("papers\u{202e}txt"), NAME),
+        (make("fake/.git").parent().unwrap().to_owned(), BROKEN_GIT),
+        (home.ancestors().last().unwrap().to_owned(), SYSTEM),
+    ];
+    #[cfg(unix)]
+    {
+        let link = sandbox.root.join("link");
+        std::os::unix::fs::symlink(make("papers"), &link).unwrap();
+        refused.push((link, NOT_HERE));
+    }
+    #[cfg(target_os = "macos")]
+    for path in ["/usr", "/usr/bin", "/private", "/private/etc", "/Volumes"] {
+        refused.push((path.into(), SYSTEM));
+    }
+    #[cfg(windows)]
+    refused.push((std::env::var_os("SystemRoot").unwrap().into(), SYSTEM));
+    for (path, reason) in refused {
+        let said = picker::reopen_any(&path).err();
+        assert_eq!(said.as_deref(), Some(reason), "{}", path.display());
+    }
+    assert!(picker::reopen_any(Path::new("papers")).is_err());
+}
+
+#[test]
+fn a_chat_needs_no_git_program_for_a_repository() {
+    let sandbox = Sandbox::new();
+    let path = Path::new(&sandbox.project.id);
+    assert!(picker::validate_any_with(path, None).is_ok());
+    assert!(picker::validate_with(path, None).is_err());
+}

@@ -70,7 +70,7 @@ pub(in super::super) fn directory_or_file(path: &Path) -> bool {
     matches!(inspect(path), Ok(Some(_)))
 }
 
-pub(super) fn local_or_deleted(path: &Path) -> bool {
+pub(in super::super) fn local_or_deleted(path: &Path) -> bool {
     inspect(path).is_ok()
 }
 
