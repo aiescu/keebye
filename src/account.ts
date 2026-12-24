@@ -133,13 +133,13 @@ export function offlineWords(plan: AccountPlan): string {
   return plan.check === "soon" ? `Connect to the internet before ${moment(until)} to keep Pro.` : `Pro works offline until ${nearDay(until)}.`;
 }
 
+const checkedOn = (ms: number, now: number) =>
+  `Checked ${new Date(ms).toDateString() === new Date(now).toDateString() ? `today at ${clock(ms)}` : `on ${nearDay(ms)}`}.`;
+
 /** Under it: what is known of the plan, and that nobody has to keep it known. */
 export function checkedWords(plan: AccountPlan, now: number): string {
   if (!pays(plan) || plan.check === "needed" || plan.verified_at_ms === null) return "Your sign-in renews itself while you are online.";
-  const { note } = passWords(plan), checked = plan.verified_at_ms;
-  if (note) return note;
-  const today = new Date(checked).toDateString() === new Date(now).toDateString();
-  return `Checked ${today ? `today at ${clock(checked)}` : `on ${nearDay(checked)}`}. Keebye does this by itself while you are online.`;
+  return passWords(plan).note || `${checkedOn(plan.verified_at_ms, now)} Keebye does this by itself while you are online.`;
 }
 
 /** What `history_stats` tells besides its numbers. */
@@ -197,13 +197,15 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let asking: Promise<boolean> | null = null;
   let history: HistoryState | null = null;
   let left = false;
-  /** What came of a check, next to the button that asked for it, until the page is opened again. */
-  let said: { at: "card" | "row"; text: string } | null = null;
+  /** What came of a check, next to the button that asked for it, until the page is opened again. Without a text it went well, and the line says when. */
+  let said: { at: "card" | "row"; text: string | null } | null = null;
 
   const draw = () => {
     const plan = known;
     if (!auth || !plan) return;
-    const pass = byId("account-pass"), words = passWords(plan), offline = offlineWords(plan);
+    const pass = byId("account-pass"), words = passWords(plan), offline = offlineWords(plan), now = Date.now();
+    const note = said?.at === "card" ? said.text ?? (plan.verified_at_ms ? checkedOn(plan.verified_at_ms, now) : "")
+      : plan.status === "paused" ? "Keebye also checks by itself every ten minutes while you are online." : "";
     pass.removeAttribute("aria-busy");
     pass.dataset.tone = plan.plan === "signed_out" ? "empty" : plan.plan === "free" ? "paper" : plan.status === "payment_due" || plan.status === "paused" ? "stopped" : "sky";
     const name = auth.user?.name?.trim() ?? "", email = auth.user?.email ?? "";
@@ -213,7 +215,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     line("account-when", words.when);
     write(byId("account-until"), words.until);
     line("account-more", words.more);
-    line("account-note", said?.at === "card" ? said.text : plan.status === "paused" ? "Keebye also checks by itself every ten minutes while you are online." : "");
+    line("account-note", note);
     show("sign-in", plan.action === "sign_in");
     show("upgrade", plan.action === "upgrade");
     show("manage-plan", plan.action === "manage");
@@ -227,7 +229,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("offline-row", offline !== "");
     write(byId("account-offline"), offline);
     byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
-    write(byId("account-checked"), said?.at === "row" ? said.text : checkedWords(plan, Date.now()));
+    write(byId("account-checked"), said?.at === "row" && said.text || checkedWords(plan, now));
     show("pro-check", pays(plan) && plan.action !== "check_plan");
     write(byId("account-kept"), keptWords(plan, history, left));
 
@@ -251,8 +253,10 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const take = (value: unknown, revision: number | undefined): boolean => {
     const plan = readPlan(value);
     if (!plan || !auth || auth.session_revision !== revision || auth.authenticated !== (plan.plan !== "signed_out")) return false;
-    // A plain reading says nothing about the service, so what it said last still stands.
-    if (plan.answered === null && known && knownFor === revision) plan.answered = known.answered;
+    // A plain reading says nothing about the service, so what it said last still stands, unless the plan was checked since.
+    const checked = plan.verified_at_ms !== known?.verified_at_ms;
+    if (plan.answered === null && known && knownFor === revision && !checked) plan.answered = known.answered;
+    if (said && checked) said.text = null;
     known = plan; knownFor = revision;
     draw();
     return true;
@@ -354,11 +358,11 @@ export function createAccount(report: (message: string) => void, reload: () => v
     if (button.getAttribute("aria-busy") === "true") return;
     button.setAttribute("aria-busy", "true");
     const revision = auth?.session_revision;
-    const say = (text: string) => { said = { at: button.id === "account-retry" ? "card" : "row", text }; draw(); };
+    const say = (text: string | null) => { said = { at: button.id === "account-retry" ? "card" : "row", text }; draw(); };
     say("Checking your plan…");
-    let result: string;
+    let result: string | null;
     try {
-      result = await refresh() && known?.check === "fine" && known.answered !== false ? "Checked just now."
+      result = await refresh() && known?.check === "fine" && known.answered !== false ? null
         : "Keebye could not reach its server. Check your connection and try again.";
     } catch (error) { result = `Could not check your plan: ${uiError(error)}`; }
     button.removeAttribute("aria-busy");

@@ -17,6 +17,7 @@ const plan = (more: Partial<AccountPlan> = {}): AccountPlan => ({
   plan: "yearly", status: "active", action: "manage", check: "fine", date_ms: NOW + 81 * DAY, price: { amount: 159.99, currency: "USD" },
   pro_until_ms: NOW + 7 * DAY, verified_at_ms: NOW, signed_in_until_ms: NOW + 6 * DAY, details_from_ms: NOW, answered: true, ...more,
 });
+const time = (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(ms);
 const free = (more: Partial<AccountPlan> = {}) => plan({ plan: "free", action: "upgrade", date_ms: null, price: null, pro_until_ms: null, ...more });
 
 test.each<[string, AccountPlan, string, string, RegExp]>([
@@ -71,7 +72,6 @@ test("one line says how long it works offline, by the clock that ends first", ()
 });
 
 test("under it stands when the plan was checked, and that nobody has to do it", () => {
-  const time = (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(ms);
   const near = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(ms);
   const self = "Keebye does this by itself while you are online.";
   expect(checkedWords(plan(), NOW)).toBe(`Checked today at ${time(NOW)}. ${self}`);
@@ -225,9 +225,9 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   expect(calls("account_plan_refresh")).toHaveLength(1);
   expect(el("account-note").textContent).toContain("could not reach its server");
   expect(el("account-checked").textContent).toBe("Your sign-in renews itself while you are online.");
-  replies.account_plan_refresh = () => plan();
+  replies.account_plan_refresh = () => plan({ verified_at_ms: Date.now() });
   el("account-retry").click(); await settle();
-  expect(el("account-note").textContent).toBe("Checked just now.");
+  expect(el("account-note").textContent).toBe(`Checked today at ${time(Date.now())}.`);
   expect(buttons()).toEqual(["Manage plan"]);
   // The line stays until the page is opened again, so that nothing below it moves.
   account.opened();
@@ -241,9 +241,10 @@ test("Check now stands in the row for offline use, for Pro only", async () => {
   expect(el("account-checked").textContent).toMatch(/^Checked .* Keebye does this by itself while you are online\.$/);
   expect(el("account-offline").textContent).toMatch(/^Pro works offline until/);
   expect(el("pro-check").hidden).toBe(false);
+  replies.account_plan_refresh = () => plan({ verified_at_ms: Date.now() });
   el("pro-check").click(); await settle();
   expect(calls("account_plan_refresh")).toHaveLength(1);
-  expect(el("account-checked").textContent).toBe("Checked just now.");
+  expect(el("account-checked").textContent).toBe(`Checked today at ${time(Date.now())}. Keebye does this by itself while you are online.`);
   replies.account_plan_now = () => plan({ check: "soon", answered: null });
   account.render({ ...ada, session_revision: 5 }, true); await settle();
   expect(el("account-offline").dataset.tone).toBe("warn");
@@ -260,6 +261,30 @@ test("Check now stands in the row for offline use, for Pro only", async () => {
   expect(el("offline-row").hidden).toBe(true);
 });
 
+test("what came of a check stays true while the page stays open", async () => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  try {
+    const account = page();
+    account.render(ada, true); await settle();
+    el("pro-check").click(); await settle();
+    expect(el("account-checked").textContent).toMatch(`Checked today at ${time(NOW)}.`);
+    // The next day anything that draws the page again says which day that was.
+    vi.setSystemTime(NOW + DAY);
+    replies.account_plan_now = () => plan({ answered: null });
+    account.render(ada, true); await settle();
+    expect(el("account-checked").textContent).toMatch(/^Checked on /);
+    // Keebye could not reach its server, and did ten minutes later without being asked.
+    replies.account_plan_refresh = () => plan({ answered: false });
+    el("pro-check").click(); await settle();
+    expect(el("account-checked").textContent).toContain("Check your connection");
+    account.render(ada, true); await settle();
+    expect(el("account-checked").textContent).toContain("Check your connection");
+    replies.account_plan_now = () => plan({ answered: null, verified_at_ms: NOW + DAY });
+    account.render(ada, true); await settle();
+    expect(el("account-checked").textContent).toMatch(`Checked today at ${time(NOW + DAY)}.`);
+  } finally { vi.useRealTimers(); }
+});
+
 test("a check asked for while the page is still asking waits for that answer", async () => {
   let answer!: (value: unknown) => void;
   replies.account_plan_refresh = () => new Promise(resolve => { answer = resolve; });
@@ -267,9 +292,9 @@ test("a check asked for while the page is still asking waits for that answer", a
   account.render(ada, true); account.opened(); await settle();
   el("pro-check").click(); await settle();
   expect(el("account-checked").textContent).toBe("Checking your plan…");
-  answer(plan()); await settle();
+  answer(plan({ verified_at_ms: Date.now() })); await settle();
   expect(calls("account_plan_refresh")).toHaveLength(1);
-  expect(el("account-checked").textContent).toBe("Checked just now.");
+  expect(el("account-checked").textContent).toMatch(/^Checked today at/);
   // Whoever has signed out meanwhile is told nothing about the plan of before.
   el("pro-check").click(); await settle();
   account.render({ authenticated: false, session_revision: 5, user: null }, false);
