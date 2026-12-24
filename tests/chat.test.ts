@@ -196,6 +196,26 @@ test("Browse picks a folder and sends nothing yet", async () => {
   expect(calls("agent_send")).toEqual([]);
 });
 
+test("where changes cannot be taken back, the page says so as soon as Kee may make some", async () => {
+  const line = () => $("#kee-forever").hidden ? "" : $("#kee-forever").textContent, says = "What Kee changes in this folder cannot be taken back, so keep a copy.";
+  app.kee.picked = { id: "p9", name: "recipes", detail: "/Users/ada/recipes", git: false };
+  await start();
+  await click("#kee-browse");
+  expect([$("#kee-folder-name").textContent, line()]).toEqual(["recipes", ""]);
+  await type("#kee-access", "edit");
+  expect(line()).toBe(says);
+  // With Git one can go back.
+  await type("#kee-folder", "p2");
+  await type("#kee-access", "edit");
+  expect(line()).toBe("");
+  await type("#kee-folder", "p9");
+  await type("#kee-access", "edit");
+  await say("Put the grams first");
+  expect([view(), line()]).toEqual(["chat", says]);
+  await type("#kee-access", "read");
+  expect(line()).toBe("");
+});
+
 test("without a known folder there is only the way to choose one", async () => {
   app.projects = [];
   await start();

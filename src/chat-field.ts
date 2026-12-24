@@ -94,6 +94,9 @@ export function wireField(owner: FieldOwner): Field {
     const edits = access.value === "edit";
     hover(access, everywhere ? `It ${edits ? "can change files there" : "changes nothing"}. Codex can also read files outside this folder.`
       : edits ? "It changes files there. It never sends or publishes anything." : "It reads what is there and changes nothing");
+    const forever = el("kee-forever"), there = place ?? where;
+    write(forever, `What ${called} changes in this folder cannot be taken back, so keep a copy.`);
+    forever.hidden = el("kee-access-pick").hidden || !edits || there!.git;
   }
 
   function pick(project: Project | undefined): void {
