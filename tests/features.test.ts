@@ -107,6 +107,14 @@ test("the Factory opens from here as from the sidebar, and a failure is said", a
   expect(report).toHaveBeenCalledWith("Could not open the Factory. Try again.");
 });
 
+test("a button that opens the Factory promises no more than that window", () => {
+  // The window comes up as it was left. Whoever left terminals in front there does not see Kee first.
+  const buttons = [...document.querySelectorAll<HTMLElement>("#features [data-open-factory]")];
+  expect(buttons.map(button => button.textContent)).toEqual(["Open the Factory", "Open the Factory"]);
+  expect(buttons[0].dataset.hover).toContain("New chat");
+  expect(readFileSync("terminals.html", "utf8")).toMatch(/id="chat-new"[^]*?>New chat</);
+});
+
 test("the buttons for names and texts lead to the field where one begins", () => {
   for (const [id, field] of [["feature-name-panel", "dict-from"], ["feature-text-panel", "snippet-trigger"]]) {
     const button = el(id).querySelector("button")!;
