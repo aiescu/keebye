@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use keebye_core::agent::{instructions, Access, Facts};
 use keebye_core::chat::turn::{End, Moment, Turn};
-use keebye_core::chat::{recap, Item, Works};
+use keebye_core::chat::{recap, Item, Tone, Works};
 use keebye_core::owner::Account;
 use keebye_core::task_limit::{resume_prompt, Next};
 use sha2::{Digest, Sha256};
@@ -72,11 +72,22 @@ impl Ticket {
         }
     }
 
-    fn work(&self, start: Start) -> Result<(), Over> {
-        let _awake = self.desk.around.stay_awake();
-        let done = self.turn(&start)?;
-        self.finish(&done.end, None);
-        Ok(())
+    fn work(&self, mut start: Start) -> Result<(), Over> {
+        loop {
+            let _awake = self.desk.around.stay_awake();
+            let known = self.with(|_, chat| chat.head.session.is_some())?;
+            let end = self.turn(&start)?.end;
+            start = match end {
+                End::Lost if known => {
+                    self.begin_anew()?;
+                    Start::Message
+                }
+                end => {
+                    self.finish(&end, None);
+                    return Ok(());
+                }
+            };
+        }
     }
 
     fn finish(&self, end: &End, next: Option<Next>) {
@@ -124,6 +135,19 @@ impl Ticket {
                 }
             }
         }
+    }
+
+    /// The program does not know the conversation any more.
+    fn begin_anew(&self) -> Result<(), Over> {
+        self.with(|name, chat| {
+            (chat.head.session, chat.head.told) = (None, None);
+            let agent = chat.head.row.works.label();
+            let text = format!(
+                "{agent} no longer has the earlier part of this chat. {name} reads it here again."
+            );
+            chat.log().note(Tone::Info, &text, None);
+            chat.log().think();
+        })
     }
 
     /// One program from its start to its end.

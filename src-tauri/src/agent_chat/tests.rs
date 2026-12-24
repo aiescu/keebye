@@ -299,6 +299,20 @@ fn a_message_gets_its_answer_and_the_next_one_goes_on_from_there() {
 }
 
 #[test]
+fn a_conversation_that_its_program_lost_goes_on_from_the_chat() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let id = desk.send(stage.message("My dog is Bo")).unwrap().0.id;
+    settled(&desk, &id);
+    stage.plays("lost");
+    desk.send(again(&id, &stage, "Who is my dog?")).unwrap();
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    let told = stage.read("start-stdin");
+    assert!(told.contains("My dog is Bo") && told.contains("Who is my dog?"));
+    assert_eq!(stage.read("visits").lines().count(), 2);
+}
+
+#[test]
 fn stop_ends_the_program_and_nothing_comes_after_it() {
     let stage = Stage::new();
     let desk = stage.desk();
