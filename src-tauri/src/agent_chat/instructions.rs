@@ -1,4 +1,4 @@
-//! A crew member's instructions on their way to an agent.
+//! Kee's instructions on their way to an agent.
 //!
 //! Claude Code reads them from a file, which no other program sees in the list
 //! of running programs. The file lies in Keebye's own folder and only while the
@@ -55,7 +55,7 @@ fn folder() -> Option<PathBuf> {
 #[cfg(not(test))]
 fn folder() -> Option<PathBuf> {
     let data = dirs::config_dir()?.join(crate::settings::data_dir_name());
-    Some(data.join("crew"))
+    Some(data.join("instructions"))
 }
 
 /// Removes what a crash left behind. Only while no agent runs.

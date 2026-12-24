@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use keebye_core::agent::{toml_string, Access};
 use keebye_core::chat::Works;
 
-use crate::factory_runs::instructions::Paper;
+use super::instructions::Paper;
 use crate::local_agents::{command::session_id, Program};
 
 const NO_PAPER: &str =

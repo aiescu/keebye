@@ -162,7 +162,7 @@ pub fn run() {
                 });
             }
 
-            factory_runs::instructions::tidy();
+            agent_chat::instructions::tidy();
 
             // Sign-in is required: this decides the launch window (login when
             // signed out, onboarding on an authenticated first run), validates

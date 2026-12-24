@@ -6,7 +6,6 @@
 //! opened it, and nothing here starts without a press of the person.
 
 pub(crate) mod check;
-pub(crate) mod instructions;
 mod recorder;
 
 use std::path::Path;

@@ -4,6 +4,7 @@
 
 mod command;
 mod desk;
+pub(crate) mod instructions;
 mod work;
 
 #[cfg(test)]
