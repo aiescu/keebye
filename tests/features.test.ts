@@ -104,6 +104,25 @@ test("a click or an arrow chooses one line, and only its scene is there", () => 
   expect(press("a")).toBe(false);
 });
 
+test("a line that is left out is passed over, and never stays chosen", () => {
+  features.wireFeatures(report);
+  features.offerName(false);
+  expect(el("feature-name").hidden).toBe(true);
+  el("feature-draft").click();
+  el("feature-draft").focus();
+  press("ArrowDown");
+  expect(chosen()).toEqual(["feature-text"]);
+  press("ArrowUp");
+  expect(chosen()).toEqual(["feature-draft"]);
+  features.offerName(true);
+  el("feature-name").click();
+  vi.advanceTimersByTime(LONGEST);
+  features.offerName(false);
+  expect([chosen(), shown()]).toEqual([["feature-kee"], ["feature-kee-panel"]]);
+  // Nobody chose that one, so it does not begin to move.
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("the Factory opens from here as from the sidebar, and a failure is said", async () => {
   features.wireFeatures(report);
   for (const id of ["feature-kee-panel", "feature-agents-panel"]) el(id).querySelector("button")!.click();

@@ -195,17 +195,21 @@ function look(): void {
   if (!inView || document.hidden) rest(); else if (!greeted) play();
 }
 
-function choose(id: string): void {
+function turnTo(id: string): void {
   rest();
   chosen = id;
   step = last();
-  seen = true;
   for (const tab of all("#features [aria-selected]")) {
     tab.setAttribute("aria-selected", String(tab.id === id));
     tab.tabIndex = tab.id === id ? 0 : -1;
     el(tab.id + "-panel").hidden = tab.id !== id;
   }
   draw();
+}
+
+function choose(id: string): void {
+  seen = true;
+  turnTo(id);
   play();
 }
 
@@ -227,6 +231,12 @@ export function renderFeaturePlan(auth: Plan): void {
   draw();
 }
 
+/** Whether the list offers to teach Keebye a name. "First steps" above it may be asking for a word already. */
+export function offerName(on: boolean): void {
+  el("feature-name").hidden = !on;
+  if (!on && chosen === "feature-name") turnTo("feature-kee");
+}
+
 export function wireFeatures(reportError: (message: string) => void): void {
   const panel = el("features"), again = el("features-shown") as HTMLInputElement;
   const showPanel = (on: boolean) => {
@@ -245,10 +255,10 @@ export function wireFeatures(reportError: (message: string) => void): void {
   el("features-hide").addEventListener("click", () => keep(false));
   again.addEventListener("change", () => keep(again.checked));
 
-  const tabs = all("#features [aria-selected]");
-  tabs.forEach((tab, i) => {
+  for (const tab of all("#features [aria-selected]")) {
     tab.addEventListener("click", () => choose(tab.id));
     tab.addEventListener("keydown", event => {
+      const tabs = all("#features [aria-selected]:not([hidden])"), i = tabs.indexOf(tab);
       const next = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
       if (next === undefined) return;
       event.preventDefault();
@@ -256,7 +266,7 @@ export function wireFeatures(reportError: (message: string) => void): void {
       choose(to.id);
       to.focus();
     });
-  });
+  }
   for (const button of all("#features [data-open-factory]")) {
     button.addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the Factory. Try again.")); });
   }

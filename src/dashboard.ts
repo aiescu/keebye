@@ -15,7 +15,7 @@ import { copyShortcut, copyText, firstWords } from "./copy";
 import { countChange, glide } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { landedBefore, renderFirstSteps, wireFirstSteps } from "./first-steps";
-import { renderFeaturePlan, renderFeatures, wireFeatures } from "./features";
+import { offerName, renderFeaturePlan, renderFeatures, wireFeatures } from "./features";
 import { giveWay, wireDashboardStage } from "./stage";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -596,7 +596,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     });
   }
   byId("home-status-action").addEventListener("keydown", preventHeldActivation);
-  wireFirstSteps();
+  wireFirstSteps(asks => offerName(!asks));
   wireFeatures(reportError);
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");

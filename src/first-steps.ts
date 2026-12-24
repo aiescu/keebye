@@ -24,9 +24,13 @@ export function openFirstSteps(landed: boolean): void {
   write(landed ? ["app"] : []);
 }
 
+/** Told whether the list asks for a word now. */
+let asksForWord: (open: boolean) => void = () => {};
+
 function render(done = read()): void {
   const list = document.getElementById("first-steps")!;
   const hidden = !done || done.length === STEPS.length;
+  asksForWord(!hidden && !done.includes("word"));
   if (hidden && list.contains(document.activeElement)) document.getElementById("tab-home")!.focus();
   list.hidden = hidden;
   for (const row of list.querySelectorAll<HTMLElement>("[data-first]")) {
@@ -57,7 +61,8 @@ export function landedBefore(items: Array<{ target_bundle?: string | null }>): v
   if (items.some(item => item.target_bundle && !/keebye/i.test(item.target_bundle))) tick("app");
 }
 
-export function wireFirstSteps(): void {
+export function wireFirstSteps(onWord = asksForWord): void {
+  asksForWord = onWord;
   watchLanding(() => read() !== null, () => tick("app"));
   document.querySelector('[data-first="cleanup"] button')!.addEventListener("click", () => tick("cleanup"));
   document.getElementById("first-steps-hide")!.addEventListener("click", () => { write("gone"); render(); });

@@ -40,6 +40,20 @@ test('Home opens first, its hint about drafts navigates and keyboard Home return
   expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
   expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
 });
+test('Home asks a new user only once to teach it a word', async () => {
+  localStorage.setItem('keebye.first_steps', '[]');
+  const module = await boot(), settings = { dictionary: [] } as unknown as Settings;
+  module.renderHomeSettings(settings, false);
+  expect([el('first-steps').hidden, el('feature-name').hidden]).toEqual([false, true]);
+  // With the step done, or the list put away, the other list has the line.
+  module.renderHomeSettings({ ...settings, dictionary: [['kibai', 'Keebye']] }, false);
+  expect([el('first-steps').hidden, el('feature-name').hidden]).toEqual([false, false]);
+  localStorage.setItem('keebye.first_steps', '[]');
+  module.renderHomeSettings(settings, false);
+  expect(el('feature-name').hidden).toBe(true);
+  el('first-steps-hide').click();
+  expect([el('first-steps').hidden, el('feature-name').hidden]).toEqual([true, false]);
+});
 test('the sidebar has one entry for the Factory, and a failure to open it is said', async () => {
   await boot();
   expect([...document.querySelectorAll('.sidebar button')].filter(button => /factory|terminals/i.test(button.textContent!)).map(button => button.id)).toEqual(['open-factory']);
