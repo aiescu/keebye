@@ -329,18 +329,23 @@ const FAR: i64 = 18 * 3_600;
 /// "Continues at 15:45", with the day in front when it is neither today nor
 /// within the next 18 hours. `unix` is now, both in Unix seconds.
 pub fn continues(until: Option<i64>, unix: i64, utc_offset: i32) -> String {
-    let Some(until) = until else {
-        return "Waits for its limit to reset".into();
-    };
+    match until {
+        None => "Waits for its limit to reset".into(),
+        Some(until) => format!("Continues {}", clock(until, unix, utc_offset)),
+    }
+}
+
+/// "at 15:45" or "Fri at 15:45", as [`continues`] says it.
+pub fn clock(at: i64, unix: i64, utc_offset: i32) -> String {
     let local = |at: i64| at + i64::from(utc_offset);
-    let (day, second) = (local(until).div_euclid(DAY), local(until).rem_euclid(DAY));
+    let (day, second) = (local(at).div_euclid(DAY), local(at).rem_euclid(DAY));
     let time = format!("{:02}:{:02}", second / 3_600, second % 3_600 / 60);
-    if day == local(unix).div_euclid(DAY) || (0..FAR).contains(&(until - unix)) {
-        return format!("Continues at {time}");
+    if day == local(unix).div_euclid(DAY) || (0..FAR).contains(&(at - unix)) {
+        return format!("at {time}");
     }
     // 1 January 1970 was a Thursday.
     let days = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    format!("Continues {} at {time}", days[day.rem_euclid(7) as usize])
+    format!("{} at {time}", days[day.rem_euclid(7) as usize])
 }
 
 /// "No news for 4 minutes"
