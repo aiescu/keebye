@@ -193,17 +193,18 @@ export function wireKee(owner: KeeOwner): Kee {
     owner.changed();
   }
 
-  async function load(): Promise<void> {
+  /** Who Kee is now, and its chats. The app looks at every folder to list them, so that is asked only by `load`. */
+  async function renew(listing: Project[] | Promise<Project[]> = folders): Promise<void> {
     const who = account, [answer, listed] = await Promise.all([
       chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: { why: "other", text: uiError(error) }, unkept: null }),
-      chatCalls.folders().catch(() => folders),
+      listing,
     ]);
     if (who !== account) return;
-    setup = answer;
-    folders = listed;
+    [setup, folders] = [answer, listed];
     await readRows();
     draw();
   }
+  const load = () => renew(chatCalls.folders().catch(() => folders));
 
   /** The person has the chat in front of them, with whatever is new in it. */
   function seen(): void {
@@ -360,7 +361,7 @@ export function wireKee(owner: KeeOwner): Kee {
   return {
     listen: () => Promise.all([
       listen<ChatNews>("agent-chat", ({ payload }) => afterPress(() => hear(payload))),
-      listen("agent-chats-changed", () => void readRows()),
+      listen("agent-chats-changed", () => void renew()),
     ]),
     load,
     leave() {

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeTerminals } from "./fake-terminals";
 import { made } from "./fake-xterm";
+import { Course, type CourseName } from "./kee-courses";
 
 const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), window: {} as Record<string, any>, openUrl: undefined as any }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
@@ -1032,4 +1033,125 @@ test("on Windows the key for a new chat needs Shift, since Ctrl+N belongs to the
   await press("N", { ctrlKey: true, shiftKey: true });
   expect(view()).toBe("start");
   expect($("#chat-new").dataset.hover).toContain("Ctrl+Shift+N");
+});
+
+// --- What the app itself has written down ------------------------------------------
+
+/** The page with the app's own answers behind it. `more`: where the course did in one step what the page does in two. */
+async function play(name: CourseName, more: Record<string, object> = {}): Promise<Course> {
+  const course = new Course(name, ({ event, payload }) => bridge.listeners.get(event)?.({ payload: structuredClone(payload) })), other = bridge.invoke;
+  bridge.invoke = (command: string, args: unknown) => {
+    if (!command.startsWith("agent_")) return other(command, args);
+    app.called.push({ command, args });
+    return structuredClone(course.invoke(command, { ...args as object, ...more[command] }));
+  };
+  await start();
+  return course;
+}
+const steps = () => all(".now .step-text").map(one => one.textContent);
+const told = () => all(".note").map(one => [one.querySelector("p")!.textContent, one.querySelector("button")?.textContent ?? ""]);
+const chatRow = () => $(".run[data-kind=chat]");
+/** The person looks at something else, and comes back. */
+async function away() { vi.spyOn(document, "hasFocus").mockReturnValue(false); window.dispatchEvent(new Event("blur")); await settle(50); }
+async function back() { vi.spyOn(document, "hasFocus").mockReturnValue(true); window.dispatchEvent(new Event("focus")); await settle(50); }
+/** One turn, up to where the agent has ended it behind another window. */
+async function until(course: Course, text: string, access = "read") {
+  await type("#kee-folder", "/Users/ana/site");
+  await type("#kee-access", access);
+  await say(text);
+  await away();
+}
+
+test("course: an answer grows, waits for the person, and is seen when they come back", async () => {
+  const course = await play("answer");
+  await until(course, "What does the form ask for?");
+  const seen = [];
+  for (let i = 0; i < 6; i++) { course.goesOn(); await settle(); seen.push([steps(), $(".answer")?.textContent ?? "", chatRow().dataset.state]); }
+  expect(seen).toEqual([
+    [["Reading form.html"], "", "working"], [["Read form.html"], "", "working"],
+    // The steps fold as soon as there are words to read.
+    [[], "The form", "working"], [[], "The form asks for a name.", "working"],
+    [[], "The form asks for a name.", "working"], [[], "The form asks for a name.", "ready"],
+  ]);
+  await back();
+  await settle(5000);
+  expect([chatRow().dataset.state, $(".answer").textContent, course.over]).toEqual(["resting", "The form asks for a name.", true]);
+});
+
+test("course: a question needs the person until they have seen it", async () => {
+  const course = await play("question");
+  await until(course, "Fix the label of the form", "edit");
+  course.goesOn();
+  course.goesOn();
+  await settle();
+  expect([chatRow().dataset.state, $(".answer").textContent]).toEqual(["needs_you", "There are two forms. Which one do you mean?"]);
+  await back();
+  await settle(5000);
+  expect([chatRow().dataset.state, $(".answer").textContent, course.over]).toEqual(["resting", "There are two forms. Which one do you mean?", true]);
+});
+
+test("course: at the limit one lets the chat wait, and then not", async () => {
+  const course = await play("limit"), text = "Claude Code reached its usage limit. It resets at 17:46.", other = ["Codex can go on with this chat on its own account.", "Continue with Codex"];
+  await until(course, "Read all of it");
+  course.goesOn();
+  await settle();
+  expect([chatRow().dataset.state, told()]).toEqual(["needs_you", [[text, "Keep going after the reset"], other]]);
+  await back();
+  await settle(5000);
+  expect(chatRow().dataset.state).toBe("resting");
+  await click(named("Keep going after the reset"));
+  const waits = "Claude Code reached its usage limit. Kee goes on at 17:47.";
+  expect([chatRow().dataset.state, told()]).toEqual(["waiting", [[text, ""], [other[0], ""], [waits, "Do not go on"]]]);
+  await click(named("Do not go on"));
+  expect([chatRow().dataset.state, told()]).toEqual(["resting", [[text, ""], [other[0], ""], [waits, ""], [text, "Keep going after the reset"], other]]);
+  expect(course.over).toBe(true);
+});
+
+test("course: an agent that is too old, and one that is signed out, say what to do", async () => {
+  for (const [name, notes] of [
+    ["tooOld", [["This Claude Code is too old for Keebye.", "How to update"], ["When you have updated it, try again.", "Try again"]]],
+    ["signedOutOfAgent", [["Claude Code is signed out on this computer.", "Sign in"], ["When you have signed in, try again.", "Try again"]]],
+  ] as const) {
+    const course = await play(name);
+    await until(course, "Hello");
+    course.goesOn();
+    await settle();
+    expect([chatRow().dataset.state, told()]).toEqual(["needs_you", notes]);
+    await back();
+    await settle(5000);
+    expect([chatRow().dataset.state, course.over]).toEqual(["resting", true]);
+  }
+});
+
+test("course: when Pro ends, the chat that works can be read, held back and stopped", async () => {
+  const course = await play("withoutPro", { agent_send: { keepGoing: true }, agent_options: { access: "read" } });
+  await until(course, "What does the form ask for?", "edit");
+  course.goesOn();
+  await back();
+  expect([view(), steps(), $("#kee-held").textContent, $("#kee-stop").hidden]).toEqual(["chat", ["Reading form.html"], "Kee is part of Keebye Pro. You can still read this chat.", false]);
+  await say("And the button?");
+  expect(calls("agent_send")).toHaveLength(1);
+  await click("#chat-more");
+  await click(all(".menu-item").find(one => one.textContent!.startsWith("Keep going"))!);
+  expect([calls("agent_options").length, chatRow().dataset.state]).toEqual([1, "working"]);
+  await click("#kee-stop");
+  expect([chatRow().dataset.state, told(), $("#kee-stop").hidden, course.over]).toEqual(["resting", [["You stopped Kee.", ""]], true, true]);
+  // The same person, and now it has to be checked again.
+  await back();
+  expect([$("#kee-held").textContent, !!named("Open Keebye")]).toEqual(["Pro is paused until Keebye has checked your plan. Connect to the internet and open Account. You can still read this chat.", true]);
+});
+
+test("course: signed out nothing of a chat is left on the page, and signed in it is there again", async () => {
+  const course = await play("signedOut");
+  await until(course, "What does the form ask for?");
+  course.goesOn();
+  await settle();
+  expect(steps()).toEqual(["Reading form.html"]);
+  course.goesOn();
+  await settle(50);
+  expect([view(), $("#kee-text").textContent, $("#chat-title").textContent + $("#chat-thread").textContent, $("#runs").hidden]).toEqual(["blocked", "Sign in to use Kee. It is part of Keebye Pro.", "", true]);
+  course.goesOn();
+  await settle(50);
+  await click(".run[data-kind=chat]");
+  expect([view(), told(), course.over]).toEqual(["chat", [["Kee stopped because Keebye was signed out.", "Try again"]], true]);
 });
