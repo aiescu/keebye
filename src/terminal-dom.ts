@@ -68,7 +68,9 @@ export function popover(anchor: HTMLElement, panel: HTMLElement, closed: () => v
   const place = () => {
     const from = anchor.getBoundingClientRect(), gap = 8;
     const width = panel.offsetWidth, height = panel.offsetHeight;
-    const left = Math.max(gap, Math.min(from.right - width, window.innerWidth - width - gap));
+    // It ends where its button ends, unless that would put it over what is beside its own part of the window.
+    const start = anchor.closest("section")?.getBoundingClientRect().left ?? 0;
+    const left = Math.max(gap, Math.min(from.right - width < start ? from.left : from.right - width, window.innerWidth - width - gap));
     const top = above ? Math.max(gap, from.top - height - gap) : Math.max(gap, Math.min(from.bottom + 4, window.innerHeight - height - gap));
     panel.style.left = left + "px";
     panel.style.top = top + "px";

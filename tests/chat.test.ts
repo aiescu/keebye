@@ -531,6 +531,23 @@ test("Kee takes another name, notes and another agent, and stays open when that 
   expect([$("#kee-with").textContent, field().getAttribute("aria-label")]).toEqual(["with Codex", "Message to Nova"]);
 });
 
+test("the menu of a chat hangs under its button and not over the list", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello" });
+  await start();
+  await click(".run[data-kind=chat]");
+  const box = (left: number, right: number) => () => ({ left, right, top: 50, bottom: 80 }) as DOMRect;
+  $("#kee").getBoundingClientRect = box(275, 1273);
+  $("#chat-more").getBoundingClientRect = box(340, 368);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(260);
+  await click("#chat-more");
+  expect($(".pane-menu").style.left).toBe("340px");
+  await click("#chat-more");
+  // With room at its left it ends where its button ends.
+  $("#chat-more").getBoundingClientRect = box(700, 728);
+  await click("#chat-more");
+  expect($(".pane-menu").style.left).toBe("468px");
+});
+
 // --- Chats beside terminals ---------------------------------------------------------
 
 test("the list leads from a chat to a terminal and back, and a new chat has a key", async () => {
