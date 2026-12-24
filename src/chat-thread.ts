@@ -95,7 +95,9 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
     if (!action) return;
     const button = textButton(label, "");
     hover(button, hint);
-    button.onclick = async () => {
+    button.onclick = async event => {
+      // "Do not go on" comes where "Keep going" was. The rest of a double click is not meant for it.
+      if (event.detail > 1) return;
       button.disabled = true;
       await owner.act(action);
       button.disabled = false;

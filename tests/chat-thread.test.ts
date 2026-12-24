@@ -118,6 +118,11 @@ test("at the limit one says once that it may go on, sees when, and can take it b
   const waits = [you(1), note(2, "Claude Code is at its limit. Kee goes on at 3:01 PM.", "keepGoing")];
   thread.draw(chat(waits, { state: "limit", keepGoing: true, retryAt: new Date(START + 3_600_000).toISOString() }), "Kee");
   expect(all(".note").map(one => one.textContent)).toEqual(["Claude Code is at its limit. Kee goes on at 3:01 PM.Do not go on"]);
+  // It stands where the other button stood, so the second click of a double click is not meant for it.
+  $(".note button").dispatchEvent(new MouseEvent("click", { detail: 2 }));
+  expect(act).toHaveBeenCalledTimes(1);
+  $(".note button").dispatchEvent(new MouseEvent("click", { detail: 1 }));
+  expect(act).toHaveBeenCalledTimes(2);
 });
 
 test("the time of the work counts while it lasts", () => {
