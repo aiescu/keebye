@@ -44,7 +44,7 @@ fn key(id: CrewId) -> String {
 
 /// Whose a row is. An account is known by its email address, which has no place
 /// in a file that the person may leave without encryption.
-fn owner(account: &str) -> String {
+pub(super) fn owner(account: &str) -> String {
     format!("{:x}", Sha256::digest(account))
 }
 
@@ -152,7 +152,7 @@ impl Db {
         )
     }
 
-    fn forget(&self, delete: &str, which: &[&dyn rusqlite::ToSql]) -> Result<()> {
+    pub(super) fn forget(&self, delete: &str, which: &[&dyn rusqlite::ToSql]) -> Result<()> {
         let conn = self.lock();
         let gone = conn.execute(delete, which)?;
         self.tidy(&conn, gone);
@@ -160,7 +160,7 @@ impl Db {
     }
 
     /// Leaves nothing of what was deleted in the files.
-    fn tidy(&self, conn: &Connection, gone: usize) {
+    pub(super) fn tidy(&self, conn: &Connection, gone: usize) {
         if gone > 0 {
             if !self.keyed {
                 rebuild(conn);

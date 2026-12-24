@@ -1,0 +1,304 @@
+//! The chats with Kee, in the same file as the history. Each belongs to the
+//! account that wrote it. Signing out hides them, and only the person deletes
+//! one.
+
+use anyhow::{Context, Result};
+use keebye_core::chat::record::Head;
+use keebye_core::chat::{Item, Works};
+
+use super::runs::owner;
+use super::{now_ms, Db};
+
+/// Chats kept for an account. The ones not touched for longest go first.
+pub const MOST_CHATS: i64 = 100;
+
+/// The tables of schema version 4.
+pub(super) const TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS agent_chats (
+        id      TEXT PRIMARY KEY,
+        account TEXT NOT NULL,
+        last_at INTEGER NOT NULL,
+        head    TEXT NOT NULL,
+        items   TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_chats_account
+        ON agent_chats(account, last_at DESC);
+    CREATE TABLE IF NOT EXISTS agent_setup (
+        account TEXT PRIMARY KEY,
+        name    TEXT NOT NULL,
+        note    TEXT NOT NULL,
+        works   TEXT
+    );";
+
+/// How a person wants Kee. Empty where they changed nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnAgent {
+    pub name: String,
+    pub note: String,
+    /// The program that works in new chats.
+    pub works: Option<Works>,
+}
+
+impl Db {
+    /// Keeps a chat, in place of what was kept of it before.
+    pub fn save_chat(&self, account: &str, head: &Head, items: &[Item]) -> Result<()> {
+        let account = &owner(account);
+        let row = serde_json::to_string(head).context("write a chat")?;
+        let items = serde_json::to_string(items).context("write a chat")?;
+        let mut conn = self.lock();
+        let all = conn.transaction()?;
+        // An ID of another account's chat is left alone.
+        all.execute(
+            "INSERT INTO agent_chats (id, account, last_at, head, items)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET last_at = ?3, head = ?4, items = ?5
+             WHERE account = ?2",
+            rusqlite::params![head.row.id, account, now_ms(), row, items],
+        )?;
+        let gone = all.execute(
+            "DELETE FROM agent_chats WHERE account = ?1 AND id NOT IN
+               (SELECT id FROM agent_chats WHERE account = ?1
+                ORDER BY last_at DESC, rowid DESC LIMIT ?2)",
+            rusqlite::params![account, MOST_CHATS],
+        )?;
+        all.commit()?;
+        self.tidy(&conn, gone);
+        Ok(())
+    }
+
+    /// The chats of an account without their items, the latest first. One that
+    /// a newer version of Keebye wrote differently is left out.
+    pub fn chats(&self, account: &str) -> Result<Vec<Head>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT head FROM agent_chats WHERE account = ?1 ORDER BY last_at DESC, rowid DESC",
+        )?;
+        let texts = stmt
+            .query_map([owner(account)], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let read = |text: &String| serde_json::from_str(text).ok();
+        Ok(texts.iter().filter_map(read).collect())
+    }
+
+    /// What stands in a chat. An item that cannot be read hides no other.
+    pub fn chat_items(&self, account: &str, id: &str) -> Result<Vec<Item>> {
+        let text: String = self.lock().query_row(
+            "SELECT items FROM agent_chats WHERE account = ?1 AND id = ?2",
+            [&owner(account), id],
+            |row| row.get(0),
+        )?;
+        let items: Vec<serde_json::Value> = serde_json::from_str(&text)?;
+        let read = |item| serde_json::from_value(item).ok();
+        Ok(items.into_iter().filter_map(read).collect())
+    }
+
+    pub fn remove_chat(&self, account: &str, id: &str) -> Result<()> {
+        self.forget(
+            "DELETE FROM agent_chats WHERE account = ?1 AND id = ?2",
+            &[&owner(account), &id],
+        )
+    }
+
+    pub fn own_agent(&self, account: &str) -> Result<OwnAgent> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare("SELECT name, note, works FROM agent_setup WHERE account = ?1")?;
+        let mut rows = stmt.query_map([owner(account)], |row| {
+            let works: Option<String> = row.get(2)?;
+            Ok(OwnAgent {
+                name: row.get(0)?,
+                note: row.get(1)?,
+                works: works.and_then(|works| serde_json::from_value(works.into()).ok()),
+            })
+        })?;
+        Ok(rows.next().transpose()?.unwrap_or_default())
+    }
+
+    pub fn save_own_agent(&self, account: &str, own: &OwnAgent) -> Result<()> {
+        let account = &owner(account);
+        let works = own.works.map(serde_json::to_value).transpose()?;
+        let works = works.as_ref().and_then(|works| works.as_str());
+        // Nothing of the words before stays in the file.
+        self.forget("DELETE FROM agent_setup WHERE account = ?1", &[&account])?;
+        self.lock().execute(
+            "INSERT OR REPLACE INTO agent_setup (account, name, note, works)
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![account, own.name, own.note, works],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{mem_db, readable_copies, tmp_db, KEY, MARKER};
+    use super::super::{apply_key, encrypt_in_place};
+    use super::*;
+    use keebye_core::agent::Access;
+    use keebye_core::chat::record::Row;
+    use keebye_core::chat::standing::State;
+    use keebye_core::chat::Log;
+    use rusqlite::Connection;
+
+    fn chat(id: &str) -> Head {
+        Head {
+            row: Row {
+                id: id.into(),
+                title: "A chat".into(),
+                project: None,
+                works: Works::Claude,
+                access: Access::Read,
+                state: State::Ready,
+                line: "Done.".into(),
+                updated_at: "2026-12-24T09:00:00Z".into(),
+                keep_going: false,
+                retry_at: None,
+            },
+            session: None,
+        }
+    }
+
+    fn items(text: &str) -> Vec<Item> {
+        let mut log = Log::default();
+        log.you(text, "2026-12-24T09:00:00Z");
+        log.items().to_vec()
+    }
+
+    fn ids(db: &Db, account: &str) -> Vec<String> {
+        let chats = db.chats(account).unwrap();
+        chats.into_iter().map(|chat| chat.row.id).collect()
+    }
+
+    #[test]
+    fn a_chat_is_kept_once_and_the_latest_stands_first() {
+        let db = mem_db();
+        db.save_chat("me", &chat("c-1"), &items("Hello")).unwrap();
+        db.save_chat("me", &chat("c-2"), &[]).unwrap();
+        assert_eq!(ids(&db, "me"), ["c-2", "c-1"]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        db.save_chat("me", &chat("c-1"), &items("More")).unwrap();
+        assert_eq!(ids(&db, "me"), ["c-1", "c-2"]);
+        assert_eq!(db.chats("me").unwrap()[0], chat("c-1"));
+        assert_eq!(db.chat_items("me", "c-1").unwrap(), items("More"));
+        assert!(db.chat_items("me", "c-3").is_err());
+    }
+
+    #[test]
+    fn a_chat_belongs_to_the_account_that_wrote_it() {
+        let db = mem_db();
+        db.save_chat("me@example.com", &chat("c-1"), &items("Mine"))
+            .unwrap();
+        // Not even its ID gives another account a hand in it.
+        db.save_chat("other", &chat("c-1"), &items("Taken"))
+            .unwrap();
+        db.remove_chat("other", "c-1").unwrap();
+        assert!(ids(&db, "other").is_empty());
+        assert!(db.chat_items("other", "c-1").is_err());
+        assert_eq!(
+            db.chat_items("me@example.com", "c-1").unwrap(),
+            items("Mine")
+        );
+        // Signing out takes the runs along, not the chats.
+        db.forget_runs("me@example.com").unwrap();
+        assert_eq!(ids(&db, "me@example.com"), ["c-1"]);
+        let query = "SELECT account FROM agent_chats";
+        let account: String = db.lock().query_row(query, [], |row| row.get(0)).unwrap();
+        assert!(!account.contains("me") && !account.contains('@'));
+    }
+
+    #[test]
+    fn only_the_latest_chats_are_kept() {
+        let db = mem_db();
+        db.save_chat("other", &chat("c-other"), &[]).unwrap();
+        for n in 0..MOST_CHATS + 3 {
+            db.save_chat("me", &chat(&format!("c-{n}")), &[]).unwrap();
+        }
+        let kept = ids(&db, "me");
+        assert_eq!(kept.len() as i64, MOST_CHATS);
+        assert_eq!(kept.last().unwrap(), "c-3");
+        assert_eq!(ids(&db, "other"), ["c-other"]);
+    }
+
+    #[test]
+    fn what_cannot_be_read_hides_nothing_else() {
+        let db = mem_db();
+        db.save_chat("me", &chat("c-1"), &items("Hello")).unwrap();
+        db.save_chat("me", &chat("c-2"), &[]).unwrap();
+        let change = "UPDATE agent_chats SET head = '{\"id\":7}' WHERE id = 'c-2';
+             UPDATE agent_chats SET items = json_insert(items, '$[#]', 'new') WHERE id = 'c-1'";
+        db.lock().execute_batch(change).unwrap();
+        assert_eq!(ids(&db, "me"), ["c-1"]);
+        assert_eq!(db.chat_items("me", "c-1").unwrap(), items("Hello"));
+    }
+
+    #[test]
+    fn how_a_person_wants_kee_belongs_to_their_account() {
+        let db = mem_db();
+        assert_eq!(db.own_agent("me").unwrap(), OwnAgent::default());
+        let own = OwnAgent {
+            name: "Owl".into(),
+            note: "Short answers.".into(),
+            works: Some(Works::Codex),
+        };
+        db.save_own_agent("me", &own).unwrap();
+        assert_eq!(db.own_agent("me").unwrap(), own);
+        assert_eq!(db.own_agent("other").unwrap(), OwnAgent::default());
+        let own = OwnAgent { works: None, ..own };
+        db.save_own_agent("me", &own).unwrap();
+        assert_eq!(db.own_agent("me").unwrap(), own);
+    }
+
+    /// The database of the version before this one, with a dictation in it.
+    #[test]
+    fn a_history_of_version_three_gets_a_place_for_chats() {
+        for key in [None, Some(KEY)] {
+            let locked = key.is_some();
+            let path = tmp_db(if locked {
+                "chats_v3_locked"
+            } else {
+                "chats_v3"
+            });
+            {
+                let conn = Connection::open(&path).unwrap();
+                if let Some(key) = key {
+                    apply_key(&conn, key).unwrap();
+                }
+                super::super::migrate(&conn).unwrap();
+                conn.execute_batch(
+                    "DROP TABLE agent_chats; DROP TABLE agent_setup;
+                     PRAGMA user_version = 3;",
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO dictations (created_at, text, engine, language)
+                     VALUES (?1, 'kept words', 'native', 'en')",
+                    [now_ms()],
+                )
+                .unwrap();
+            }
+            let db = Db::open_keyed(&path, key).unwrap();
+            assert_eq!(db.latest().unwrap().unwrap().text, "kept words");
+            assert!(ids(&db, "me").is_empty());
+            db.save_chat("me", &chat("c-1"), &items("Hello")).unwrap();
+            drop(db);
+            let db = Db::open_keyed(&path, key).unwrap();
+            assert_eq!(db.chat_items("me", "c-1").unwrap(), items("Hello"));
+        }
+    }
+
+    #[test]
+    fn a_deleted_chat_and_a_locked_one_cannot_be_read_in_the_file() {
+        let path = tmp_db("chats_deleted");
+        let db = Db::open(&path).unwrap();
+        db.save_chat("me", &chat("c-1"), &items(MARKER)).unwrap();
+        assert!(readable_copies(&path) > 0);
+        db.remove_chat("me", "c-1").unwrap();
+        assert_eq!(readable_copies(&path), 0);
+        db.save_chat("me", &chat("c-2"), &items(MARKER)).unwrap();
+        drop(db);
+        encrypt_in_place(&path, KEY).unwrap();
+        assert_eq!(readable_copies(&path), 0);
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        assert_eq!(db.chat_items("me", "c-2").unwrap(), items(MARKER));
+    }
+}

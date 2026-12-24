@@ -1,4 +1,5 @@
-//! On-device SQLite store for the dictation history and the runs of the Factory.
+//! On-device SQLite store for the dictation history, the runs of the Factory and
+//! the chats with Kee.
 //!
 //! One bundled-SQLite connection behind a `Mutex`, WAL mode, schema versioned via
 //! `PRAGMA user_version`. Successful eligible sessions retain sample and word
@@ -17,14 +18,16 @@ use keebye_core::metrics::DictationMetrics;
 use keebye_core::search::folded;
 use rusqlite::Connection;
 
+mod chats;
 mod runs;
+pub use chats::OwnAgent;
 pub use runs::OwnCrew;
 
 /// Retention window: rows older than this are pruned (30 days).
 const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Current schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// A recorded dictation (text only — never audio).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -486,6 +489,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if version < 3 {
         conn.execute_batch(runs::TABLES)?;
+    }
+    if version < 4 {
+        conn.execute_batch(chats::TABLES)?;
     }
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
