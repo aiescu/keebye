@@ -17,7 +17,8 @@ export interface ThreadOwner extends Reader {
 }
 
 export interface Thread {
-  draw(chat: Chat, name: string): void;
+  /** Null: no chat, and nothing of one stays on the page. */
+  draw(chat: Chat | null, name: string): void;
   /** Once a second: how long the work has taken so far. */
   tick(now: number): void;
 }
@@ -45,7 +46,9 @@ function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create:
 }
 
 export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
-  let shown: string | null = null, since = NaN;
+  let shown: string | null = null, since = NaN, called = "";
+  /** What each turn was drawn from. An item that has not changed is the same object. */
+  const drawn = new WeakMap<HTMLElement, unknown[]>();
 
   function drawStep(node: HTMLElement, { icon, text, detail, state }: Step): void {
     const says = JSON.stringify([icon, text, detail, state]);
@@ -80,7 +83,6 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
       case "keepGoing": return keepGoing && retryAt ? [`${called} goes on by itself at ${clock(Date.parse(retryAt), Date.now())}.`, "Do not go on"] : [text, "Keep going after the reset"];
     }
   }
-  let called = "";
   const HOVERS: Record<Action, string> = {
     signIn: "Opens the agent in a terminal, where you sign in", retry: "Sends your last message once more", pro: "Opens the plans in your browser",
     otherAgent: "Hands this chat over, with everything said so far", keepGoing: "This computer has to stay on until then",
@@ -119,6 +121,9 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
   }
 
   function fillTurn(root: HTMLElement, turn: Turn, chat: Chat, name: string, last: boolean): void {
+    const from = [name, turn.over, turn.you, turn.answer, ...turn.work, ...turn.now, ...turn.notes, ...(last ? [last, chat.state, chat.works, chat.keepGoing, chat.retryAt] : [])], old = drawn.get(root);
+    if (old && old.length === from.length && from.every((one, i) => one === old[i])) return;
+    drawn.set(root, from);
     const part = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
     const now = turn.now.slice(-LAST), work = [...turn.work, ...turn.now.slice(0, -LAST)];
     root.querySelector("h3")!.hidden = part(".said").hidden = !turn.you;
@@ -139,8 +144,9 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
 
   return {
     draw(chat, name) {
-      if (shown !== chat.id) box.replaceChildren();
-      shown = chat.id;
+      if (shown !== (chat?.id ?? null)) box.replaceChildren();
+      shown = chat?.id ?? null;
+      if (!chat) return;
       called = name;
       const all = turns(chat.items, chat.state === "working"), last = all[all.length - 1];
       since = last && !last.over && last.you ? Date.parse(last.you.at) : NaN;
