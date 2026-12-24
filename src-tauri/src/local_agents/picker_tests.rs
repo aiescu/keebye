@@ -401,7 +401,9 @@ fn a_folder_without_git_is_for_chats_only() {
     let folder = |kind, wanted: &str| picker::folder_in(kind, who, wanted, discovered());
     for wanted in [&chosen.project.id, &chosen.detail] {
         assert_eq!(folder(Kind::Any, wanted).unwrap().dir(), papers);
-        assert!(folder(Kind::Checkout, wanted).is_err());
+        // A terminal says what it needs, and not that the folder is gone.
+        let refused = folder(Kind::Checkout, wanted).err();
+        assert_eq!(refused.as_deref(), Some(picker::NEEDS_GIT));
     }
     // Not even a page that knows its ID gets a task into it.
     assert!(picker::snapshots(who, &[chosen.project.clone()]).is_empty());

@@ -19,6 +19,8 @@ pub(crate) mod windows;
 const PREFIX: &str = "chosen:";
 const MAX_CHOICES: usize = 32;
 pub(super) const INVALID: &str = "Choose the root of a local Git repository or linked worktree.";
+pub(super) const NEEDS_GIT: &str =
+    "This folder has no Git, so only a chat can work in it. Choose a Git project.";
 pub const UNAVAILABLE: &str = "Could not open the project picker. Try again from Settings.";
 pub type Selection = Result<Option<std::path::PathBuf>, String>;
 
@@ -332,10 +334,13 @@ pub(super) fn folder_in(
         Kind::Checkout => "This project is no longer in the list. Choose it again.",
         Kind::Any => "This folder is no longer in the list. Choose it again.",
     };
-    let option = list_of(kind, Some(scope), discovered)
+    let option = list_of(Kind::Any, Some(scope), discovered)
         .into_iter()
         .find(|option| option.project.id == wanted || option.detail == wanted)
         .ok_or(gone)?;
+    if kind == Kind::Checkout && !option.git {
+        return Err(NEEDS_GIT.into());
+    }
     let checkout = snapshots_of(kind, scope, &[option.project]);
     let repo = checkout.into_iter().next().ok_or(gone)?.repo;
     match kind {
