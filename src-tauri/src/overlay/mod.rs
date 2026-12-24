@@ -1,6 +1,6 @@
 //! Non-activating floating pill overlay.
 //!
-//! A small transparent, borderless window (560x44) holding the status pill,
+//! A small transparent, borderless window (560x108) holding the status pill,
 //! pinned near the bottom-center of the primary screen. The window is wider
 //! than the pill usually is: while recording the pill grows to show the last
 //! words heard, and the click-through window around it is invisible. Its one non-negotiable property is that
@@ -19,7 +19,12 @@
 use tauri::AppHandle;
 
 pub(crate) const PILL_WIDTH: f64 = 560.0;
+/// The place of the pill, with the notices above it. Its window is taller.
 pub(crate) const PILL_HEIGHT: f64 = 44.0;
+/// What the window has below that place, for the way up. As much above it
+/// keeps the pill in the middle.
+const ROOM: f64 = 32.0;
+const WINDOW_HEIGHT: f64 = PILL_HEIGHT + 2.0 * ROOM;
 /// Gap between the pill and the bottom edge of the screen (logical points).
 const BOTTOM_MARGIN: f64 = 96.0;
 /// Gap between the pill and a Dock or a taskbar that is taller than that.
@@ -59,8 +64,8 @@ pub(crate) struct Floating {
     pub size: (f64, f64),
 }
 
-/// Create the pill during setup and leave it present but visually empty. Its
-/// JS takes over from there.
+/// Create the window during setup and leave it empty. Its JS takes over from
+/// there.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     float(
         app,
@@ -68,27 +73,48 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             label: "pill",
             url: "pill.html",
             position: bottom_center(app),
-            size: (PILL_WIDTH, PILL_HEIGHT),
+            size: (PILL_WIDTH, WINDOW_HEIGHT),
         },
     )
 }
 
-/// Bottom-center of the primary monitor, in logical points, for the pill's
-/// top-left origin. Falls back to a sensible fixed spot if no monitor is found.
-/// Shared by both platform arms.
+/// The place on the primary monitor, or a sensible fixed spot if no monitor is
+/// found. Shared by both platform arms.
 fn bottom_center(app: &AppHandle) -> (f64, f64) {
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let scale = monitor.scale_factor();
-        let size = monitor.size();
-        let pos = monitor.position();
-        let screen_w = size.width as f64 / scale;
-        let screen_h = size.height as f64 / scale;
-        let origin_x = pos.x as f64 / scale;
-        let origin_y = pos.y as f64 / scale;
-        let x = origin_x + (screen_w - PILL_WIDTH) / 2.0;
-        let y = origin_y + screen_h - PILL_HEIGHT - above_bottom(reserved(&monitor));
-        (x, y)
-    } else {
-        (600.0, 700.0)
+    let Ok(Some(monitor)) = app.primary_monitor() else {
+        return (600.0, 700.0);
+    };
+    let scale = monitor.scale_factor();
+    let (at, size) = (monitor.position(), monitor.size());
+    place(
+        (f64::from(at.x) / scale, f64::from(at.y) / scale),
+        (
+            f64::from(size.width) / scale,
+            f64::from(size.height) / scale,
+        ),
+        reserved(&monitor),
+    )
+}
+
+/// The top left corner of the window on this screen, in logical points.
+fn place(origin: (f64, f64), screen: (f64, f64), reserved: f64) -> (f64, f64) {
+    (
+        origin.0 + (screen.0 - PILL_WIDTH) / 2.0,
+        origin.1 + screen.1 - above_bottom(reserved) - PILL_HEIGHT - ROOM,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_stands_in_the_middle_of_its_window() {
+        // Where `notices::place` expects it: 982 - 96 - 22 = 864.
+        let (x, y) = place((0.0, 0.0), (1512.0, 982.0), 74.0);
+        assert_eq!((x, y + WINDOW_HEIGHT / 2.0), (476.0, 864.0));
+        // On another display, over a taskbar taller than the usual gap.
+        let (x, y) = place((-1920.0, -200.0), (1920.0, 1080.0), 120.0);
+        assert_eq!((x, y + WINDOW_HEIGHT / 2.0), (-1240.0, 730.0));
     }
 }

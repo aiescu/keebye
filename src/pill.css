@@ -1,4 +1,5 @@
-/* Transparent 560 × 44 click-through window (src-tauri/src/overlay/mod.rs). */
+/* In the middle of a transparent, click-through window of 560 × 108
+   (src-tauri/src/overlay/mod.rs). */
 @font-face {
   font-family: "Figtree";
   src: url("/fonts/Figtree-normal.woff2") format("woff2");

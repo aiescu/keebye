@@ -1322,9 +1322,9 @@ mod tests {
 
     #[test]
     fn a_question_never_makes_the_pill_window_narrower() {
-        // The pill window at 2x: 560 by 44 points. The old asking width was
+        // The pill window at 2x: 560 by 108 points. The old asking width was
         // 460 points, which shrank it and clipped the preview.
-        let rest = (1_120, 88);
+        let rest = (1_120, 216);
         assert_eq!(asking_size(rest, (920, 472)), (1_120, 472));
         assert_eq!(asking_size(rest, (0, 472)), (1_120, 472));
         // Nor shorter, should the pill ever be taller than the question.
