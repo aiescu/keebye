@@ -74,6 +74,22 @@ test("nothing moves in the sidebar unless someone folds it", () => {
   for (const line of css.split("\n").filter(line => /transition:[^}]*(width|left|right|margin)/.test(line) && !/\bright \.|scrollbar/.test(line))) expect(line).toMatch(/^body\[data-animate-sidebar\]/);
 });
 
+/** The rules that keep the lines of a page's texts, and the elements that follow them. */
+const lines = () => { const from = css.indexOf("/* Beside the folded sidebar a page is 138px wider."); return from < 0 ? "" : css.slice(from, css.indexOf("\n}\n", from)); };
+const keeps = () => /\n  \[role="tabpanel"\] :is\(([^{]+)\)[^{(]*\{ margin-inline-end: var\(--spare\); \}/.exec(lines())?.[1].split(/,\s*/) ?? [];
+test("the texts of Home keep their lines while the sidebar folds, so nothing under them goes up or down", () => {
+  // Only above 700px does the sidebar have two widths.
+  expect(lines()).toContain("@media (min-width: 701px) {");
+  expect(lines()).toContain('[role="tabpanel"] { container-type: inline-size; }');
+  // The page beside the open sidebar: without its two gutters, the edge of the window and room for a scroll bar.
+  const less = px(".sidebar", "width") + 2 * px(".page", "--gutter") + 2 + 16;
+  expect(lines()).toContain(`#panel-home { --spare: max(0px, 100cqw - 100vw + ${less}px); }`);
+  // A dictation, the line under the coding task, the first steps and the figures of today.
+  for (const text of [".recent-text", ".talk-copy", ".first-steps li > div", ".today-stats"]) expect(keeps()).toContain(text);
+  // The blue banner is none of them. It looks as it always did.
+  expect(lines()).not.toMatch(/home-head|ready-|home-greeting|home-speech/);
+});
+
 // --- Colors --------------------------------------------------------------------------------------
 type Rgb = number[];
 const [night, day] = theme.split("@media (prefers-color-scheme: light)");

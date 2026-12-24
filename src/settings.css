@@ -100,6 +100,14 @@ body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fo
 body[data-animate-sidebar] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 180ms linear 90ms, visibility 0s; }
 body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 200ms linear, visibility 0s 200ms; }
 .account-copy strong { font-weight: 650; }
+/* Beside the folded sidebar a page is 138px wider. --spare is how much wider it is right now than beside the open one,
+   and its texts leave that free. So no line breaks anew while the edge moves, and nothing under it goes up or down.
+   16px of it are for a scroll bar that takes room. */
+@media (min-width: 701px) {
+  [role="tabpanel"] { container-type: inline-size; }
+  #panel-home { --spare: max(0px, 100cqw - 100vw + 276px); }
+  [role="tabpanel"] :is(.talk-copy, .first-steps li > div, .today-stats, .recent-text) { margin-inline-end: var(--spare); }
+}
 
 /* --- Toolbar ---------------------------------------------------------------- */
 .context-bar { display: flex; align-items: center; gap: 16px; padding: 0 var(--gutter); user-select: none; -webkit-user-select: none; }
