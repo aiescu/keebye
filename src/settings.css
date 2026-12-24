@@ -102,11 +102,12 @@ body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy,
 .account-copy strong { font-weight: 650; }
 /* Beside the folded sidebar a page is 138px wider. --spare is how much wider it is right now than beside the open one,
    and its texts leave that free. So no line breaks anew while the edge moves, and nothing under it goes up or down.
-   16px of it are for a scroll bar that takes room. */
+   16px of it are for a scroll bar that takes room. A column that has reached its 880px has nothing to spare. */
 @media (min-width: 701px) {
-  [role="tabpanel"] { container-type: inline-size; }
+  [role="tabpanel"] { container-type: inline-size; --spare: max(0px, min(880px, 100cqw) - min(880px, 100vw - 276px)); }
   #panel-home { --spare: max(0px, 100cqw - 100vw + 276px); }
-  [role="tabpanel"] :is(.talk-copy, .first-steps li > div, .today-stats, .recent-text) { margin-inline-end: var(--spare); }
+  [role="tabpanel"] :is(.talk-copy, .first-steps li > div, .today-stats, .recent-text, .page-head .lede, .group-list > .hint, .empty-note,
+    .set-copy, .chip-picker, .snippet-list p, .int-copy, .sub-hint, .command code), [role="tabpanel"] #custom-hotkey-controls p { margin-inline-end: var(--spare); }
 }
 
 /* --- Toolbar ---------------------------------------------------------------- */

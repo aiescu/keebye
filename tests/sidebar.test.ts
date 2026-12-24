@@ -80,7 +80,7 @@ const keeps = () => /\n  \[role="tabpanel"\] :is\(([^{]+)\)[^{(]*\{ margin-inlin
 test("the texts of Home keep their lines while the sidebar folds, so nothing under them goes up or down", () => {
   // Only above 700px does the sidebar have two widths.
   expect(lines()).toContain("@media (min-width: 701px) {");
-  expect(lines()).toContain('[role="tabpanel"] { container-type: inline-size; }');
+  expect(lines()).toContain('[role="tabpanel"] { container-type: inline-size;');
   // The page beside the open sidebar: without its two gutters, the edge of the window and room for a scroll bar.
   const less = px(".sidebar", "width") + 2 * px(".page", "--gutter") + 2 + 16;
   expect(lines()).toContain(`#panel-home { --spare: max(0px, 100cqw - 100vw + ${less}px); }`);
@@ -88,6 +88,14 @@ test("the texts of Home keep their lines while the sidebar folds, so nothing und
   for (const text of [".recent-text", ".talk-copy", ".first-steps li > div", ".today-stats"]) expect(keeps()).toContain(text);
   // The blue banner is none of them. It looks as it always did.
   expect(lines()).not.toMatch(/home-head|ready-|home-greeting|home-speech/);
+});
+test("the other pages keep their lines too, and the chips of the languages stay on theirs", () => {
+  // These columns end at 880px. A page that has more room than that has nothing to spare.
+  const most = px('[role="tabpanel"] > *', "max-width"), less = /100vw \+ (\d+)px/.exec(lines())![1];
+  expect(lines()).toContain(`[role="tabpanel"] { container-type: inline-size; --spare: max(0px, min(${most}px, 100cqw) - min(${most}px, 100vw - ${less}px)); }`);
+  for (const text of [".set-copy", ".chip-picker", ".int-copy", ".sub-hint", ".command code", ".group-list > .hint", ".snippet-list p", ".empty-note", ".page-head .lede"]) expect(keeps()).toContain(text);
+  // An id outweighs the list, so this one is named beside it.
+  expect(lines()).toMatch(/\), \[role="tabpanel"\] #custom-hotkey-controls p \{ margin-inline-end: var\(--spare\); \}/);
 });
 
 // --- Colors --------------------------------------------------------------------------------------
