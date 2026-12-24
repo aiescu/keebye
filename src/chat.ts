@@ -278,13 +278,15 @@ export function wireKee(owner: KeeOwner): Kee {
 
   /** Do something with the open chat and show how it stands then. */
   async function change(run: (chat: ChatRow) => Promise<ChatRow>): Promise<void> {
-    const chat = row(), who = account;
+    const chat = row(), who = account, held = document.activeElement;
     if (!chat) return;
     try {
       const next = await run(chat);
       if (who !== account) return;
       place(next);
       draw();
+      // The button that was pressed may be gone with its note.
+      if (held && !held.isConnected && document.activeElement === document.body) focus();
       owner.changed();
     } catch (error) { if (who === account) owner.notice(uiError(error)); }
   }

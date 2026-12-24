@@ -823,6 +823,15 @@ test("at the limit the chat goes on after the reset only when somebody says so, 
   expect($("#kee-with").textContent).toBe("with Codex");
 });
 
+test("a button that has done its work gives the keyboard to the field", async () => {
+  const chat = await working();
+  app.kee.limit(chat.id);
+  await settle();
+  named("Keep going after the reset").focus();
+  await click(document.activeElement as HTMLElement);
+  expect([!!named("Do not go on"), document.activeElement]).toEqual([true, field()]);
+});
+
 test("wherever Kee asks which agent to work with, each one shows its own icon", async () => {
   await start();
   const icons = (from: string) => [...document.querySelectorAll<HTMLImageElement>(`${from} label`)]
