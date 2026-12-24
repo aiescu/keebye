@@ -86,7 +86,7 @@
 .fs-pane-head b { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .fs-pane[data-on] .fs-pane-head { background: var(--accent-soft); }
 .fs-chip { color: var(--muted); font-size: 11px; font-weight: 600; }
-.fs-chip:not([data-on])[data-from] { position: absolute; }
+.fs-chip:is([data-from], [data-to]):not([data-on]) { position: absolute; }
 .fs-chip[data-state="working"] { color: var(--teal); }
 .fs-chip[data-state="ready"] { color: var(--success); }
 .fs-chip[data-state="needs"] { padding: 1px 6px; font-size: 10.5px; border-radius: 9px; background: var(--amber); color: var(--amber-ink); }

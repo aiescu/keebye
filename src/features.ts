@@ -3,8 +3,8 @@
 // own, drawn with HTML and features.css.
 //
 // A scene is a drawing and a few beats. A part with `data-from` and `data-to` is
-// there between two of them, and the last beat is the result. A scene plays once
-// when it is chosen or first seen, and then its result stands still.
+// there between two of them, and the last beat is the moment that says the most.
+// A scene plays once when it is chosen or first seen, and then stands still there.
 
 import { write } from "./activation";
 import { CAPTIONS } from "./dictation-words";
@@ -63,9 +63,11 @@ function sayDraft(): void {
 interface Scene { beats: number[]; draw(): string; poses?: FigureState[] }
 
 const app = (name: string) => `<img class="app-icon" src="/icons/apps/${name}.png" alt="" draggable="false">`;
-/** The pill, there between two beats while somebody speaks. `words` are the last ones it heard. */
-const pill = (from: number, to: number, words = "", caption = "Listening") =>
-  `<div class="fs-pill" data-from="${from}" data-to="${to}"><i class="fs-mic"></i><span class="fs-bars">${"<i></i>".repeat(10)}</span><b class="fs-label">${caption}</b>${words && `<span class="fs-heard">${words}</span>`}</div>`;
+/** There from one beat on, until another one or to the end. */
+const during = (from: number, to?: number) => `data-from="${from}"` + (to === undefined ? "" : ` data-to="${to}"`);
+/** The pill, there while somebody speaks. `words` are the last ones it heard. */
+const pill = (when: string, words = "", caption = "Listening") =>
+  `<div class="fs-pill" ${when}><i class="fs-mic"></i><span class="fs-bars">${"<i></i>".repeat(10)}</span><b class="fs-label">${caption}</b>${words && `<span class="fs-heard">${words}</span>`}</div>`;
 /** A key that is down between two beats. What stands on it is filled in afterwards, as text. */
 const key = (which: "dictate" | "first" | "second", from: number, to: number) => `<kbd class="fs-key" data-key="${which}" data-from="${from}" data-to="${to}"></kbd>`;
 /** On the left what one does, with the pill below it and then `after` in its place. On the right the app where it lands. */
@@ -80,12 +82,12 @@ function draft(): string {
   const dest = settings?.factory_destination, keys = `${key("first", 1, 3)}<span>then</span>${key("second", 2, 3)}`;
   if (dest === "tasks" && !draftProblem()) {
     const codex = settings?.task_agent === "codex";
-    return beside(keys, pill(2, 3, "", CAPTIONS.task.title), `<span data-from="4">You press Start</span>`,
+    return beside(keys, pill(during(2, 3), "", CAPTIONS.task.title), `<span data-from="4">You press Start</span>`,
       `<div class="fs-window-head">${app(codex ? "codex" : "claude-code")}<b>${codex ? "Codex" : "Claude Code"}</b></div>
       <div class="fs-field"><p data-from="3">Return early when the cart is empty.</p></div><span class="fs-start" data-from="3">Start task</span>`);
   }
   const claude = dest === "claude";
-  return beside(keys, pill(2, 3, "", app(claude ? "claude" : "chatgpt") + (claude ? CAPTIONS.claude : CAPTIONS.chatgpt).title), `<span data-from="4">You press Send</span>`,
+  return beside(keys, pill(during(2, 3), "", app(claude ? "claude" : "chatgpt") + (claude ? CAPTIONS.claude : CAPTIONS.chatgpt).title), `<span data-from="4">You press Send</span>`,
     `<div class="fs-window-head">${app(claude ? "claude" : "chatgpt")}<b>${claude ? "Claude" : "ChatGPT"}</b></div>
     <div class="fs-field"><p data-from="3">Turn my notes into a short update.</p><span class="fs-send" data-from="3"><i class="glyph g-arrow-forward"></i></span></div>`);
 }
@@ -99,28 +101,28 @@ const scenes: Record<string, Scene> = {
       <div class="fs-reply">
         <p class="fs-step" data-from="3" data-to="4">Thinking</p><p class="fs-step" data-from="4">Worked for 6 seconds</p>
         <p class="fs-letter" data-from="4">Hi Nora, your order arrives on Thursday. Sorry for the wait, and thank you for your patience.</p>
-      </div></div>${pill(1, 2, "Keep it friendly")}`,
+      </div></div>${pill(during(1, 2), "Keep it friendly")}`,
   },
   "feature-agents": {
-    beats: [700, 1300, 3000, 4200],
+    beats: [600, 1500, 2200, 4400],
     draw: () => `<div class="fs-panes">
-      ${pane("claude-code", "harbor-web", chip("working", "Working"), "<b>> Handle an empty cart</b>\n\n<i>●</i> Edit total.ts\n<i>●</i> Run npm test")}
-      ${pane("codex", "harbor-api", chip("needs", "Needs you", ' data-from="0" data-to="4"') + chip("working", "Working", ' data-from="4"'),
-        `<i>●</i> Rebuild the index?\n  It takes 4 minutes.\n\n<b data-from="3">> Yes, but keep the\n  old one until then</b>`, ' data-from="1"')}
-      ${pane("claude-code", "field-notes", chip("ready", "Finished"), "<b>> Check the import</b>\n\n<i>●</i> Two problems found\n  import.ts, line 58")}
-      </div>${pill(2, 3, "keep the old one until then")}`,
+      ${pane("claude-code", "harbor-web", chip("working", "Working"), "<b>> Fix the cart total</b>\n<i>●</i> Edit total.ts\n<i>●</i> Run npm test")}
+      ${pane("codex", "harbor-api", chip("working", "Working", ` data-to="1"`) + chip("needs", "Needs you", " " + during(1)),
+        `<b>> Import large files</b>\n<i>●</i> Edit import.ts\n<span ${during(1)}><i>●</i> Rebuild the index?</span>`, " " + during(2))}
+      ${pane("claude-code", "field-notes", chip("ready", "Finished"), "<b>> Check the links</b>\n<i>●</i> Two dead links in\n  setup.md")}
+      </div>${pill(during(3), "Yes, rebuild it now")}`,
   },
   "feature-draft": { beats: [500, 1000, 2700, 3300], draw: draft },
   "feature-name": {
     beats: [700, 1500, 2500, 3900],
     draw: () => beside(`<b class="fs-word" data-from="1">Shivon</b><i class="glyph g-arrow-forward" data-from="1"></i><b class="fs-word" data-from="2">Siobhan</b>`,
-      pill(3, 4), `<span data-from="2" data-to="3">In your dictionary</span><span data-from="4">In your dictionary</span>`,
+      pill(during(3, 4)), `<span data-from="2" data-to="3">In your dictionary</span><span data-from="4">In your dictionary</span>`,
       `<p>${app("slack")}<span><mark data-from="1" data-to="3">Shivon</mark> can join at three.</span></p>
       <p data-from="4">${app("slack")}<span><mark data-from="4">Siobhan</mark> would like the notes first.</span></p>`),
   },
   "feature-text": {
     beats: [600, 2200, 2500],
-    draw: () => beside(key("dictate", 1, 2), pill(1, 2), `<q data-from="2">my sign off</q>`,
+    draw: () => beside(key("dictate", 1, 2), pill(during(1, 2)), `<q data-from="2">my sign off</q>`,
       `<p>${app(isWindows() ? "chrome" : "mail")}<span>Thanks for the photos. See you soon.</span></p>
       <p class="fs-landed" data-from="3">Best wishes,\nNora Berg\nHarbor Studio, Dublin</p>`),
   },

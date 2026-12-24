@@ -204,7 +204,7 @@ test("a scene plays once when it comes into view and then stands still at its re
   expect(picture()).toEqual(end);
 });
 
-test("every scene ends within seven seconds, and its pill is gone by then", () => {
+test("every scene has somebody who speaks and ends within seven seconds", () => {
   features.renderFeatures(saved);
   features.wireFeatures(report);
   for (const tab of tabs()) {
@@ -216,9 +216,20 @@ test("every scene ends within seven seconds, and its pill is gone by then", () =
       vi.advanceTimersByTime(100);
     }
     expect(spoke, tab.id).toBe(true);
-    expect(stage().querySelector(".fs-pill[data-on]"), tab.id).toBeNull();
     expect(vi.getTimerCount(), tab.id).toBe(0);
   }
+});
+
+test("the scene of the agents stands still where one of them needs you and you answer", () => {
+  const there = () => [...stage().querySelectorAll<HTMLElement>(".fs-pane")].map(pane => ({
+    front: pane.hasAttribute("data-on"), says: [...pane.querySelectorAll(".fs-chip:is([data-on], :not([data-from], [data-to]))")].map(chip => chip.textContent),
+  }));
+  features.wireFeatures(report);
+  el("feature-agents").click();
+  expect(there()).toEqual([{ front: false, says: ["Working"] }, { front: false, says: ["Working"] }, { front: false, says: ["Finished"] }]);
+  vi.advanceTimersByTime(LONGEST);
+  expect(there()).toEqual([{ front: false, says: ["Working"] }, { front: true, says: ["Needs you"] }, { front: false, says: ["Finished"] }]);
+  expect(stage().querySelector(".fs-pill[data-on] .fs-heard")!.textContent).toBeTruthy();
 });
 
 test("the bars of the pill move only while a scene plays", () => {
