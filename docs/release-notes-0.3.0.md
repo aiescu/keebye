@@ -11,6 +11,7 @@ The text for the release page. Publish it before the update feed changes, see [C
 - **Factory** (Pro) is the window for Kee, for up to nine terminals and for tasks in the background. A list says what needs you, what is ready and what still works. Claude Code and Codex run with your own accounts.
 - **Longer runs.** An agent can go on when its usage limit resets, get the prompt again when it has finished, or work until a time, a number of prompts or a check that passes.
 - **Notices** at the bottom of the screen say when an agent needs you or is ready. You can turn them off in Settings.
+- **Home** shows in short scenes what else you can do, from asking Kee to teaching Keebye a name. You can hide them there and bring them back in Settings.
 - **Account** has a new page. It says what you have and until when, how much you dictated in the last 30 days and into which apps, and what is saved on this computer.
 - **Invite friends** has a new page too.
 
