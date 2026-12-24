@@ -585,6 +585,18 @@ test("an answer that comes after later news changes nothing", async () => {
   expect([$("#chat-title").textContent, $(".run[data-kind=chat] .run-name").textContent]).toEqual(["A better name", "A better name"]);
 });
 
+test("an answer that comes late takes no words off the page", async () => {
+  const chat = await working(), old = structuredClone(chat);
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "It is the picture.", done: true }], { state: "ready" });
+  await settle(50);
+  const invoke = bridge.invoke;
+  // The first answer was written down before the news. The second one is still on its way.
+  let asked = 0;
+  bridge.invoke = (command: string, args: unknown) => command !== "agent_chat" ? invoke(command, args) : asked++ ? new Promise(() => {}) : old;
+  await click(".run[data-kind=chat]");
+  expect([asked, $(".answer").textContent]).toEqual([2, "It is the picture."]);
+});
+
 test("a chat that has gone on while it was read is read once more", async () => {
   const chat = app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello", state: "working" });
   await start();

@@ -139,7 +139,8 @@ export function wireKee(owner: KeeOwner): Kee {
 
   function take({ items, ...next }: Chat): void {
     const latest = place(next);
-    loaded.set(next.id, { ...next, items });
+    // An answer that comes late takes no words off the page.
+    if (latest || !loaded.has(next.id)) loaded.set(next.id, { ...next, items });
     // It has gone on since this answer was given.
     if (!latest) void read(next.id);
   }
