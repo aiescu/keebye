@@ -32,8 +32,9 @@ button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
 .kee-solve button.quiet:hover:not(:disabled) { background: var(--sky-fill); color: #fff; }
 .kee-choose { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 6px; }
 .kee-choose fieldset { flex: 1; display: flex; min-width: 0; margin: 0; padding: 0; border: 0; }
-.kee-choose label { display: flex; align-items: center; gap: 10px; padding: 10px 18px 10px 14px; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.kee-choose label { display: flex; align-items: center; gap: 9px; padding: 10px 18px 10px 14px; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; }
 .kee-choose label:hover { background: var(--hover); }
+.kee-choose .app-icon { width: 24px; height: 24px; margin-left: 4px; }
 .kee-choose .primary { min-height: 38px; padding-inline: 20px; }
 
 /* --- The field ------------------------------------------------------------------ */

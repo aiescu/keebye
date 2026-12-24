@@ -46,8 +46,8 @@
           </div>
           <form id="kee-choose" class="kee-choose">
             <fieldset aria-labelledby="kee-title" aria-describedby="kee-text">
-              <label data-hover="Works with your own Claude sign-in"><input type="radio" name="kee-works" value="claude" checked /><span>Claude Code</span></label>
-              <label data-hover="Works with your own ChatGPT sign-in"><input type="radio" name="kee-works" value="codex" /><span>Codex</span></label>
+              <label data-hover="Works with your own Claude sign-in"><input type="radio" name="kee-works" value="claude" checked /><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><span>Claude Code</span></label>
+              <label data-hover="Works with your own ChatGPT sign-in"><input type="radio" name="kee-works" value="codex" /><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /><span>Codex</span></label>
             </fieldset>
             <button type="submit" class="primary" data-hover="You can change this at any time">Continue</button>
           </form>
@@ -232,7 +232,7 @@
           <div class="term-dialog-body">
             <div class="new-field"><label for="kee-name">Name</label><input id="kee-name" dir="auto" maxlength="40" autocomplete="off" placeholder="Kee" data-hover="What you want to call it" /></div>
             <div class="new-field"><label for="kee-note">What it should always know <span class="optional">(optional)</span></label><textarea id="kee-note" dir="auto" rows="4" maxlength="2000" placeholder="I run a small bakery. Keep answers short and write to customers informally." data-hover="Goes along with every message"></textarea></div>
-            <fieldset id="kee-works" class="new-field"><legend>Works with</legend><div class="new-seg"><label><input type="radio" name="kee-agent" value="claude" /><span>Claude Code</span></label><label><input type="radio" name="kee-agent" value="codex" /><span>Codex</span></label></div><p class="hint">Counts for new chats. A chat stays with the agent it began with.</p></fieldset>
+            <fieldset id="kee-works" class="new-field"><legend>Works with</legend><div class="new-seg"><label><input type="radio" name="kee-agent" value="claude" /><span><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" />Claude Code</span></label><label><input type="radio" name="kee-agent" value="codex" /><span><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" />Codex</span></label></div><p class="hint">Counts for new chats. A chat stays with the agent it began with.</p></fieldset>
           </div>
           <footer><p id="kee-about-problem" class="new-error" role="alert"></p><div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Cancel</button><button type="submit" class="primary">Save</button></div></footer>
         </form>

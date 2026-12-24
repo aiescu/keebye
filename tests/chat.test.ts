@@ -507,6 +507,15 @@ test("at the limit the chat goes on after the reset only when somebody says so, 
   expect($("#kee-with").textContent).toBe("with Codex");
 });
 
+test("wherever Kee asks which agent to work with, each one shows its own icon", async () => {
+  await start();
+  const icons = (from: string) => [...document.querySelectorAll<HTMLImageElement>(`${from} label`)]
+    .map(label => [label.textContent, label.querySelector("img")?.getAttribute("src"), label.querySelector("img")?.alt]);
+  const both = [["Claude Code", "/icons/apps/claude-code.png", ""], ["Codex", "/icons/apps/codex.png", ""]];
+  expect(icons("#kee-choose")).toEqual(both);
+  expect(icons("#kee-works")).toEqual(both);
+});
+
 test("signed out of the agent, one button opens it in a terminal to sign in", async () => {
   const chat = await working();
   app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "Claude Code is signed out.", action: "signIn" }], { state: "needs" });

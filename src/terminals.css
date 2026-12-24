@@ -218,6 +218,8 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-seg label { position: relative; display: grid; }
 .new-seg input { position: absolute; opacity: 0; pointer-events: none; }
 .new-seg span { display: grid; place-items: center; min-height: 34px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 550; cursor: pointer; }
+.new-seg span:has(.app-icon) { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.new-seg .app-icon { width: 18px; height: 18px; }
 .new-seg label:hover span { color: var(--ink); }
 .new-seg :checked + span { background: var(--raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px #0000002e; }
 .new-seg :focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
