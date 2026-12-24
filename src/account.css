@@ -1,6 +1,7 @@
 /* The Account page. One pass carries the answer to "what do I have, and until
    when"; everything under it stays quiet. */
-.pass-edge { margin: 8px 0 20px; }
+#panel-account { padding-bottom: 20px; }
+.pass-edge { margin: 8px 0 18px; }
 .pass {
   --stub: 252px; --notch: 9px;
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--stub); min-height: 232px;
@@ -48,10 +49,11 @@
 .pass-edge:has(.pass:not([data-tone="sky"])) { filter: drop-shadow(0 0 .6px var(--field-line)) drop-shadow(0 0 .6px var(--line)); }
 
 /* --- Below the card ----------------------------------------------------------- */
-.account-part { margin: 0 0 20px; }
+.account-part { margin: 0 0 16px; }
+.account-part > h2 { margin: 0; padding: 0 0 8px 2px; font-size: 15px; font-weight: 650; }
 #month-start p { font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
 .month-apps { display: grid; grid-template-columns: repeat(3, auto) minmax(0, 1fr); column-gap: 12px; margin: 0; padding: 0; list-style: none; }
-.month-apps li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; padding: 11px 16px; font-size: 14px; line-height: 21px; }
+.month-apps li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; padding: 8px 16px; font-size: 13.5px; line-height: 21px; }
 .month-apps li + li { border-top: 1px solid var(--hairline); }
 .month-apps strong { font-weight: 650; font-variant-numeric: lining-nums tabular-nums; text-align: right; }
 /* The strokes of the voice on the card, laid down. The whole width is every dictation. */
@@ -64,12 +66,11 @@
 .account-notice button { flex: none; }
 
 .pass[data-tone="empty"] :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: var(--faint); }
-.account-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: -8px 2px 18px; }
-.account-foot .hint { margin: 0; }
-#account-checked { order: 1; flex-basis: 100%; }
+.account-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: -4px 2px 0; }
+#account-offline { margin: 0; font-size: 13.5px; font-weight: 550; }
 #account-offline[data-tone="warn"] { color: var(--amber); }
 #sign-out-ask { margin-left: auto; }
-#sign-out-answer { display: flex; align-items: flex-start; gap: 8px; margin: -8px 2px 18px; }
+#sign-out-answer { display: flex; align-items: flex-start; gap: 8px; margin: -4px 2px 0; }
 #sign-out-answer .hint { flex: 1; margin: 0; }
 #sign-out-answer strong { display: block; color: var(--ink); font-weight: 600; }
 

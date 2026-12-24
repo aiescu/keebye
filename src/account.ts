@@ -79,6 +79,7 @@ export function planFromAuth(auth: AccountAuth, pro: boolean): AccountPlan {
 const day = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" }).format(ms);
 /** For a day so near that its year goes without saying. */
 const nearDay = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(ms);
+const clock = (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(ms);
 const moment = (ms: number) => new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }).format(ms);
 
 function priceText({ plan, price }: AccountPlan): string {
@@ -108,7 +109,7 @@ export function passWords(plan: AccountPlan): PassWords {
   // A check that is due soon is more urgent, and `offlineWords` asks for it.
   const note = plan.answered !== false || plan.check === "soon" ? ""
     : plan.details_from_ms === null ? "Price and next date appear once Keebye reaches its server."
-    : `Price and date are from ${day(plan.details_from_ms)}.`;
+    : `Keebye could not reach its server. Price and date above are from ${day(plan.details_from_ms)}.`;
   if (plan.status === "ends") return say(date ? "Ends on" : "", date || "Ending soon", "Then you are on Free. Dictation stays.", note);
   if (plan.status === "trial") return say(date ? "First payment on" : "", date || "Trial", price, note);
   if (plan.plan === "lifetime") return say("", "No end date", price || "Paid once.", note);
@@ -125,6 +126,25 @@ export function offlineWords(plan: AccountPlan): string {
   if (pro === null) return signIn === null ? "" : `Dictation works offline until ${nearDay(signIn)}.`;
   const until = Math.min(pro, signIn ?? pro);
   return plan.check === "soon" ? `Connect to the internet before ${moment(until)} to keep Pro.` : `Pro works offline until ${nearDay(until)}.`;
+}
+
+/** Under it: what is known of the plan, and that nobody has to keep it known. */
+export function checkedWords(plan: AccountPlan, now: number): string {
+  if (!pays(plan) || plan.check === "needed" || plan.verified_at_ms === null) return "Your sign-in renews itself while you are online.";
+  const { note } = passWords(plan), checked = plan.verified_at_ms;
+  if (note) return note;
+  const today = new Date(checked).toDateString() === new Date(now).toDateString();
+  return `Checked ${today ? `today at ${clock(checked)}` : `on ${nearDay(checked)}`}. Keebye does this by itself while you are online.`;
+}
+
+/** What `history_stats` tells besides its numbers. */
+export interface HistoryState { recording_enabled: boolean; problem: string | null }
+/** What stays on this computer, and what does not. */
+export function keptWords(plan: AccountPlan, history: HistoryState | null): string {
+  if (history?.problem) return "Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.";
+  const chats = pays(plan) ? " and your chats with Kee" : "";
+  if (history?.recording_enabled === false) return `Your dictionary${chats}. New dictations are not saved, because history is off.`;
+  return `Your dictations for 30 days${chats ? `, your dictionary${chats}` : " and your dictionary"}. Keebye’s server holds your name, email and plan, and none of these.`;
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */
@@ -156,6 +176,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let known: AccountPlan | null = null;
   let knownFor: number | undefined;
   let asking = false;
+  let history: HistoryState | null = null;
+  /** What came of a check that was asked for here, until the page is opened again. */
+  let said: string | null = null;
 
   const draw = () => {
     const plan = known;
@@ -170,7 +193,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     line("account-when", words.when);
     write(byId("account-until"), words.until);
     line("account-more", words.more);
-    line("account-note", words.note);
+    line("account-note", "");
     show("sign-in", plan.action === "sign_in");
     show("upgrade", plan.action === "upgrade");
     show("manage-plan", plan.action === "manage");
@@ -180,9 +203,13 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-words", auth.authenticated);
     if (!auth.authenticated) { silence(); show("account-month", false); }
 
-    line("account-offline", offline);
+    show("account-computer", auth.authenticated);
+    show("offline-row", offline !== "");
+    write(byId("account-offline"), offline);
     byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
-    show("pro-check", pays(plan) && offline !== "" && plan.action !== "check_plan");
+    write(byId("account-checked"), said ?? checkedWords(plan, Date.now()));
+    show("pro-check", pays(plan) && plan.action !== "check_plan");
+    write(byId("account-kept"), keptWords(plan, history));
 
     show("sign-out-ask", auth.authenticated);
     if (!auth.authenticated) askToLeave(false);
@@ -222,16 +249,17 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const count = async () => {
     const request = ++counts;
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
-    const history = enough(stats) ? null
-      : await invoke<{ recording_enabled?: boolean; problem?: string | null } | null>("history_stats").catch(() => null);
+    const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
     const apps = enough(stats) ? await countApps().catch(() => null) : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
-    write(byId("account-words"), wordsText(stats, history?.recording_enabled !== false));
+    history = state;
+    draw();
+    write(byId("account-words"), wordsText(stats, state?.recording_enabled !== false));
     const days = (stats?.days ?? []).slice(-HEAT_DAYS).map(entry => entry.words);
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
     // Where nothing is saved there is nothing to look forward to.
-    const starts = history?.recording_enabled === true && !history.problem;
+    const starts = state?.recording_enabled === true && !state.problem;
     if (stats && enough(stats)) renderMonth(stats, apps); else if (stats) renderStart(stats.dictations_total);
     show("account-month", enough(stats) || !!stats && starts);
   };
@@ -262,15 +290,14 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const check = async (button: HTMLButtonElement) => {
     if (button.getAttribute("aria-busy") === "true") return;
     button.setAttribute("aria-busy", "true");
-    write(byId("account-checked"), "Checking your plan…");
-    byId("account-checked").hidden = false;
-    let said: string;
+    said = "Checking your plan…";
+    draw();
     try {
       said = await refresh() && known?.check === "fine" && known.answered !== false ? "Checked just now."
         : "Keebye could not reach its server. Check your connection and try again.";
     } catch (error) { said = `Could not check your plan: ${uiError(error)}`; }
     button.removeAttribute("aria-busy");
-    write(byId("account-checked"), said);
+    draw();
   };
 
   return {
@@ -280,7 +307,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       const first = planFromAuth(next, pro);
       // Keep the details of the same sign-in, unless its plan has changed.
       if (!same || !known || pays(known) !== pays(first) || (known.status === "paused") !== (first.status === "paused")) { known = first; knownFor = next.session_revision; }
-      if (!same) line("account-checked", "");
+      if (!same) said = null;
       draw();
       if (next.authenticated) void read();
       if (!same) countShown();
@@ -294,14 +321,14 @@ export function createAccount(report: (message: string) => void, reload: () => v
       write(byId("account-plan"), "Account");
       write(byId("account-until"), "No answer");
       line("account-note", `Could not read your account: ${uiError(error)}`);
-      for (const id of ["account-name", "account-email", "account-when", "account-more", "account-checked", "account-offline"]) line(id, "");
+      for (const id of ["account-name", "account-email", "account-when", "account-more"]) line(id, "");
       silence();
       askToLeave(false);
-      for (const id of ["account-month", "account-words", "pro-check", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
+      for (const id of ["account-month", "account-computer", "account-words", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },
-    opened() { void count(); void refresh().catch(() => { /* What is known stays on the page. */ }); askToLeave(false); },
+    opened() { said = null; draw(); void count(); void refresh().catch(() => { /* What is known stays on the page. */ }); askToLeave(false); },
     paymentDue: next => !!known && known.action === "update_payment" && knownFor === next.session_revision && next.authenticated,
     wire() {
       silence();

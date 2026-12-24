@@ -488,9 +488,14 @@
             <ol id="month-apps" class="today-card month-apps" aria-label="The apps you dictate into most"></ol>
             <p id="month-note" class="today-note"></p>
           </section>
+          <section id="account-computer" class="account-part" aria-labelledby="account-computer-title" hidden>
+            <h2 id="account-computer-title">This computer</h2>
+            <div class="group-list">
+              <div id="offline-row" class="set-row"><div class="set-copy"><p id="account-offline"></p><p id="account-checked" class="hint" role="status"></p></div><button id="pro-check" type="button" class="pill-button" hidden data-hover="Asks the server for your plan now">Check now</button></div>
+              <div class="set-row"><div class="set-copy"><span class="set-label">What is saved here</span><p id="account-kept" class="hint"></p></div><button type="button" class="pill-button" data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div>
+            </div>
+          </section>
           <div class="account-foot">
-            <p id="account-offline" class="hint" hidden></p><button id="pro-check" type="button" class="quiet" hidden data-hover="Asks the server for your plan now">Check now</button>
-            <p id="account-checked" class="hint" role="status" hidden></p>
             <button id="sign-out-ask" type="button" class="quiet" hidden data-hover="Asks once more before it signs you out">Sign out…</button>
           </div>
           <div id="sign-out-answer" role="group" aria-label="Sign out now?" aria-describedby="sign-out-lost" hidden>

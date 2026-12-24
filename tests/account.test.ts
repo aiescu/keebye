@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createAccount, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
+import { createAccount, checkedWords, keptWords, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
 import type { InsightsStats } from "../src/insights";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn(), listen: vi.fn() }));
@@ -42,7 +42,7 @@ test("without an answer of the service the page says which details are missing o
   expect(passWords(plan()).note).toBe("");
   expect(passWords(plan({ answered: null, details_from_ms: null })).note).toBe("");
   expect(passWords(plan({ answered: false, details_from_ms: null, date_ms: null, price: null })).note).toBe("Price and next date appear once Keebye reaches its server.");
-  expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note).toBe(`Price and date are from ${day(NOW - 3 * DAY)}.`);
+  expect(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note).toBe(`Keebye could not reach its server. Price and date above are from ${day(NOW - 3 * DAY)}.`);
   // Pro is about to pause: the line for offline use says so, and an old price can wait.
   expect(passWords(plan({ answered: false, check: "soon" })).note).toBe("");
   // Free has neither a price nor a date to wait for.
@@ -62,6 +62,30 @@ test("one line says how long it works offline, by the clock that ends first", ()
   }
   expect(offlineWords(plan({ pro_until_ms: null, signed_in_until_ms: null }))).toBe("");
   expect(offlineWords(free({ plan: "signed_out", action: "sign_in" }))).toBe("");
+});
+
+test("under it stands when the plan was checked, and that nobody has to do it", () => {
+  const time = (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(ms);
+  const near = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(ms);
+  const self = "Keebye does this by itself while you are online.";
+  expect(checkedWords(plan(), NOW)).toBe(`Checked today at ${time(NOW)}. ${self}`);
+  expect(checkedWords(plan({ verified_at_ms: NOW - 2 * DAY }), NOW)).toBe(`Checked on ${near(NOW - 2 * DAY)}. ${self}`);
+  // What is missing on the card is more important than when that was.
+  expect(checkedWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY }), NOW)).toBe(passWords(plan({ answered: false, details_from_ms: NOW - 3 * DAY })).note);
+  for (const state of [free(), plan({ verified_at_ms: null }), plan({ status: "paused", check: "needed", action: "check_plan" })]) {
+    expect(checkedWords(state, NOW)).toBe("Your sign-in renews itself while you are online.");
+  }
+});
+
+test("one line says what is kept on this computer and what is not, as far as it is true", () => {
+  const server = "Keebye’s server holds your name, email and plan, and none of these.";
+  expect(keptWords(plan(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days, your dictionary and your chats with Kee. ${server}`);
+  // Kee needs Pro.
+  expect(keptWords(free(), { recording_enabled: true, problem: null })).toBe(`Your dictations for 30 days and your dictionary. ${server}`);
+  expect(keptWords(free(), null)).toBe(`Your dictations for 30 days and your dictionary. ${server}`);
+  expect(keptWords(plan(), { recording_enabled: false, problem: null })).toBe("Your dictionary and your chats with Kee. New dictations are not saved, because history is off.");
+  expect(keptWords(free(), { recording_enabled: false, problem: null })).toBe("Your dictionary. New dictations are not saved, because history is off.");
+  expect(keptWords(plan(), { recording_enabled: true, problem: "The key is gone." })).toBe("Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.");
 });
 
 test("an answer of a later version is read as far as it is understood", () => {
@@ -155,7 +179,7 @@ test("details of one account never appear on the page of another", async () => {
   account.render({ authenticated: false, session_revision: 6, user: null }, false); await settle();
   expect(el("account-pass").textContent).not.toContain("grace");
   expect(buttons()).toEqual(["Sign in…"]);
-  for (const id of ["sign-out-ask", "account-offline", "account-words", "upgrade-card"]) expect(el(id).hidden, id).toBe(true);
+  for (const id of ["sign-out-ask", "account-computer", "account-words", "upgrade-card"]) expect(el(id).hidden, id).toBe(true);
 });
 
 test("a paused Pro says why, checks when asked and says what came of it", async () => {
@@ -177,10 +201,11 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   expect(buttons()).toEqual(["Manage plan"]);
 });
 
-test("Check now stands next to the line for offline use, for Pro only", async () => {
+test("Check now stands in the row for offline use, for Pro only", async () => {
   const account = page();
   account.render(ada, true); await settle();
-  expect(el("account-offline").nextElementSibling).toBe(el("pro-check"));
+  expect(el("offline-row").contains(el("pro-check")) && el("offline-row").contains(el("account-offline"))).toBe(true);
+  expect(el("account-checked").textContent).toMatch(/^Checked .* Keebye does this by itself while you are online\.$/);
   expect(el("account-offline").textContent).toMatch(/^Pro works offline until/);
   expect(el("pro-check").hidden).toBe(false);
   el("pro-check").click(); await settle();
@@ -195,6 +220,23 @@ test("Check now stands next to the line for offline use, for Pro only", async ()
   expect(el("account-offline").textContent).toMatch(/^Dictation works offline until/);
   expect(el("account-offline").dataset.tone).toBe("");
   expect(el("pro-check").hidden).toBe(true);
+  expect(el("account-checked").textContent).toBe("Your sign-in renews itself while you are online.");
+  // Nothing is known about how long: then there is no such row.
+  replies.account_plan_now = () => free({ signed_in_until_ms: null });
+  account.render({ ...ada, session_revision: 7 }, false); await settle();
+  expect(el("offline-row").hidden).toBe(true);
+});
+
+test("the page says what is saved here and leads to the setting for it", async () => {
+  replies.history_stats = () => ({ recording_enabled: false, problem: null });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect(el("account-computer").hidden).toBe(false);
+  expect(el("account-kept").textContent).toMatch(/history is off\.$/);
+  const way = el("account-kept").closest(".set-row")!.querySelector("button")!;
+  expect([way.textContent, way.dataset.navigate, way.dataset.focus]).toEqual(["History settings", "settings", "history-enabled"]);
+  account.render({ authenticated: false, session_revision: 5, user: null }, false); await settle();
+  expect(el("account-computer").hidden).toBe(true);
 });
 
 test("signing out says what is lost and asks once", async () => {
