@@ -461,8 +461,9 @@ pub async fn agent_options(
     access: Access,
     keep_going: bool,
 ) -> Result<Row, String> {
-    admit_work(&app, &webview)?;
-    away(app, move |desk| desk.options(&id, access, keep_going)).await
+    admit(&webview)?;
+    let more = admit_work(&app, &webview).map(|_| ());
+    away(app, move |desk| desk.options(&id, access, keep_going, more)).await
 }
 
 #[tauri::command]

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use keebye_core::account::PRO_PAUSED;
 use keebye_core::agent::Access;
 use keebye_core::chat::record::{Folder, Row};
 use keebye_core::chat::standing::{Cut, State};
@@ -371,21 +372,49 @@ fn a_chat_at_its_limit_waits_only_when_the_person_wants_it() {
     let stopped = settled(&desk, &id);
     assert_eq!((stopped.state, stopped.retry_at), (State::Limit, None));
     assert_eq!(buttons(&desk, &id), [Action::KeepGoing, Action::OtherAgent]);
-    let waiting = desk.options(&id, Access::Read, true).unwrap();
+    let waiting = desk.options(&id, Access::Read, true, Ok(())).unwrap();
     assert_eq!(waiting.state, State::Limit);
     assert!(waiting
         .retry_at
         .is_some_and(|at| at.starts_with("2030-03-17")));
     assert_eq!(desk.at_work(), 1);
     // It can be called off, and wanted again.
-    let off = desk.options(&id, Access::Read, false).unwrap();
+    let off = desk.options(&id, Access::Read, false, Ok(())).unwrap();
     assert_eq!((off.retry_at, desk.at_work()), (None, 0));
-    desk.options(&id, Access::Read, true).unwrap();
+    desk.options(&id, Access::Read, true, Ok(())).unwrap();
     stage.time_passes();
     until("goes on", || row(&desk, &id).state == State::Ready);
     assert!(stage.clock.load(Ordering::SeqCst) >= RESET);
     assert!(stage.read("resume-stdin").contains("where you left off"));
     assert_eq!(row(&desk, &id).retry_at, None);
+}
+
+#[test]
+fn without_pro_a_chat_may_still_be_held_back() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("limit-once");
+    let message = Message {
+        access: Access::Edit,
+        keep_going: true,
+        ..stage.message("Read all of it")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    stage.may(Permit::Paused);
+    let refused = || Err(PRO_PAUSED.to_owned());
+    let set = |access, keep_going| desk.options(&id, access, keep_going, refused());
+    let less = set(Access::Read, true).unwrap();
+    assert_eq!((less.access, less.keep_going), (Access::Read, true));
+    let less = set(Access::Read, false).unwrap();
+    assert_eq!((less.keep_going, less.retry_at), (false, None));
+    assert_eq!(desk.at_work(), 0);
+    // Nothing that lets it do more.
+    for (access, keep_going) in [(Access::Edit, false), (Access::Read, true)] {
+        assert_eq!(set(access, keep_going), Err(PRO_PAUSED.into()));
+    }
+    let kept = row(&desk, &id);
+    assert_eq!((kept.access, kept.keep_going), (Access::Read, false));
 }
 
 #[test]
@@ -787,7 +816,6 @@ fn the_page_gets_a_chat_in_one_piece() {
 #[test]
 fn whoever_cannot_chat_hears_why_and_the_page_need_not_read_it() {
     use super::{blocked_by, NOT_CHECKED};
-    use keebye_core::account::PRO_PAUSED;
     let sent = |signed_in, open, has_pro, refusal| {
         serde_json::to_value(blocked_by(signed_in, open, has_pro, refusal)).unwrap()
     };

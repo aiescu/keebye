@@ -737,12 +737,14 @@ impl Desk {
     }
 
     /// What counts from the next message on. Waiting for a limit begins or ends
-    /// at once.
+    /// at once. `more` says whether the chat may be let do more than now. Less
+    /// is always possible.
     pub fn options(
         self: &Arc<Self>,
         id: &str,
         access: Access,
         keep_going: bool,
+        more: Result<(), String>,
     ) -> Result<Row, String> {
         let (name, works) = self.open(|inner, _| {
             let works = inner.find(id).ok_or(GONE)?.head.row.works;
@@ -750,7 +752,11 @@ impl Desk {
         })?;
         let other = self.around.program(works.other()).is_some();
         let (row, waited, until) = self.open_chat(id, |chat, now| {
-            let turned = chat.head.row.keep_going != keep_going;
+            let row = &chat.head.row;
+            let turned = row.keep_going != keep_going;
+            if turned && keep_going || access == Access::Edit && row.access == Access::Read {
+                more?;
+            }
             chat.allow(access, keep_going);
             let (mut waited, mut until) = (None, None);
             let waits = chat.work.as_ref().is_some_and(|work| work.waits);
