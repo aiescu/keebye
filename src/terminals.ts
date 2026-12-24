@@ -1,6 +1,7 @@
-// The Factory: a list of every run and its panes side by side, up to nine
-// terminals and the tasks in the background. The programs run in the app and
-// outlive this window. This page shows them and passes on keys.
+// The Factory: the chats with Kee, and behind them the panes side by side, up
+// to nine terminals and the tasks in the background. A list at the left has all
+// of them. The programs run in the app and outlive this window. This page shows
+// them and passes on keys.
 
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -8,13 +9,14 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { calls, type Agents, type Size } from "./terminal-calls";
 import { describe, el, hover, keys, make, popMenu, showDialog, symbol, wireDialog, write } from "./terminal-dom";
 import { besides, gridFor, layoutChoices, MOST, neighbour, roomFor, visibleRange, type Direction, type Place } from "./terminal-layout";
-import { wireEmpty } from "./terminal-empty";
 import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
 import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
+import { wireKee } from "./chat";
+import { chatCalls } from "./chat-calls";
 import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
@@ -37,6 +39,8 @@ const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const VIEW = "keebye.terminals.view";
 /** The tasks that have a pane, and the finished ones whose pane was closed. */
 const OPEN = "keebye.factory.tasks", SEEN = "keebye.factory.seen";
+/** What was in front: "panes", "kee" for the first page, or the ID of a chat. */
+const FRONT = "keebye.factory.front";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
 const recall = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 
@@ -46,6 +50,13 @@ const panes: Pane[] = [], taskPanes: TaskPane[] = [];
 const tiles = (): Tile[] => [...panes, ...taskPanes];
 /** The key of its row in the list. */
 const keyOf = (tile: Tile | null): string | null => tile instanceof TaskPane ? tile.key : tile?.terminal ? "terminal:" + tile.terminal.id : null;
+/** What was in front when the page before this one closed. */
+const lastFront = recall(FRONT) ?? "panes";
+/** Whether the panes are in front, or Kee. Without a pane it is always Kee. */
+let panesFirst = lastFront === "panes";
+const keeInFront = (): boolean => !panesFirst || !tiles().length;
+/** Nobody is moved to a pane that comes late once they have started to work. */
+let touched = false;
 /** What the list shows now. */
 let runs: Run[] = [];
 /** The pane that has, or last had, the keyboard. */
@@ -74,6 +85,14 @@ let hinted = false;
 // --- What the panes ask of the window ----------------------------------------
 
 const tellFocus = inTurn<string | null>(id => calls.focus(id), (_, last) => last);
+/** Which chat the app knows to be in front of the person. It sends no notice about that one. */
+let toldChat: string | null = null;
+function tellFront(): void {
+  const chat = keeInFront() && !el("kee").hidden && document.hasFocus() ? kee.chat() : null;
+  if (chat === toldChat) return;
+  toldChat = chat;
+  if (chat || !typing) tellFocus(chat);
+}
 
 const owner: PaneOwner = {
   entered(pane) { if (current !== pane) { current = pane; layout(); } },
@@ -119,7 +138,7 @@ function removeTile(tile: Tile, take: () => void): void {
   if (current === tile) current = left[Math.min(index, left.length - 1)] ?? null;
   if (shown >= left.length) shown = 0;
   layout();
-  if (held) (current ?? (el("term-empty").hidden ? el("new-open") : empty)).focus();
+  if (held) (keeInFront() ? kee : current ?? el("new-open")).focus();
 }
 
 // --- The grid ----------------------------------------------------------------
@@ -152,8 +171,8 @@ function layout(): void {
 const NEW_HINT = `A terminal or a task in the background (${keys("T")})`;
 const spare = make("button", "pane-spare");
 spare.type = "button";
-spare.append(symbol("add"), make("span", "", "New"));
-describe(spare, "New", NEW_HINT);
+spare.append(symbol("add"), make("span", "", "New terminal"));
+describe(spare, "New terminal", NEW_HINT);
 spare.onclick = () => sheet.show();
 
 /** Five panes in a grid of six leave a hole, which offers the next one. */
@@ -176,6 +195,7 @@ function enlarge(pane: Tile): void {
 }
 
 function show(pane: Tile): void {
+  panesFirst = true;
   current = pane;
   layout();
   pane.focus();
@@ -188,6 +208,8 @@ const list = wireList(el("runs-list"), { open: run => { showList(false); openRun
 const news = new Map<string, News>();
 
 function hear(one: News): void {
+  // A chat says how it stands itself (chat.ts).
+  if (one.kind === "chat") return;
   news.set(`${one.kind}:${one.id}`, one);
   panes.find(pane => pane.terminal?.id === one.id)?.refresh();
 }
@@ -204,12 +226,15 @@ async function loadNews(): Promise<void> {
 function drawList(): void {
   const now = Date.now(), order = tiles().map(keyOf), draft = tasks.draftRun();
   runs = [
+    ...kee.runs(),
     ...panes.flatMap(pane => pane.terminal && pane.status !== "starting" ? [terminalRun(pane.terminal, now, news.get(keyOf(pane)!))] : []),
     ...(draft ? [draft] : []),
     ...tasks.runs(now, news, seenBefore),
   ].map(run => { const at = order.indexOf(run.key); return at < 0 || at >= 9 ? run : { ...run, keys: keys(String(at + 1)) }; });
   el("runs").hidden = el("list-open").hidden = !runs.length && el("tasks-message").hidden && el("open-runs").hidden;
-  list.draw(runs, keyOf(current));
+  const chat = kee.chat();
+  if (keeInFront() && !chat) el("chat-new").setAttribute("aria-current", "true"); else el("chat-new").removeAttribute("aria-current");
+  list.draw(runs, !keeInFront() ? keyOf(current) : chat && "chat:" + chat);
 }
 
 /** In a small window the list lies over the panes while it is asked for. */
@@ -223,7 +248,7 @@ function showList(on: boolean): void {
 /** Small pictures of the layouts that would change something. */
 function drawChoices(): void {
   const box = el("term-layout"), most = Math.min(tiles().length, room());
-  const choices = most > 1 ? [...layoutChoices(most), 0] : [];
+  const choices = most > 1 && !keeInFront() ? [...layoutChoices(most), 0] : [];
   box.hidden = choices.length < 2;
   const drawn = choices.join() + "/" + most;
   if (box.dataset.drawn !== drawn) {
@@ -274,14 +299,14 @@ function drawBar(): void {
   button.hidden = !waiting;
   write(button, waiting === 1 ? "1 needs you" : waiting + " need you");
   voice.refresh();
-  el("send-open").hidden = panes.filter(pane => pane.agent !== "shell").length < 2;
+  el("send-open").hidden = keeInFront() || panes.filter(pane => pane.agent !== "shell").length < 2;
   const full = panes.length >= MOST && !tasks.allowed();
   el<HTMLButtonElement>("new-open").disabled = full;
   el("new-open").hidden = !tiles().length && !!offered().agents.blocked;
   hover(el("new-open"), full ? `${MOST} terminals are open, which is the most at once` : NEW_HINT);
   // Not into the terminal: a Return meant for the button would send what stands in its prompt.
   if (held && button.hidden) barStart().focus();
-  drawEmpty();
+  drawFront();
 }
 
 /** Where the keyboard enters the bar. With nine terminals open there may be nothing new to open. */
@@ -289,17 +314,25 @@ const barStart = () => ["new-open", "send-open", "window-close"].map(id => el<HT
 
 /** From one run that waits for the person to the next. */
 function nextNeedy(): void {
-  const waiting = runs.filter(run => run.state === "needs_you"), at = waiting.findIndex(run => run.key === keyOf(current));
+  const front = keeInFront() ? "chat:" + kee.chat() : keyOf(current);
+  const waiting = runs.filter(run => run.state === "needs_you"), at = waiting.findIndex(run => run.key === front);
   const next = waiting[(at + 1) % waiting.length];
   if (next) openRun(next);
 }
 
-function drawEmpty(): void {
-  const none = !tiles().length, on = listed && offer !== null && none;
-  el("term-empty").hidden = !on;
-  el("term-grid").hidden = none;
-  if (on) empty.draw();
-  // Beside panes, the runs that were open are the first row of the list. Without a pane they stand in the middle.
+/** Kee or the panes. Until all has been read, neither. */
+function drawFront(): void {
+  const none = !tiles().length, front = keeInFront(), on = front && listed && offer !== null && kee.ready();
+  el("kee").hidden = !on;
+  el("term-grid").hidden = front;
+  if (on) {
+    // From here on no pane that comes late takes its place.
+    if (touched) panesFirst = false;
+    kee.draw();
+  }
+  if (on || !front) remember(FRONT, front ? kee.chat() ?? "kee" : "panes");
+  tellFront();
+  // Beside panes, the runs that were open are the first row of the list. Without a pane they stand on the page of Kee.
   const were = left.title(), button = el("empty-open");
   button.hidden = !were || !!offered().agents.blocked;
   write(button, were);
@@ -326,8 +359,6 @@ function notice(text: string, brief = false): void {
 /** Panes of the page before this one, until their tasks are known. */
 const expected = new Set((recall(OPEN) ?? "").split(" ").filter(Boolean));
 const [lastUsed = "", ...lastLooks] = (recall(VIEW) ?? "").split(" ");
-/** Nobody is moved to a pane that comes late once they have started to work. */
-let touched = false;
 for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, () => { touched = true; }, { once: true, capture: true });
 
 const seen = new Set((recall(SEEN) ?? "").split(" ").filter(Boolean));
@@ -371,7 +402,15 @@ function removeTask(pane: TaskPane): void {
 }
 
 function openRun(run: Pick<Run, "key">): void {
+  if (run.key.startsWith("chat:")) return openChat(run.key.slice("chat:".length));
   show(tiles().find(tile => keyOf(tile) === run.key) ?? addTask(run.key));
+}
+
+function openChat(id: string | null): void {
+  panesFirst = false;
+  if (id) kee.open(id); else kee.start();
+  layout();
+  kee.focus();
 }
 
 /** The tasks or the draft are not what they were. */
@@ -379,7 +418,7 @@ function tasksChanged(): void {
   drawList();
   for (const run of runs) if (expected.has(run.key)) {
     const pane = addTask(run.key);
-    if (run.key === lastUsed && !touched) { restoreLooks(); show(pane); }
+    if (run.key === lastUsed && !touched && panesFirst) { restoreLooks(); show(pane); }
     else layout();
   }
   for (const pane of [...taskPanes]) {
@@ -391,10 +430,10 @@ function tasksChanged(): void {
 }
 
 const heard = new Map<string, RunState>();
-/** Say it when a task wants something or is done. A terminal says so itself. */
+/** Say it when a task or a chat wants something or is done. A terminal says so itself, and so does the chat in front. */
 function announceTasks(): void {
   for (const { key, id, kind, name, project, state } of runs) {
-    if (kind !== "task" || id === "draft") continue;
+    if (kind === "terminal" || id === "draft" || keeInFront() && id === kee.chat()) continue;
     const last = heard.get(key);
     heard.set(key, state);
     if (last && last !== state && (state === "needs_you" || state === "ready")) write(el("term-announce"), `${name}${project && " in " + project} ${state === "ready" ? "is ready" : "needs you"}`);
@@ -413,6 +452,7 @@ async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<str
   opening++;
   const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder"));
   current = made[0];
+  panesFirst = true;
   layout();
   for (const pane of made) pane.view.fit();
   let done = 0, problem = "", quiet = "";
@@ -576,6 +616,7 @@ async function loadOffer(): Promise<void> {
     readTalk(),
   ]);
   offer = { agents, projects, talk };
+  await kee.load();
   drawBar();
   sheet.refresh();
 }
@@ -593,6 +634,7 @@ function tick(): void {
   for (const pane of said.keys()) if (!panes.includes(pane)) said.delete(pane);
   tasksChanged();
   announceTasks();
+  kee.tick(now);
   plan?.panel.update();
   sender.refresh();
 }
@@ -602,7 +644,7 @@ function tick(): void {
 const ARROWS: Record<string, Direction> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
 function move(direction: Direction): void {
-  if (!current) return;
+  if (!current || keeInFront()) return;
   const all = tiles(), index = all.indexOf(current), next = range[0] + neighbour(places.slice(0, range[1] - range[0]), index - range[0], direction);
   // At the edge of a page the neighbour is on the next one.
   const target = next !== index ? next : range[1] - range[0] < all.length ? index + (direction === "left" || direction === "up" ? -1 : 1) : index;
@@ -611,6 +653,7 @@ function move(direction: Direction): void {
 
 /** Pane, its header, the bar, and back: the way out for someone without a mouse, since Tab belongs to the program. */
 function cycle(back: boolean): void {
+  if (keeInFront()) return el("term-bar").contains(document.activeElement) ? kee.focus() : barStart().focus();
   const stops = [() => current?.focus(), () => current?.focusHeader(), () => barStart().focus()];
   const at = el("term-bar").contains(document.activeElement) ? 2 : current?.body.contains(document.activeElement) ? 0 : current?.root.contains(document.activeElement) ? 1 : 2;
   stops[(at + (back ? 2 : 1)) % 3]();
@@ -626,11 +669,14 @@ function shortcut(event: KeyboardEvent): (() => void) | null {
   // The usual key, or the one without a use in a terminal: on Windows Alt+Left and Ctrl+[ belong to the programs.
   if (isWindows() ? event.shiftKey && isKey(event, "b", "KeyB") : !event.shiftKey && isKey(event, "[", "BracketLeft")) return back;
   if (event.shiftKey) {
-    if (event.key === "Enter") return () => { if (current) enlarge(current); };
+    if (event.key === "Enter") return () => { if (current && !keeInFront()) enlarge(current); };
+    // On Windows Ctrl+N belongs to the programs.
+    if (isWindows() && isKey(event, "n", "KeyN")) return newChat;
     // In a text field these keys select. A terminal has no use for them.
     const writes = event.target instanceof Element && event.target.closest("textarea, input") && !event.target.closest(".term-host");
     return ARROWS[event.key] && !writes ? () => move(ARROWS[event.key]) : null;
   }
+  if (!isWindows() && event.key.toLowerCase() === "n") return newChat;
   if (event.key.toLowerCase() === "t") return () => { if (!el<HTMLButtonElement>("new-open").disabled && !el("new-open").hidden) sheet.show(); };
   // The key, not the character: on a French keyboard the digits need Shift.
   const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
@@ -676,8 +722,8 @@ function wireWindow(): void {
   el("leave-form").addEventListener("submit", event => { event.preventDefault(); remember(TOLD, "yes"); void getCurrentWindow().close().catch(() => {}); });
   const focused = (on: boolean) => { document.body.dataset.windowFocused = String(on); };
   focused(document.hasFocus());
-  window.addEventListener("focus", () => { focused(true); void loadOffer(); void refreshList(); });
-  window.addEventListener("blur", () => focused(false));
+  window.addEventListener("focus", () => { focused(true); tellFront(); kee.seen(); void loadOffer(); void refreshList(); });
+  window.addEventListener("blur", () => { focused(false); tellFront(); });
   try { void getCurrentWindow().onResized(() => void sync()).catch(() => {}); } catch { /* Not in a Tauri window. */ }
   void sync();
 }
@@ -710,6 +756,7 @@ const save = wireAccount({
     if (owner === person) return;
     person = owner;
     news.clear();
+    kee.leave();
     void loadNews();
     void left.load();
   },
@@ -723,19 +770,28 @@ const sheet = wireNewSheet({
     return problem;
   },
 });
-const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), task: newTask, tasks: tasks.allowed, back, notice: text => notice(text) });
+const newChat = () => openChat(null);
+const kee = wireKee({
+  offer: offered, load: loadOffer, open: wish => open(wish, 1), openRun: key => openRun({ key }), openLink: owner.openLink, back,
+  signIn: works => open({ agent: works, project: "", projectName: "Sign in", access: "ask", prompt: "", plan: NO_PLAN }, 1, size => chatCalls.signIn(works, size)),
+  runs: () => runs, notice: text => notice(text),
+  changed: () => { drawList(); drawBar(); },
+  typing: () => voice.refresh(),
+});
 const left = wireOpenRuns({
   full: () => offered().agents.blocked ?? (panes.length >= MOST ? `${MOST} terminals are open, which is the most at once.` : ""),
   goOn: run => open({ agent: run.agent, project: "", projectName: run.projectName, access: run.access, prompt: "", plan: NO_PLAN }, 1, size => calls.goOn(run.id, size)),
   changed: () => { drawBar(); drawList(); },
   // What opened the dialog may be gone by now.
   closed: () => requestAnimationFrame(() => {
-    if (document.activeElement?.closest("[hidden]") || document.activeElement === document.body) (current ?? el("term-empty")).focus();
+    if (document.activeElement?.closest("[hidden]") || document.activeElement === document.body) (keeInFront() ? kee : current!).focus();
   }),
 });
 const sender = wireSendSheet(() => panes, text => notice(text, true));
-const voice = wireVoiceLine(el("voice-line"), () => typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.terminal.agent] : null, back);
+const voice = wireVoiceLine(el("voice-line"), () => kee.listens() ? kee.name() : typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.terminal.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
+hover(el("chat-new"), `Ask for something new (${keys("N", isWindows())})`);
+el("chat-new").onclick = () => { showList(false); newChat(); };
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);
 el("send-open").onclick = () => sender.show();
@@ -755,12 +811,12 @@ wireWindow();
 wireHover();
 wireThemeChange();
 
-/** "Open" on a notice leads to one terminal or task. */
+/** "Open" on a notice leads to one chat, terminal or task. */
 async function goToTarget(): Promise<void> {
   const id = await calls.target().catch(() => null);
   if (!id) return;
   const pane = panes.find(pane => pane.terminal?.id === id);
-  if (pane) show(pane); else tasks.find(id);
+  if (pane) show(pane); else if (id.startsWith("c-")) openChat(id); else tasks.find(id);
 }
 
 async function start(): Promise<void> {
@@ -771,6 +827,7 @@ async function start(): Promise<void> {
     listen<News>("factory-state", ({ payload }) => afterPress(() => { hear(payload); tasksChanged(); })),
     listen("terminals-quit", () => { stay(); void askToQuit(); }),
     listen("notice-open", () => void goToTarget()),
+    kee.listen(),
   ]).catch(() => notice("Keebye could not connect to the app. Reopen this window to retry."));
   void askToQuit();
   // The page before this one may have closed with the keyboard in a terminal.
@@ -780,10 +837,12 @@ async function start(): Promise<void> {
   // Someone who closed the window with a key was not told that the terminals go on.
   if (panes.some(pane => pane.terminal?.running) && !recall(TOLD)) {
     remember(TOLD, "yes");
-    notice("These terminals kept running while the window was closed. Quitting Keebye ends them.");
+    notice("Your terminals kept running while the window was closed. Quitting Keebye ends them.");
   }
-  if (current) current.focus();
-  else if (!el("term-empty").hidden) el("term-empty").focus();
+  // The chat that was open, or the first page. A person without a mouse can write at once.
+  if (!panesFirst && lastFront.startsWith("c-")) kee.open(lastFront);
+  layout();
+  if (!keeInFront()) current?.focus(); else if (!el("kee").hidden) kee.focus();
   void goToTarget();
   setInterval(() => afterPress(tick), 1000);
 }

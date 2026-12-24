@@ -1,0 +1,617 @@
+// @vitest-environment jsdom
+// The Factory opens on Kee: the first page, an open chat, and the way between
+// the chats and the terminals.
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { FakeTerminals } from "./fake-terminals";
+import { made } from "./fake-xterm";
+
+const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: new Map<string, (e: { payload: unknown }) => void>(), window: {} as Record<string, any>, openUrl: undefined as any }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: (e: { payload: unknown }) => void) => { bridge.listeners.set(name, fn); return () => {}; } }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => bridge.window }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: (url: string) => bridge.openUrl(url) }));
+vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./fake-xterm")).FakeTerm }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+
+let app: FakeTerminals, store: Map<string, string>, dispose: Array<() => void> = [];
+const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+const calls = (command: string) => app.called.filter(call => call.command === command).map(call => call.args);
+const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); await vi.advanceTimersByTimeAsync(0); };
+const click = async (target: string | HTMLElement) => { (typeof target === "string" ? $(target) : target).click(); await settle(50); };
+const named = (text: string, within: ParentNode = document) => [...within.querySelectorAll<HTMLElement>("button")].find(one => !one.closest("[hidden]") && (one.textContent === text || one.getAttribute("aria-label") === text))!;
+const press = async (key: string, more: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more });
+  (document.activeElement ?? document.body).dispatchEvent(event);
+  await settle(50);
+  return event.defaultPrevented;
+};
+const field = () => $<HTMLTextAreaElement>("#kee-input");
+const type = async (selector: string, value: string) => { const node = $<HTMLInputElement>(selector); node.value = value; node.dispatchEvent(new Event("input", { bubbles: true })); node.dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
+const say = async (text: string) => { await type("#kee-input", text); field().focus(); await press("Enter"); };
+const view = () => $("#kee").hidden ? "panes" : $("#kee").dataset.view;
+const options = (selector: string) => [...$<HTMLSelectElement>(selector).options].map(one => one.textContent);
+const hare = () => $("#kee-hello .figure").dataset.state;
+
+async function start(size: [number, number] = [1280, 800]) {
+  [window.innerWidth, window.innerHeight] = size;
+  document.documentElement.innerHTML = readFileSync("terminals.html", "utf8").replace(/^[\s\S]*?<html[^>]*>/, "");
+  vi.resetModules();
+  for (const undo of dispose) undo();
+  const added: typeof dispose = [];
+  for (const target of [window, document]) {
+    const add = target.addEventListener.bind(target);
+    vi.spyOn(target, "addEventListener").mockImplementation(((name: string, fn: EventListener, options?: boolean) => { add(name, fn, options); added.push(() => target.removeEventListener(name, fn, options)); }) as never);
+  }
+  dispose = added;
+  await import("../src/terminals");
+  await settle(50);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 24, 9, 0) });
+  made.length = 0;
+  store = new Map();
+  bridge.listeners.clear();
+  bridge.window = { close: vi.fn(async () => {}), minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), isMaximized: vi.fn(async () => false), onResized: vi.fn(async () => () => {}) };
+  bridge.openUrl = vi.fn(async () => {});
+  app = new FakeTerminals((name, payload) => bridge.listeners.get(name)?.({ payload }));
+  bridge.invoke = (command: string, args: unknown) => app.invoke(command, args);
+  vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+});
+afterEach(() => { for (const undo of dispose) undo(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+// --- The first page ----------------------------------------------------------
+
+test("the Factory opens on one question and one field, with the keyboard in it and Kee awake", async () => {
+  await start();
+  expect(view()).toBe("start");
+  expect($("#kee-title").textContent).toBe("What should get done?");
+  expect(document.activeElement).toBe(field());
+  expect(hare()).toBe("ready");
+  field().blur();
+  expect(hare()).toBe("resting");
+  // Nothing to list yet, so there is no list.
+  expect($("#runs").hidden).toBe(true);
+});
+
+test("Return sends, Shift and Return begin a new line, and an input method is left alone", async () => {
+  await start();
+  await type("#kee-input", "Why is the sky blue?");
+  expect(await press("Enter", { shiftKey: true })).toBe(false);
+  await press("Enter", { isComposing: true });
+  await press("Enter", { keyCode: 229 } as KeyboardEventInit);
+  await press("Enter", { repeat: true });
+  expect(calls("agent_send")).toEqual([]);
+  expect(await press("Enter")).toBe(true);
+  expect(calls("agent_send")).toEqual([{ id: null, text: "Why is the sky blue?", project: null, access: "read", keepGoing: false }]);
+  expect(view()).toBe("chat");
+  expect(all(".said").map(one => one.textContent)).toEqual(["Why is the sky blue?"]);
+  expect(field().value).toBe("");
+  expect(document.activeElement).toBe(field());
+  expect($(".turn .figure").dataset.state).toBe("working");
+});
+
+test("nothing is sent without words, and only once while the app has not answered", async () => {
+  await start();
+  expect($<HTMLButtonElement>("#kee-send").disabled).toBe(true);
+  await say("   ");
+  expect(calls("agent_send")).toEqual([]);
+  await type("#kee-input", "Go");
+  expect($<HTMLButtonElement>("#kee-send").disabled).toBe(false);
+  $("#kee-send").click();
+  $("#kee-send").click();
+  await settle(50);
+  expect(calls("agent_send")).toHaveLength(1);
+});
+
+test("when the app refuses, the words stay and the reason stands under them", async () => {
+  await start();
+  app.refuse.agent_send = "Three chats are at work. Wait for one of them.";
+  await say("Compare the two plans");
+  expect(view()).toBe("start");
+  expect(field().value).toBe("Compare the two plans");
+  expect($("#kee-problem").textContent).toBe("Three chats are at work. Wait for one of them.");
+  await type("#kee-input", "Compare");
+  expect($("#kee-problem").textContent).toBe("");
+});
+
+test("without a folder Kee only looks, and with one the person says whether it may change files", async () => {
+  await start();
+  expect(options("#kee-folder")).toEqual(["No folder", "keebye", "website"]);
+  expect($("#kee-folder-name").textContent).toBe("No folder");
+  expect($("#kee-access-pick").hidden).toBe(true);
+  await type("#kee-folder", "p2");
+  expect($("#kee-folder-name").textContent).toBe("website");
+  expect($("#kee-access-pick").hidden).toBe(false);
+  expect($("#kee-access-name").textContent).toBe("Only look");
+  await type("#kee-access", "edit");
+  expect($("#kee-access-name").textContent).toBe("May change files");
+  await say("Fix the footer");
+  expect(calls("agent_send")[0]).toMatchObject({ project: "p2", access: "edit" });
+  // The folder of a chat stays. What it may do there can be changed.
+  expect([$("#kee-folder-pick").hidden, $("#kee-place").hidden, $("#kee-place").textContent]).toEqual([true, false, "website"]);
+  await type("#kee-access", "read");
+  expect(calls("agent_options")).toEqual([{ id: "c-1", access: "read", keepGoing: false }]);
+});
+
+test("the next chat has the last folder again, but may only look until somebody says more", async () => {
+  await start();
+  await type("#kee-folder", "p2");
+  await type("#kee-access", "edit");
+  await say("Fix the footer");
+  await press("n", { metaKey: true });
+  expect(view()).toBe("start");
+  expect([$("#kee-folder-name").textContent, $("#kee-access-name").textContent]).toEqual(["website", "Only look"]);
+  await type("#kee-access", "edit");
+  await type("#kee-folder", "p1");
+  expect($("#kee-access-name").textContent).toBe("Only look");
+  await start();
+  expect($("#kee-folder-name").textContent).toBe("keebye");
+});
+
+test("Browse picks a folder and sends nothing yet", async () => {
+  await start();
+  await click("#kee-browse");
+  expect($("#kee-folder-name").textContent).toBe("No folder");
+  app.picked = { id: "p9", name: "notes", detail: "/Users/ada/notes" };
+  await click("#kee-browse");
+  expect($("#kee-folder-name").textContent).toBe("notes");
+  expect(document.activeElement).toBe(field());
+  expect(calls("agent_send")).toEqual([]);
+});
+
+test("without a known folder there is only the way to choose one", async () => {
+  app.projects = [];
+  await start();
+  expect($("#kee-folder-pick").hidden).toBe(true);
+  expect($("#kee-browse").textContent).toBe("Choose a folder…");
+});
+
+test("two folders with one name are told apart", async () => {
+  app.projects = [{ id: "a", name: "site", detail: "/Users/ada/site" }, { id: "b", name: "Site", detail: "/Users/ada/old/Site" }];
+  await start();
+  expect(options("#kee-folder")).toEqual(["No folder", "site (/Users/ada/site)", "Site (/Users/ada/old/Site)"]);
+});
+
+test("an example goes into the field and waits there, and with a folder the examples are about it", async () => {
+  await start();
+  const examples = () => all(".kee-example").map(one => one.textContent!);
+  expect(examples()).toHaveLength(4);
+  expect(examples()[0]).toBe("What needs me?");
+  const second = examples()[1];
+  await click(all(".kee-example")[1]);
+  expect(field().value).toBe(second);
+  expect(document.activeElement).toBe(field());
+  expect(calls("agent_send")).toEqual([]);
+  await type("#kee-folder", "p1");
+  expect(examples()[1]).toBe("Tell me in plain words what is in this folder");
+});
+
+test("What needs me? is answered at once by the page, from what goes on, and no agent starts", async () => {
+  app.kee.add([], { title: "The summer menu", state: "needs", line: "Which of the two?" });
+  await start();
+  const ask = named("What needs me?");
+  await click(ask);
+  expect(ask.getAttribute("aria-expanded")).toBe("true");
+  expect(all("#kee-report .report-line").map(one => one.textContent)).toEqual(["The summer menu needs you: Which of the two?"]);
+  app.tasksAre(app.job({ state: "done", summary: "All good.", task: "Check the links" }));
+  await settle(1100);
+  expect(all("#kee-report .report-line").map(one => one.textContent)).toEqual(["The summer menu needs you: Which of the two?", "Check the links is ready: All good."]);
+  await click(ask);
+  expect($("#kee-report").hidden).toBe(true);
+  // Typed or spoken it is the same question.
+  await say("what needs me");
+  expect([$("#kee-report").hidden, field().value]).toEqual([false, ""]);
+  expect(calls("agent_send")).toEqual([]);
+  await click(all("#kee-report .report-line")[0]);
+  expect($("#chat-title").textContent).toBe("The summer menu");
+});
+
+test("a terminal is one click away, in the folder that is chosen, and asks before it changes a file", async () => {
+  store.set("keebye.terminals.last", JSON.stringify({ agent: "codex", folder: "/Users/ada/work/website", access: "auto", keepGoing: true, repeats: 3 }));
+  await start();
+  expect($("#kee-terminals").textContent).toBe("Or open a terminal: Claude Code, Codex, Shell");
+  await type("#kee-folder", "p1");
+  await click(named("Open Codex in a terminal"));
+  expect(calls("terminals_open").map(one => one.request)).toEqual([expect.objectContaining({ agent: "codex", project: "p1", access: "ask" })]);
+  expect(calls("terminals_plan")).toEqual([]);
+  expect(view()).toBe("panes");
+  expect(document.activeElement).toBe(made[0].area);
+});
+
+test("without a folder an agent in a terminal asks for one, and a shell needs none", async () => {
+  await start();
+  await click(named("Open Claude Code in a terminal"));
+  expect([calls("terminals_choose_project").length, calls("terminals_open").length]).toEqual([1, 0]);
+  await click(named("Open Shell in a terminal"));
+  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "shell", project: "" });
+});
+
+test("only what this computer has can be opened", async () => {
+  app.agents = { claude: false, codex: true, blocked: null };
+  await start();
+  expect($("#kee-terminals").textContent).toBe("Or open a terminal: Codex, Shell");
+});
+
+test("the keyboard meets the first page in the order one reads it", async () => {
+  await start();
+  await type("#kee-folder", "p1");
+  const stops = all("#kee :is(textarea, select, button, input)").filter(one => !one.closest("[hidden]") && !(one as HTMLButtonElement).disabled).map(one => one.id || one.textContent);
+  expect(stops).toEqual(["kee-input", "kee-folder", "kee-browse", "kee-access", "kee-with", "What needs me?", "Tell me in plain words what is in this folder", "Say what changed here in the last week", "Find one thing worth fixing and explain it", "Claude Code", "Codex", "Shell"]);
+});
+
+// --- Before Kee can work --------------------------------------------------------
+
+test("with both agents and no choice yet, one question stands in the place of the field", async () => {
+  Object.assign(app.kee.setup, { works: null });
+  await start();
+  expect(view()).toBe("choose");
+  expect($("#kee-title").textContent).toBe("Which one should Kee work with?");
+  expect($("#kee-form").hidden).toBe(true);
+  expect(document.activeElement).toBe($('#kee-choose input[value="claude"]'));
+  $('#kee-choose input[value="codex"]').click();
+  await click(named("Continue"));
+  expect(calls("agent_choose")).toEqual([{ works: "codex" }]);
+  expect(view()).toBe("start");
+  expect($("#kee-with").textContent).toBe("with Codex");
+  expect(document.activeElement).toBe(field());
+});
+
+test("with one agent there is nothing to ask", async () => {
+  Object.assign(app.kee.setup, { works: null, found: ["codex"] });
+  await start();
+  expect([view(), $("#kee-with").textContent]).toEqual(["start", "with Codex"]);
+});
+
+test("without an agent the page says how to get one, and looks again when asked", async () => {
+  Object.assign(app.kee.setup, { works: null, found: [] });
+  app.agents = { claude: false, codex: false, blocked: null };
+  await start();
+  expect(view()).toBe("none");
+  expect($("#kee-title").textContent).toBe("Kee works with Claude Code or Codex");
+  await click(named("Get Claude Code"));
+  await click(named("Get Codex"));
+  expect(bridge.openUrl.mock.calls).toEqual([["https://claude.com/product/claude-code"], ["https://openai.com/codex/"]]);
+  expect($("#kee-terminals").textContent).toBe("Or open a terminal: Shell");
+  app.kee.setup.found = ["codex"];
+  await click(named("Check again"));
+  expect(view()).toBe("start");
+});
+
+test("without Pro the page says what the Factory is and leads to the plans", async () => {
+  const [, blocked] = readFileSync("src-tauri/src/factory_terminals.rs", "utf8").match(/NEED_PRO: &str = "(.+)"/)!;
+  app.kee.setup.blocked = app.agents.blocked = blocked;
+  await start();
+  expect($("#kee-title").textContent).toBe("The Factory is part of Pro");
+  expect($("#kee-text").textContent).toContain("up to nine");
+  expect([$("#kee-form").hidden, $("#kee-terminals").textContent, $("#new-open").hidden]).toEqual([true, "", true]);
+  await press("t", { metaKey: true });
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  await click(named("See plans"));
+  expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
+  app.refuse.auth_open_site = "no browser";
+  await click(named("See plans"));
+  expect($("#term-notice-text").textContent).toBe("Could not open Pro: no browser");
+  app.kee.setup.blocked = app.agents.blocked = null;
+  await click(named("Check again"));
+  expect([view(), $("#new-open").hidden]).toEqual(["start", false]);
+});
+
+test("signed out, the chats are gone from the page and it leads back to Keebye", async () => {
+  app.kee.add([{ kind: "you", text: "Secret" }], { title: "Secret plans" });
+  await start();
+  await click(".run[data-kind=chat]");
+  expect($("#chat-title").textContent).toBe("Secret plans");
+  await type("#kee-input", "Not sent yet");
+  app.kee.setup.blocked = app.agents.blocked = "Sign in to Keebye first.";
+  app.auth = { authenticated: false, session_revision: 2 };
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  expect(view()).toBe("blocked");
+  expect($("#kee-text").textContent).toBe("Sign in to Keebye first.");
+  expect($("#runs").hidden).toBe(true);
+  expect($("#chat-title").textContent + $("#chat-thread").textContent + field().value).toBe("");
+  await click(named("Open Keebye"));
+  expect(calls("terminals_leave")).toHaveLength(1);
+});
+
+// --- An open chat ----------------------------------------------------------------
+
+/** A chat that is at work, open in front. */
+async function working() {
+  await start();
+  await say("Why is the page slow?");
+  return app.kee.chats[0];
+}
+
+test("steps and words arrive while it works, and Stop takes the place of Send", async () => {
+  const chat = await working();
+  expect([$("#kee-send").hidden, $("#kee-stop").hidden]).toEqual([true, false]);
+  app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Reading home.css", detail: null, state: "running" }]);
+  await settle();
+  expect(all(".now .step-text").map(one => one.textContent)).toEqual(["Reading home.css"]);
+  app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Read home.css", detail: null, state: "done" }, { seq: 3, kind: "agent", text: "It is the ", done: false }]);
+  app.kee.does(chat.id, [{ seq: 3, kind: "agent", text: "It is the picture.", done: true }], { state: "ready", line: "It is the picture." });
+  await settle();
+  expect($(".answer").textContent).toBe("It is the picture.");
+  expect($(".work-name").textContent).toMatch(/^Worked for /);
+  expect([$("#kee-send").hidden, $("#kee-stop").hidden]).toEqual([false, true]);
+  expect($("#term-announce").textContent).toBe("Kee: It is the picture.");
+});
+
+test("Return while it works keeps the words, and Stop ends the work", async () => {
+  const chat = await working();
+  await say("And the other page?");
+  expect(field().value).toBe("And the other page?");
+  expect($("#kee-problem").textContent).toBe("Kee is still at the last one. Stop it, or wait a moment.");
+  $("#kee-stop").focus();
+  await click("#kee-stop");
+  expect(calls("agent_stop")).toEqual([{ id: chat.id }]);
+  expect($(".note").textContent).toBe("Stopped.");
+  expect(field().value).toBe("And the other page?");
+  expect(document.activeElement).toBe(field());
+});
+
+test("news that was missed is read again", async () => {
+  const chat = await working();
+  const count = calls("agent_chat").length, listener = bridge.listeners.get("agent-chat")!;
+  bridge.listeners.delete("agent-chat");
+  app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Read a", detail: null, state: "done" }, { seq: 3, kind: "agent", text: "One.", done: true }]);
+  bridge.listeners.set("agent-chat", listener);
+  app.kee.does(chat.id, [{ kind: "step", icon: "read", text: "Reading b", detail: null, state: "running" }]);
+  await settle(50);
+  expect(calls("agent_chat")).toHaveLength(count + 1);
+  expect($(".answer").textContent).toBe("One.");
+});
+
+test("the answer has been seen after a moment, but not behind another window", async () => {
+  const chat = await working();
+  const count = calls("agent_chat").length, front = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "Done.", done: true }], { state: "ready" });
+  await settle(10_000);
+  expect(calls("agent_chat")).toHaveLength(count);
+  expect($(".turn .figure").dataset.state).toBe("ready");
+  front.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  await settle(5000);
+  expect(calls("agent_chat")).toHaveLength(count + 1);
+  expect($(".turn .figure").dataset.state).toBe("resting");
+});
+
+test("the app knows which chat is in front, so it sends no notice about it", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const chat = await working(), last = () => calls("terminals_focus").pop();
+  expect(last()).toEqual({ id: chat.id });
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  await settle();
+  expect(last()).toEqual({ id: null });
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(last()).toEqual({ id: chat.id });
+  await press("n", { metaKey: true });
+  expect(last()).toEqual({ id: null });
+});
+
+test("spoken words go to Kee while its field has the keyboard", async () => {
+  const invoke = bridge.invoke;
+  bridge.invoke = (command: string, args: unknown) => ({
+    dictation_availability: { available: true, reason: "ready" }, effective_model_status: { status: "ready" }, pipeline_snapshot: { state: "idle" },
+    hotkey_status: { requested: "RightCmd", armed: "RightCmd" }, question_pending: false,
+  } as Record<string, unknown>)[command] ?? invoke(command, args);
+  app.kee.setup.name = "Nova";
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await start();
+  expect($(".voice-capsule").dataset.hover).toBe("Hold Right ⌘ while you speak. Your words go to Nova.");
+  field().blur();
+  await settle(50);
+  expect($(".voice-capsule").dataset.hover).toBe("Hold Right ⌘ while you speak. Your words go where the cursor is.");
+});
+
+test("each chat keeps the words that were not sent, and so does the first page", async () => {
+  app.kee.add([], { title: "One" });
+  app.kee.add([], { title: "Two" });
+  await start();
+  await type("#kee-input", "A new thought");
+  await click(named("One. Resting"));
+  expect(field().value).toBe("");
+  await type("#kee-input", "More about one");
+  await click(named("Two. Resting"));
+  expect(field().value).toBe("");
+  await click(named("One. Resting"));
+  expect(field().value).toBe("More about one");
+  await click("#chat-new");
+  expect(field().value).toBe("A new thought");
+});
+
+test("the view stays at the end only while the person is there", async () => {
+  const chat = await working(), scroll = $("#chat-scroll");
+  Object.defineProperties(scroll, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 400 } });
+  const grow = (text: string) => { app.kee.does(chat.id, [{ seq: 2, kind: "agent", text, done: false }]); return settle(); };
+  await grow("One");
+  expect(scroll.scrollTop).toBe(1000);
+  scroll.scrollTop = 100;
+  scroll.dispatchEvent(new Event("scroll"));
+  expect($("#chat-newest").hidden).toBe(false);
+  await grow("One two");
+  expect(scroll.scrollTop).toBe(100);
+  await click("#chat-newest");
+  expect(scroll.scrollTop).toBe(1000);
+  expect($("#chat-newest").hidden).toBe(true);
+  expect(document.activeElement).toBe(field());
+});
+
+test("at the limit the chat goes on after the reset only when somebody says so, or with the other agent at once", async () => {
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "Claude Code is at its limit until 12:00 PM.", action: "keepGoing" }, { kind: "note", tone: "info", text: "Codex still has room.", action: "otherAgent" }], { state: "limit" });
+  await settle();
+  expect(chat.keepGoing).toBe(false);
+  await click(named("Keep going after the reset"));
+  expect(calls("agent_options")).toEqual([{ id: chat.id, access: "read", keepGoing: true }]);
+  expect($(".note p").textContent).toMatch(/^Kee goes on by itself at /);
+  await click(named("Do not go on"));
+  expect(calls("agent_options").pop()).toEqual({ id: chat.id, access: "read", keepGoing: false });
+  await click(named("Continue with Codex"));
+  expect(calls("agent_retry")).toEqual([{ id: chat.id, works: "codex" }]);
+  expect($("#kee-with").textContent).toBe("with Codex");
+});
+
+test("signed out of the agent, one button opens it in a terminal to sign in", async () => {
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "Claude Code is signed out.", action: "signIn" }], { state: "needs" });
+  await settle();
+  await click(named("Sign in"));
+  expect(calls("agent_sign_in")).toEqual([{ works: "claude", cols: 80, rows: 24 }]);
+  expect(view()).toBe("panes");
+  // Afterwards the list leads back.
+  await click(".run[data-kind=chat]");
+  expect(view()).toBe("chat");
+});
+
+test("a chat is renamed in its place", async () => {
+  const chat = await working();
+  await click("#chat-more");
+  await click(named("Rename"));
+  const name = $<HTMLInputElement>("#chat-rename");
+  expect([document.activeElement, name.value]).toEqual([name, "Why is the page slow?"]);
+  name.value = "The slow page";
+  await press("Enter");
+  expect(calls("agent_rename")).toEqual([{ id: chat.id, title: "The slow page" }]);
+  expect($("#chat-title").textContent).toBe("The slow page");
+  await click("#chat-more");
+  await click(named("Rename"));
+  name.value = "No";
+  await press("Escape");
+  expect(calls("agent_rename")).toHaveLength(1);
+  expect(name.hidden).toBe(true);
+});
+
+test("deleting a chat asks first, and then the first page is there", async () => {
+  await working();
+  const remove = async () => { await click("#chat-more"); await click(all(".menu-item").find(one => one.textContent === "Delete chat")!); };
+  await remove();
+  expect($("#chat-delete-text").textContent).toContain("Why is the page slow?");
+  await click(named("Keep it"));
+  expect(calls("agent_delete")).toEqual([]);
+  await remove();
+  $<HTMLFormElement>("#chat-delete-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle(50);
+  expect(calls("agent_delete")).toEqual([{ id: "c-1" }]);
+  expect(view()).toBe("start");
+  expect(all(".run")).toEqual([]);
+});
+
+test("Kee takes another name, notes and another agent, and stays open when that fails", async () => {
+  app.kee.setup.note = "Keep it short.";
+  await start();
+  await click("#kee-with");
+  expect($<HTMLDialogElement>("#kee-dialog").open).toBe(true);
+  expect([$<HTMLInputElement>("#kee-name").value, $<HTMLTextAreaElement>("#kee-note").value]).toEqual(["Kee", "Keep it short."]);
+  // The words that were pressed name the agent, so the keyboard begins there.
+  expect((document.activeElement as HTMLInputElement).value).toBe("claude");
+  $<HTMLInputElement>("#kee-name").value = " Nova ";
+  $('#kee-works input[value="codex"]').click();
+  const save = async () => { $("#kee-about").dispatchEvent(new Event("submit", { cancelable: true })); await settle(50); };
+  app.refuse.agent_save = "This name is too long.";
+  await save();
+  expect([$("#kee-about-problem").textContent, $<HTMLDialogElement>("#kee-dialog").open]).toEqual(["This name is too long.", true]);
+  delete app.refuse.agent_save;
+  await save();
+  expect(calls("agent_save").pop()).toEqual({ name: "Nova", note: "Keep it short." });
+  expect(calls("agent_choose")).toEqual([{ works: "codex" }]);
+  expect($<HTMLDialogElement>("#kee-dialog").open).toBe(false);
+  expect([$("#kee-with").textContent, field().getAttribute("aria-label")]).toEqual(["with Codex", "Message to Nova"]);
+});
+
+// --- Chats beside terminals ---------------------------------------------------------
+
+test("the list leads from a chat to a terminal and back, and a new chat has a key", async () => {
+  const pane = app.add();
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello" });
+  await start();
+  // Whoever has terminals open and never saw Kee finds them as they were.
+  expect(view()).toBe("panes");
+  expect($("#new-open").textContent!.trim()).toBe("New terminal");
+  await click(".run[data-kind=chat]");
+  expect([view(), $("#chat-title").textContent, $(".run[aria-current]").dataset.run]).toEqual(["chat", "Hello", "chat:c-1"]);
+  expect(document.activeElement).toBe(field());
+  await press("n", { metaKey: true });
+  expect([view(), $("#chat-new").getAttribute("aria-current")]).toEqual(["start", "true"]);
+  await press("1", { metaKey: true, code: "Digit1" });
+  expect([view(), $(".run[aria-current]").dataset.run]).toEqual(["panes", "terminal:" + pane.id]);
+  expect(document.activeElement).toBe(made[0].area);
+});
+
+test("the window opens again on what was in front", async () => {
+  app.add();
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello" });
+  await start();
+  await click(".run[data-kind=chat]");
+  await start();
+  expect([view(), $("#chat-title").textContent]).toEqual(["chat", "Hello"]);
+  await click("#chat-new");
+  await start();
+  expect(view()).toBe("start");
+  await press("1", { metaKey: true, code: "Digit1" });
+  await start();
+  expect(view()).toBe("panes");
+});
+
+test("when the last terminal is closed, Kee is there with the keyboard", async () => {
+  app.add();
+  await start();
+  app.exit("t1", 0);
+  await settle(50);
+  await click(named("Remove"));
+  expect(view()).toBe("start");
+  expect(document.activeElement).toBe(field());
+  // The Return that ended the terminal may still be held.
+  await press("Enter", { repeat: true });
+  expect(calls("agent_send")).toEqual([]);
+});
+
+test("a terminal that comes later does not take the page away from somebody who writes", async () => {
+  await start();
+  field().dispatchEvent(new KeyboardEvent("keydown", { key: "H", bubbles: true }));
+  await type("#kee-input", "Half a sentence");
+  app.add();
+  app.changed();
+  await settle(50);
+  expect([view(), field().value]).toEqual(["start", "Half a sentence"]);
+  expect(all(".run").map(one => one.dataset.run)).toEqual(["terminal:t1"]);
+});
+
+test("Open on a notice leads to the chat", async () => {
+  app.add();
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello", state: "ready" });
+  app.target = "c-1";
+  await start();
+  expect([view(), $("#chat-title").textContent]).toEqual(["chat", "Hello"]);
+});
+
+test("F6 goes between the field and the bar", async () => {
+  await start();
+  await press("F6");
+  expect($("#term-bar").contains(document.activeElement)).toBe(true);
+  await press("F6");
+  expect(document.activeElement).toBe(field());
+});
+
+test("on Windows the key for a new chat needs Shift, since Ctrl+N belongs to the programs", async () => {
+  vi.stubGlobal("navigator", { ...navigator, platform: "Win32", userAgent: "Windows NT 10.0" });
+  app.add();
+  await start();
+  await press("n", { ctrlKey: true });
+  expect(view()).toBe("panes");
+  await press("N", { ctrlKey: true, shiftKey: true });
+  expect(view()).toBe("start");
+  expect($("#chat-new").dataset.hover).toContain("Ctrl+Shift+N");
+});

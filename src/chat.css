@@ -1,0 +1,201 @@
+/* The chats with Kee (chat.ts). A page to read and to write on: one column of
+   text, one field, and as little around them as possible. */
+
+.kee { --column: 722px; --side: 24px; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; margin: 0 6px 6px; overflow: hidden auto; border-radius: 10px; }
+.kee:focus { outline: none; }
+.kee [hidden] { display: none; }
+
+/* --- The first page: the evening sky, and Kee on the edge of the field ------------ */
+.kee:not([data-view="chat"]) { padding: 20px var(--side); background: var(--sky-wide); color: #fff; }
+.kee-hello { display: grid; grid-template: 1fr auto / auto minmax(0, 1fr); column-gap: 18px; width: 100%; max-width: var(--column); margin-top: auto; }
+.kee-hello .figure { grid-row: 1 / 3; align-self: end; position: relative; z-index: 1; margin: 0 0 -9px 10px; pointer-events: none; }
+.kee-hello h2 { align-self: end; margin: 0; padding-bottom: 20px; font-size: clamp(27px, 3.5vw, 42px); line-height: 1.08; text-wrap: balance; }
+.kee-hello p { grid-column: 2; max-width: 58ch; margin: -8px 0 20px; color: var(--sky-text); font-size: 14px; line-height: 1.6; text-wrap: pretty; }
+.kee-below { width: 100%; max-width: var(--column); margin-bottom: auto; }
+.kee-examples { margin: 14px 0 0; padding: 0; list-style: none; }
+button.kee-example { max-width: 100%; min-height: 32px; padding: 4px 18px; border: 0; border-radius: 8px; background: transparent; color: var(--sky-text); font-size: 14px; font-weight: 450; text-align: start; white-space: normal; }
+button.kee-example:hover:not(:disabled) { border: 0; background: var(--sky-fill); color: #fff; }
+.kee-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 20px; margin: 22px 0 0; padding: 0 18px; color: var(--sky-text); font-size: 13px; line-height: 1.7; }
+button.kee-link { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: #fff; font-size: inherit; font-weight: 550; line-height: inherit; text-decoration: underline #ffffff59; text-underline-offset: 3px; }
+button.kee-link:hover:not(:disabled) { border: 0; background: none; text-decoration-color: currentColor; }
+.kee-report { max-width: 640px; margin: 2px 0 8px; padding: 0 10px 0 18px; }
+.kee-report .report-line { --track: #ffffff8a; color: #fff; font-size: 14px; }
+.kee-report button.report-line:hover:not(:disabled) { background: var(--sky-fill); }
+.kee:not([data-view="chat"]) :is(.kee-example, .kee-link, .report-line, .kee-solve button):focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+
+/* While Kee cannot work yet, or somebody has to choose first. */
+.kee:is([data-view="none"], [data-view="blocked"]) .kee-foot { padding: 0; }
+.kee-solve { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; max-width: var(--column); margin-top: 26px; }
+button.kee-key { min-height: 38px; padding: 4px 18px; border: 0; border-radius: 10px; background: var(--sky-key); color: var(--sky-key-ink); font-size: 13.5px; font-weight: 600; }
+button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
+.kee-solve button.quiet { color: var(--sky-text); font-size: 13px; }
+.kee-solve button.quiet:hover:not(:disabled) { background: var(--sky-fill); color: #fff; }
+.kee-choose { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 6px; }
+.kee-choose fieldset { flex: 1; display: flex; min-width: 0; margin: 0; padding: 0; border: 0; }
+.kee-choose label { display: flex; align-items: center; gap: 10px; padding: 10px 18px 10px 14px; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.kee-choose label:hover { background: var(--hover); }
+.kee-choose .primary { min-height: 38px; padding-inline: 20px; }
+
+/* --- The field ------------------------------------------------------------------ */
+.kee-form { position: relative; width: 100%; max-width: var(--column); }
+:is(.kee-field, .kee-choose) { width: 100%; max-width: var(--column); border-radius: 16px; background: var(--card); color: var(--ink); box-shadow: 0 14px 34px -18px #0a142a8c; }
+.kee-field { cursor: text; }
+.kee-field textarea { display: block; width: 100%; min-height: 88px; max-height: 38vh; padding: 16px 18px 6px; border: 0; border-radius: 16px 16px 0 0; background: none; color: var(--ink); font-size: 15.5px; line-height: 1.55; resize: none; }
+.kee-field textarea:is(:focus, :focus-visible) { border: 0; outline: none; box-shadow: none; }
+.kee-field textarea::placeholder { color: var(--faint); }
+.kee-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px 8px 8px 9px; }
+.kee-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; height: 30px; padding: 0 8px 0 9px; border-radius: 8px; color: var(--ink); font-size: 13px; font-weight: 550; }
+.kee-pick:hover { background: var(--hover); }
+.kee-pick > span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kee-pick::after { content: ''; flex: none; width: 15px; height: 15px; margin-left: 2px; background: var(--faint); -webkit-mask: url("/icons/ui/keyboard-arrow-right.png") center / contain no-repeat; mask: url("/icons/ui/keyboard-arrow-right.png") center / contain no-repeat; transform: rotate(90deg); }
+/* The list of the system, under words that are only as wide as they have to be. */
+.kee-pick select { position: absolute; inset: 0; width: 100%; min-height: 0; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.kee-pick:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 0; }
+.kee-place { max-width: 220px; padding: 0 9px; overflow: hidden; color: var(--muted); font-size: 13px; line-height: 30px; text-overflow: ellipsis; white-space: nowrap; }
+.kee-line button.quiet { min-height: 30px; padding: 2px 9px; border-radius: 8px; font-size: 13px; }
+.kee-line button.kee-with { margin-left: auto; color: var(--faint); font-weight: 450; }
+button.kee-send { display: grid; place-items: center; flex: none; width: 34px; height: 34px; min-height: 0; margin-left: 6px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
+button.kee-send:hover:not(:disabled) { border: 0; background: var(--accent-strong); }
+button.kee-send:disabled { opacity: 1; background: var(--hover); color: var(--faint); }
+.kee-send .glyph { width: 18px; height: 18px; transform: rotate(-90deg); }
+.stop-mark { width: 11px; height: 11px; border-radius: 2.5px; background: currentColor; }
+.kee-problem { margin: 8px 18px 0; font-size: 13.5px; line-height: 1.5; }
+.kee-problem:empty { display: none; }
+
+/* --- An open chat ---------------------------------------------------------------- */
+.kee[data-view="chat"] { overflow: hidden; background: var(--term-bg); box-shadow: 0 0 0 1px var(--edge); }
+.chat-head { flex: none; display: flex; align-items: center; gap: 4px; width: 100%; height: 44px; padding: 0 8px 0 18px; border-bottom: 1px solid var(--hairline); }
+.chat-title { min-width: 0; margin: 0; overflow: hidden; font-size: 13.5px; font-weight: 650; line-height: 1.4; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
+.chat-head .chat-rename { width: min(420px, 100%); min-height: 30px; margin-left: -9px; padding: 2px 8px; font-size: 13.5px; font-weight: 600; }
+.chat-head .icon-button { flex: none; margin: 0; }
+.chat-scroll { flex: 1; width: 100%; min-height: 0; padding: 26px var(--side) 18px; overflow: hidden auto; }
+.chat-scroll:focus-visible { outline-offset: -3px; border-radius: 10px; }
+.chat-thread { max-width: var(--column); margin: 0 auto; font-size: 15px; line-height: 1.62; }
+.turn + .turn { margin-top: 34px; }
+.said { width: fit-content; max-width: 82%; margin-left: auto; padding: 9px 15px 10px; border-radius: 16px; background: var(--accent-soft); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply { position: relative; min-height: 34px; margin-top: 20px; padding-left: 44px; }
+.reply > .figure { position: absolute; top: -3px; left: 2px; }
+
+.work > summary { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; margin-left: -8px; padding: 0 4px 0 8px; border-radius: 8px; color: var(--muted); font-size: 13.5px; list-style: none; cursor: pointer; }
+.work > summary::-webkit-details-marker { display: none; }
+.work > summary:hover { background: var(--hover); color: var(--ink); }
+.work > summary .glyph { width: 15px; height: 15px; }
+.work[open] > summary .glyph { transform: rotate(90deg); }
+.work > .steps { margin: 4px 0 10px; }
+.step { display: flex; align-items: center; gap: 9px; min-height: 28px; color: var(--muted); font-size: 13.5px; line-height: 1.4; }
+.step .glyph { width: 15px; height: 15px; color: var(--faint); }
+.step-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-detail { flex: 0 10 auto; min-width: 0; overflow: hidden; color: var(--faint); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.step[data-state="running"] { color: var(--ink); }
+.step[data-state="running"] .glyph { color: var(--teal); }
+.step[data-state="failed"] .glyph { color: var(--error); }
+.took { color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.aside { padding: 4px 0; color: var(--muted); font-size: 14px; }
+
+.answer { padding-top: 2px; }
+.work + .answer { padding-top: 6px; }
+.answer-copy.icon-button { margin: 6px 0 0 -6px; }
+.answer-copy .glyph { width: 15px; height: 15px; }
+.answer-copy[data-copied="true"] { color: var(--success); }
+/* One problem can come with two ways on. They stay one box. */
+.notes { margin-top: 10px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.notes:empty { display: none; }
+.note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 9px 8px 15px; font-size: 14px; line-height: 1.5; }
+.note + .note { border-top: 1px solid var(--hairline); }
+.note p { flex: 1 1 200px; min-height: 30px; margin: 0; padding: 4px 0; text-wrap: pretty; }
+.note[data-tone="problem"] p::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 10px; border-radius: 50%; background: var(--amber); vertical-align: 1.5px; }
+.note button { min-height: 30px; padding: 3px 14px; border-radius: 999px; font-size: 13px; }
+.kee[data-view="chat"] .kee-form { max-width: calc(var(--column) + 2 * var(--side)); padding: 0 var(--side) 14px; }
+.kee[data-view="chat"] .kee-field { box-shadow: 0 0 0 1px var(--line), 0 8px 24px -18px #0a142a66; }
+.kee[data-view="chat"] .kee-field:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--line)), 0 8px 24px -18px #0a142a66; }
+.kee[data-view="chat"] .kee-field textarea { min-height: 48px; padding-top: 13px; }
+button.chat-newest { position: absolute; bottom: calc(100% + 10px); left: 50%; z-index: 2; box-shadow: var(--shadow-pop); transform: translateX(-50%); }
+
+/* The field is at the bottom here, so a word of the window comes from the top. */
+body:has(.kee:not([hidden])) .term-notice { top: 54px; bottom: auto; }
+
+/* What an agent writes (chat-markdown.ts). */
+:is(.answer, .aside) { overflow-wrap: anywhere; }
+:is(.answer, .aside) > :first-child { margin-top: 0; }
+:is(.answer, .aside) > :last-child { margin-bottom: 0; }
+:is(.answer, .aside) :is(p, ul, ol, blockquote, .md-code, .md-words, .md-table) { margin: 0 0 14px; }
+:is(.answer, .aside) :is(h4, h5, h6) { margin: 26px 0 8px; font-size: 15px; font-weight: 650; line-height: 1.35; letter-spacing: -.005em; }
+:is(.answer, .aside) h4 { font-size: 18px; letter-spacing: -.015em; }
+:is(.answer, .aside) h5 { font-size: 16.5px; }
+:is(.answer, .aside) :is(ul, ol) { padding-inline-start: 24px; }
+:is(.answer, .aside) li { margin: 5px 0; padding-inline-start: 3px; }
+:is(.answer, .aside) li::marker { color: var(--faint); font-variant-numeric: tabular-nums; }
+:is(.answer, .aside) li :is(ul, ol) { margin: 5px 0; }
+:is(.answer, .aside) li[data-done] { list-style: none; position: relative; }
+:is(.answer, .aside) li[data-done]::before { content: ''; position: absolute; inset-inline-start: -21px; top: .36em; width: 13px; height: 13px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--faint); }
+:is(.answer, .aside) li[data-done="yes"]::before { background: var(--accent); box-shadow: inset 0 0 0 2.5px var(--term-bg), inset 0 0 0 9px var(--accent), 0 0 0 1.5px var(--accent); }
+:is(.answer, .aside) a { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+:is(.answer, .aside) a:hover { text-decoration-color: currentColor; }
+:is(.answer, .aside) :not(pre) > code { padding: 1.5px 5px; border-radius: 5px; background: var(--hover); font-size: .87em; }
+:is(.answer, .aside) blockquote { padding-inline-start: 14px; border-inline-start: 2px solid var(--line); color: var(--muted); }
+:is(.answer, .aside) hr { margin: 24px 0; border: 0; border-top: 1px solid var(--hairline); }
+.md-table { overflow-x: auto; }
+.md-table table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.md-table :is(th, td) { min-width: 80px; padding: 8px 20px 8px 0; border-bottom: 1px solid var(--hairline); text-align: start; vertical-align: top; overflow-wrap: normal; }
+.md-table :is(th, td):last-child { padding-inline-end: 0; }
+.md-table th { padding-top: 2px; border-bottom-color: var(--line); color: var(--muted); font-size: 13px; font-weight: 600; }
+.md-code { overflow: hidden; border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.md-bar { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 3px 5px 0 14px; color: var(--faint); font-size: 12.5px; }
+.md-bar button.quiet { min-height: 26px; padding: 2px 9px; border-radius: 7px; font-size: 12.5px; }
+.md-code pre { margin: 0; padding: 4px 14px 13px; overflow-x: auto; font-size: 13px; line-height: 1.6; overflow-wrap: normal; tab-size: 2; }
+.md-words { border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.md-words > p { margin: 0; padding: 13px 16px 4px; white-space: pre-wrap; }
+.md-words .md-bar { justify-content: flex-end; padding: 0 6px 6px; }
+
+/* --- In the list ------------------------------------------------------------------- */
+button.chat-new { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; column-gap: 6px; flex: none; width: calc(100% - 6px); min-height: 36px; margin-bottom: 2px; padding: 0 10px 0 4px; border: 0; border-radius: 9px; background: transparent; color: var(--ink); font-size: 13px; font-weight: 600; text-align: start; }
+button.chat-new:hover:not(:disabled) { border: 0; background: var(--hover); }
+button.chat-new[aria-current="true"] { background: var(--accent-soft); }
+.chat-new .glyph { justify-self: center; width: 18px; height: 18px; color: var(--accent); }
+.runs section[data-state="chats"] h2 { margin-top: 8px; }
+.runs section[data-state="chats"] h2::before { display: none; }
+button.run[data-kind="chat"] { position: relative; grid-template-columns: minmax(0, 1fr); padding-left: 10px; }
+button.run[data-kind="chat"] .run-mark { display: none; }
+button.run[data-kind="chat"]:not([data-state="resting"]) { padding-right: 26px; }
+button.run[data-kind="chat"]:not([data-state="resting"])::after { content: ''; position: absolute; top: 13px; right: 11px; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); }
+button.run[data-kind="chat"][data-state="waiting"]::after { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
+button.run-more { min-height: 30px; padding: 2px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+button.run-more:hover:not(:disabled) { border: 0; background: var(--hover); color: var(--ink); }
+
+/* A rail of marks: only the chats that say something. */
+@media (max-width: 899px) and (min-width: 640px) {
+  button.chat-new { grid-template-columns: 1fr; justify-items: center; width: 100%; padding: 0; }
+  .chat-new-text, button.run-more { display: none; }
+  button.run[data-kind="chat"] { padding: 4px 0; }
+  button.run[data-kind="chat"] .run-mark { display: grid; }
+  button.run[data-kind="chat"]:not([data-state="resting"]) { padding: 4px 0; }
+  button.run[data-kind="chat"]:not([data-state="resting"])::after, button.run[data-kind="chat"][data-state="resting"]:not([aria-current="true"]) { display: none; }
+}
+@media (max-width: 639px) {
+  .kee { --side: 16px; }
+  .kee-hello { column-gap: 12px; }
+  .kee-hello .figure { width: 84px; height: 84px; margin: 0 0 -6px 6px; }
+  .kee-hello h2 { padding-bottom: 14px; }
+  .reply { padding-left: 38px; }
+  .reply > .figure { left: 0; }
+}
+/* In a low window the field and what one can press come before the figure. */
+@media (max-height: 560px) {
+  .kee-hello .figure { width: 84px; height: 84px; margin-bottom: -6px; }
+  .kee-field textarea { min-height: 62px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .work > summary .glyph { transition: transform var(--t-2) var(--ease-out); }
+  .chat-newest { animation: term-fade var(--t-2) var(--ease-out); }
+}
+
+@media (forced-colors: active) {
+  :is(.kee-field, .kee-choose), .said, .notes, .md-code, .md-words { border: 1px solid; }
+  .kee-field:focus-within { outline: 2px solid Highlight; }
+  .kee-pick::after, .stop-mark, button.run[data-kind="chat"]:not([data-state="resting"])::after { background: CanvasText; }
+  button.kee-send { border: 1px solid; }
+  button.chat-new[aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  :is(.answer, .aside) li[data-done]::before { border: 1px solid; }
+  :is(.answer, .aside) li[data-done="yes"]::before { background: Highlight; }
+}

@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="stylesheet" href="/src/terminals.css" />
+    <link rel="stylesheet" href="/src/chat.css" />
     <link rel="stylesheet" href="/src/voice-line.css" />
     <link rel="stylesheet" href="/src/stage.css" />
     <title>Keebye Factory</title>
@@ -24,24 +25,53 @@
           <div class="bar-side end" data-tauri-drag-region>
           <div id="term-layout" class="term-layout" role="radiogroup" aria-label="Panes on screen" hidden></div>
           <button type="button" id="send-open" class="term-action" aria-label="Send to several" aria-haspopup="dialog" data-hover="Send one prompt to several agents" hidden><span class="glyph g-send-several" aria-hidden="true"></span><span class="term-action-text">Send to several</span></button>
-          <button type="button" id="new-open" class="term-action primary" aria-label="New" aria-haspopup="dialog" data-hover="A terminal or a task in the background"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New</span></button>
+          <button type="button" id="new-open" class="term-action primary" aria-label="New terminal" aria-haspopup="dialog" data-hover="A terminal or a task in the background"><span class="glyph g-add" aria-hidden="true"></span><span class="term-action-text">New terminal</span></button>
           </div>
         </header>
         <div class="room">
-          <aside id="runs" class="runs" aria-label="What goes on" hidden><button type="button" id="open-runs" class="open-runs" data-hover="Shows what was open when Keebye ended" hidden><span class="run-mark"><span class="glyph g-schedule" aria-hidden="true"></span></span><span class="run-text"><span class="run-top"><span id="open-runs-title" class="run-name"></span></span><span class="run-line">Choose what goes on</span></span></button><nav id="runs-list" class="runs-scroll" aria-label="Terminals and tasks"></nav><div id="tasks-message" class="runs-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="quiet">Try again</button></div></aside>
+          <aside id="runs" class="runs" aria-label="What goes on" hidden><button type="button" id="chat-new" class="chat-new"><span class="glyph g-add" aria-hidden="true"></span><span class="chat-new-text">New chat</span></button><button type="button" id="open-runs" class="open-runs" data-hover="Shows what was open when Keebye ended" hidden><span class="run-mark"><span class="glyph g-schedule" aria-hidden="true"></span></span><span class="run-text"><span class="run-top"><span id="open-runs-title" class="run-name"></span></span><span class="run-line">Choose what goes on</span></span></button><nav id="runs-list" class="runs-scroll" aria-label="Chats, terminals and tasks"></nav><div id="tasks-message" class="runs-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="quiet">Try again</button></div></aside>
           <div class="room-main">
         <div id="term-grid" class="term-grid"></div>
-        <section id="term-empty" class="term-empty" aria-labelledby="empty-title" tabindex="-1" hidden>
-          <div class="empty-stage">
-            <h2 id="empty-title" class="display">Put your agents side by side</h2>
-            <p id="empty-text" class="empty-text"></p>
-            <button type="button" id="empty-open" class="empty-open" data-hover="Shows what was open when Keebye ended" hidden></button>
-            <div id="empty-choose" class="empty-choose">
-              <div class="empty-project"><label for="empty-project">Open a terminal in</label><select id="empty-project" data-hover="The folder the terminal starts in"></select><button type="button" id="empty-browse" class="quiet" data-hover="Choose another project folder">Browse…</button></div>
-              <div id="empty-agents" class="empty-agents" role="group" aria-label="Open a terminal"></div>
-              <button type="button" id="empty-task" class="empty-task" data-hover="An agent works without a screen. You check the task before it starts."><span class="glyph g-notes" aria-hidden="true"></span>Give a task in the background</button>
+        <section id="kee" class="kee" data-view="start" aria-label="Kee" tabindex="-1" hidden>
+          <header id="chat-head" class="chat-head">
+            <h2 id="chat-title" class="chat-title" dir="auto"></h2>
+            <input id="chat-rename" class="chat-rename" dir="auto" maxlength="120" aria-label="Name of this chat" data-hover="Return keeps the name, Escape leaves it as it was" hidden />
+            <button type="button" id="chat-more" class="icon-button" aria-label="More for this chat" aria-haspopup="menu" aria-expanded="false" data-hover="Rename it, keep it going after a limit, or delete it"><span class="glyph g-more" aria-hidden="true"></span></button>
+          </header>
+          <div id="chat-scroll" class="chat-scroll" role="log" aria-live="off" aria-label="Chat" tabindex="0"><div id="chat-thread" class="chat-thread"></div></div>
+          <div id="kee-hello" class="kee-hello">
+            <span id="kee-figure"></span>
+            <h2 id="kee-title" class="display"></h2>
+            <p id="kee-text"></p>
+          </div>
+          <form id="kee-choose" class="kee-choose">
+            <fieldset aria-labelledby="kee-title" aria-describedby="kee-text">
+              <label data-hover="Works with your own Claude sign-in"><input type="radio" name="kee-works" value="claude" checked /><span>Claude Code</span></label>
+              <label data-hover="Works with your own ChatGPT sign-in"><input type="radio" name="kee-works" value="codex" /><span>Codex</span></label>
+            </fieldset>
+            <button type="submit" class="primary" data-hover="You can change this at any time">Continue</button>
+          </form>
+          <div id="kee-solve" class="kee-solve"></div>
+          <form id="kee-form" class="kee-form">
+            <button type="button" id="chat-newest" class="pill-button chat-newest" data-hover="Go to the end of this chat" hidden>Newest</button>
+            <div class="kee-field">
+              <textarea id="kee-input" dir="auto" rows="1" aria-describedby="kee-problem"></textarea>
+              <div class="kee-line">
+                <span id="kee-place" class="kee-place" hidden></span>
+                <span id="kee-folder-pick" class="kee-pick"><span id="kee-folder-name" aria-hidden="true"></span><select id="kee-folder" aria-label="Folder"></select></span>
+                <button type="button" id="kee-browse" class="quiet" data-hover="Choose another folder on this computer">Browse…</button>
+                <span id="kee-access-pick" class="kee-pick"><span id="kee-access-name" aria-hidden="true"></span><select id="kee-access" aria-label="What Kee may do there"><option value="read">Only look</option><option value="edit">May change files</option></select></span>
+                <button type="button" id="kee-with" class="quiet kee-with" aria-haspopup="dialog"></button>
+                <button type="submit" id="kee-send" class="kee-send" aria-label="Send" data-hover="Send (Return). Shift and Return begin a new line."><span class="glyph g-arrow-forward" aria-hidden="true"></span></button>
+                <button type="button" id="kee-stop" class="kee-send" aria-label="Stop" data-hover="Stops the work. What is there already stays." hidden><span class="stop-mark" aria-hidden="true"></span></button>
+              </div>
             </div>
-            <div class="empty-foot"><button type="button" id="empty-solve" class="empty-solve" hidden></button><button type="button" id="empty-more" class="quiet empty-more"></button></div>
+            <p id="kee-problem" class="kee-problem" role="status"></p>
+          </form>
+          <div id="kee-below" class="kee-below">
+            <ul id="kee-examples" class="kee-examples" aria-label="Examples"></ul>
+            <div id="kee-report" class="kee-report" role="status" hidden></div>
+            <p class="kee-foot"><span id="kee-terminals"></span><button type="button" id="empty-open" class="kee-link" data-hover="Shows what was open when Keebye ended" hidden></button></p>
           </div>
         </section>
           </div>
@@ -193,6 +223,26 @@
           <header><h2 id="open-title"></h2><button type="button" class="icon-button" data-dismiss aria-label="Close" data-hover="Decide later"><span class="glyph g-close" aria-hidden="true"></span></button></header>
           <div class="term-dialog-body"><p id="open-about">Nothing goes on until you press Continue.</p><ul id="open-list" class="open-list"></ul></div>
           <footer><p id="open-problem" class="send-result" role="status" aria-live="polite"></p><div class="term-dialog-actions"><button type="button" id="open-clear" class="quiet" data-hover="Forgets all of them here. The agents keep their conversations.">Remove all</button><button type="button" class="quiet" data-dismiss>Later</button></div></footer>
+        </form>
+      </dialog>
+
+      <dialog id="kee-dialog" class="term-dialog" aria-labelledby="kee-dialog-title">
+        <form id="kee-about" method="dialog" novalidate>
+          <header><h2 id="kee-dialog-title">Name and notes</h2></header>
+          <div class="term-dialog-body">
+            <div class="new-field"><label for="kee-name">Name</label><input id="kee-name" dir="auto" maxlength="40" autocomplete="off" placeholder="Kee" data-hover="What you want to call it" /></div>
+            <div class="new-field"><label for="kee-note">What it should always know <span class="optional">(optional)</span></label><textarea id="kee-note" dir="auto" rows="4" maxlength="2000" placeholder="I run a small bakery. Keep answers short and write to customers informally." data-hover="Goes along with every message"></textarea></div>
+            <fieldset id="kee-works" class="new-field"><legend>Works with</legend><div class="new-seg"><label><input type="radio" name="kee-agent" value="claude" /><span>Claude Code</span></label><label><input type="radio" name="kee-agent" value="codex" /><span>Codex</span></label></div><p class="hint">Counts for new chats. A chat stays with the agent it began with.</p></fieldset>
+          </div>
+          <footer><p id="kee-about-problem" class="new-error" role="alert"></p><div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Cancel</button><button type="submit" class="primary">Save</button></div></footer>
+        </form>
+      </dialog>
+
+      <dialog id="chat-delete" class="term-dialog small" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-text">
+        <form id="chat-delete-form" method="dialog">
+          <header><h2 id="chat-delete-title">Delete this chat?</h2></header>
+          <div class="term-dialog-body"><p id="chat-delete-text" dir="auto"></p></div>
+          <footer><div class="term-dialog-actions"><button type="button" class="quiet" data-dismiss>Keep it</button><button type="submit" class="primary">Delete chat</button></div></footer>
         </form>
       </dialog>
 

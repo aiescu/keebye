@@ -4,6 +4,7 @@
 import type { Agents, AtWork, OpenRequest, OpenRun, Project } from "../src/terminal-calls";
 import type { Draft, Job } from "../src/tasks";
 import type { News, RunState } from "../src/room-state";
+import { FakeKee } from "./fake-kee";
 import { AGENTS, NO_PLAN, unsettled, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
 
 const KEPT = 256 * 1024;
@@ -39,10 +40,14 @@ export class FakeTerminals {
   /** Commands that fail, with the sentence the app would answer. */
   refuse: Record<string, string> = {};
   called: Array<{ command: string; args: any }> = [];
+  /** The one to chat with. */
+  readonly kee: FakeKee;
   private kept = new Map<string, { seq: number; data: string }>();
   private next = 1;
 
-  constructor(private readonly emit: (event: string, payload?: unknown) => void, private readonly now = () => Date.now()) {}
+  constructor(private readonly emit: (event: string, payload?: unknown) => void, private readonly now = () => Date.now()) {
+    this.kee = new FakeKee(emit, now, () => this.projects);
+  }
 
   /** A terminal that runs already, as after the window was closed and opened again. */
   add(more: Partial<Terminal> = {}, screen = ""): Terminal {
@@ -95,6 +100,12 @@ export class FakeTerminals {
       case "terminals_quit_question": return answer(this.quitQuestion);
       case "terminals_quit": this.quitQuestion = null; return;
     }
+    if (command === "agent_sign_in") {
+      const terminal = this.add({ agent: args.works, project: "", projectName: "" });
+      this.changed();
+      return answer(terminal);
+    }
+    if (command.startsWith("agent_")) return answer(this.kee.invoke(command, args));
     if (command.startsWith("tasks_")) return this.task(command, args);
     switch (command) {
       case "auth_get_state": return answer(this.auth);

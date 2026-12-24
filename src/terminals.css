@@ -47,9 +47,9 @@ button.term-action { flex: none; display: flex; align-items: center; gap: 6px; m
 button.term-action:not(.primary) { border-color: transparent; background: transparent; color: var(--muted); }
 button.term-action:not(.primary):hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 button.term-action.primary { padding-right: 14px; }
-/* With nothing open the start screen has the button to press. */
-.terms:has(.term-empty:not([hidden])) button.term-action.primary { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
-.terms:has(.term-empty:not([hidden])) button.term-action.primary:hover { background: var(--hover); color: var(--ink); }
+/* While Kee is in front, a terminal is the second thing to do. */
+.terms:has(.kee:not([hidden])) button.term-action.primary { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
+.terms:has(.kee:not([hidden])) button.term-action.primary:hover { background: var(--hover); color: var(--ink); }
 .term-action .glyph { width: 16px; height: 16px; }
 
 button.layout-choice { display: grid; place-items: center; width: 30px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--faint); }
@@ -168,47 +168,6 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 
 button.pane-spare { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 0; border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); font-size: 13px; }
 button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background: var(--hover); color: var(--ink); }
-
-/* --- Nothing open yet ------------------------------------------------------------
-   The evening sky, in the frame the first pane will take. */
-.term-empty { flex: 1; min-height: 0; display: flex; margin: 0 6px 6px; overflow: auto; border-radius: 10px; background: var(--sky-wide); color: #fff; }
-.term-empty:focus { outline: none; }
-.empty-stage { display: flex; flex-direction: column; width: 100%; max-width: 1080px; margin: auto; padding: clamp(16px, 4vh, 28px) clamp(18px, 5vw, 56px); }
-.empty-stage h2 { margin: 0; font-size: clamp(28px, 4.1vw, 54px); font-weight: 700; line-height: 1.05; letter-spacing: -.042em; }
-.empty-text { max-width: 62ch; margin: 14px 0 0; color: var(--sky-text); font-size: 14px; line-height: 1.65; text-wrap: pretty; }
-.term-empty[data-state="ready"] .empty-text { order: 1; margin-top: clamp(4px, 2vh, 16px); font-size: 13.5px; }
-button.empty-open { align-self: flex-start; min-height: 34px; margin-top: clamp(12px, 2.4vh, 20px); padding: 4px 14px; border-color: #ffffff52; border-radius: 999px; background: transparent; color: #fff; font-size: 13.5px; font-weight: 600; }
-button.empty-open:hover:not(:disabled) { border-color: #fff; background: var(--sky-fill); }
-.empty-how { display: block; }
-.term-empty[data-state="ready"] .empty-how { display: inline; }
-.terms:has([data-look="blocked"]) .empty-how { display: none; }
-.empty-text .keycap { display: inline-grid; min-width: 0; min-height: 24px; max-width: none; margin: 0 2px; padding: 0 8px; border: 0; border-radius: 7px; box-shadow: 0 2px 0 var(--sky-key-edge); font-size: 12.5px; line-height: 1; vertical-align: .02em; }
-
-.empty-choose { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: clamp(14px, 5vh, 44px); }
-.empty-project { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; }
-.empty-project label { flex: none; color: var(--sky-text); }
-.empty-project select { --muted: var(--sky-text); flex: 0 1 auto; min-width: 0; min-height: 38px; padding-block: 4px; border-color: transparent; background-color: var(--sky-fill); color: #fff; font-weight: 600; }
-.empty-project option { background: var(--card); color: var(--ink); }
-.term-empty button.quiet { flex: none; color: var(--sky-text); font-size: 13px; }
-.term-empty button.quiet:hover:not(:disabled) { background: var(--sky-fill); color: #fff; }
-.empty-agents { display: flex; gap: 6px; }
-button:is(.empty-agent, .empty-task, .empty-solve) { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 13px; border-color: transparent; border-radius: 10px; background: var(--sky-fill); color: #fff; font-size: 13.5px; font-weight: 600; text-align: left; }
-button:is(.empty-agent, .empty-task):hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--sky-fill), #0b1220 35%); }
-button:is(.empty-agent[data-usual], .empty-solve) { background: var(--sky-key); color: var(--sky-key-ink); }
-button:is(.empty-agent[data-usual], .empty-solve):hover:not(:disabled) { border-color: transparent; background: #fff; }
-.empty-agent .app-icon { width: 20px; height: 20px; }
-.empty-agent strong { display: block; font-weight: inherit; line-height: 1.25; }
-.empty-agent small { display: block; color: var(--sky-text); font-size: 11.5px; font-weight: 450; line-height: 1.25; }
-.empty-agent small:empty { display: none; }
-.empty-agent:disabled { opacity: 1; background: none; border-color: #ffffff2e; }
-.empty-agent:disabled :is(.app-icon, strong) { opacity: .6; }
-.empty-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.empty-foot:has(.empty-solve:not([hidden])) { margin-top: clamp(14px, 5vh, 44px); }
-.empty-foot .empty-more:only-child, .empty-solve[hidden] + .empty-more { margin-left: -11px; }
-.term-empty :is(button, select):focus-visible { outline: 2px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 4px #0b1a33; }
-
-/* The bar above names the key too. In a low window the room goes to what can be pressed. */
-@media (max-height: 640px) { .term-empty[data-state="ready"] .empty-how { display: none; } }
 
 /* --- Sheets ------------------------------------------------------------------------ */
 .term-dialog { width: min(560px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-pop); }
@@ -415,8 +374,6 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }
   .new-card, .plan-now, .term-popover, .pane-ask, .term-notice { border: 1px solid; }
-  .empty-text .keycap { border: 1px solid; }
-  button:is(.empty-agent[data-usual], .empty-solve) { border: 3px double; }
   .new-choice :checked + .new-card, .new-seg :checked + span { outline: 3px solid Highlight; outline-offset: -3px; }
   .pane-buttons [data-on] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

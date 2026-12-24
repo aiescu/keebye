@@ -125,7 +125,7 @@ test("a run can be forgotten, one or all, and the keyboard is not lost", async (
   expect(calls("runs_remove_all").length).toBe(1);
   expect(open()).toBe(false);
   expect($("#empty-open").hidden).toBe(true);
-  expect(document.activeElement).toBe($("#term-empty"));
+  expect(document.activeElement).toBe($("#kee-input"));
 });
 
 test("a run that cannot go on says why and stays", async () => {

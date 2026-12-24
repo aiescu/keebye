@@ -1,0 +1,182 @@
+// The first page of the Factory: Kee, one question and one field. Around it
+// what helps to begin, and what to do as long as Kee cannot work yet.
+
+import { preventHeldActivation } from "./activation";
+import { chatCalls, type AgentSetup, type Works } from "./chat-calls";
+import { REPORT } from "./chat-state";
+import { figure, setFigure } from "./figures";
+import type { Line } from "./room-state";
+import { calls, type Project } from "./terminal-calls";
+import { describe, el, hover, make, textButton, write } from "./terminal-dom";
+import { installed, remember, type Offer, type Wish } from "./terminal-new";
+import { AGENTS, NO_PLAN, type Agent } from "./terminal-state";
+import { uiError } from "./ui-error";
+
+export interface StartOwner {
+  offer(): Offer;
+  /** Look again for agents, folders and the account. */
+  load(): Promise<void>;
+  /** The folder that is chosen in the field, or none. */
+  folder(): Project | undefined;
+  /** Put an example into the field. */
+  fill(text: string): void;
+  /** Start a terminal and answer with a sentence when something went wrong. */
+  open(wish: Wish): Promise<string>;
+  openRun(key: string): void;
+  openLink(url: string): void;
+  /** What "What needs me?" is answered with. */
+  report(): Line[];
+  /** Which agent Kee works with was chosen. */
+  chosen(setup: AgentSetup): void;
+  /** The main window, where Keebye is set up. */
+  back(): void;
+  notice(text: string): void;
+}
+
+/** What stands in the way of a chat, or "start" when nothing does. */
+export type Hurdle = "blocked" | "none" | "choose" | "start";
+
+export interface Start {
+  draw(setup: AgentSetup, hurdle: Hurdle, awake: boolean): void;
+  /** Answer "What needs me?" under the examples. */
+  report(): void;
+  /** Bring the answer up to date, if it is there. */
+  refresh(): void;
+  close(): void;
+  /** Put the keyboard on what comes first while there is no field. */
+  focus(): void;
+}
+
+/** What `factory_terminals.rs` answers a free account, and what the chats say. */
+const PRO = /\bneeds? Keebye Pro\b/;
+const GET: [name: string, url: string][] = [["Get Claude Code", "https://claude.com/product/claude-code"], ["Get Codex", "https://openai.com/codex/"]];
+
+/** Sentences that show what one can ask. Without a folder nothing is about files. */
+const EXAMPLES = ["Write a kind reply to a customer whose order is late", "Compare three tools for booking meetings, for a team of five", "Plan a quiet weekend in Lisbon with two children"];
+const IN_FOLDER = ["Tell me in plain words what is in this folder", "Say what changed here in the last week", "Find one thing worth fixing and explain it"];
+
+export function wireStart(owner: StartOwner): Start {
+  const hare = figure("resting", "large"), examples = el("kee-examples"), answer = el("kee-report"), solve = el("kee-solve");
+  const ask = textButton(REPORT, "kee-example");
+  let shown = "";
+  el("kee-figure").replaceWith(hare);
+  hover(ask, "Answered at once, from what goes on here");
+  ask.setAttribute("aria-expanded", "false");
+  ask.setAttribute("aria-controls", "kee-report");
+  ask.onclick = () => { if (answer.hidden) report(); else close(); };
+
+  function drawExamples(): void {
+    const texts = owner.folder() ? IN_FOLDER : EXAMPLES, now = texts.join();
+    if (examples.dataset.drawn === now) return;
+    examples.dataset.drawn = now;
+    examples.replaceChildren(...[ask, ...texts.map(text => {
+      const button = textButton(text, "kee-example");
+      hover(button, "Puts this into the field");
+      button.onclick = () => owner.fill(text);
+      return button;
+    })].map(button => { const line = make("li"); line.append(button, ...(button === ask ? [answer] : [])); return line; }));
+  }
+
+  function report(): void {
+    answer.hidden = false;
+    ask.setAttribute("aria-expanded", "true");
+    shown = "";
+    refresh();
+  }
+
+  function refresh(): void {
+    if (answer.hidden) return;
+    const lines = owner.report(), now = JSON.stringify(lines);
+    if (now === shown) return;
+    shown = now;
+    answer.replaceChildren(...lines.map(({ state, who, says, key }) => {
+      const line = key ? textButton("", "report-line") : make("p", "report-line"), words = make("span");
+      if (who) words.append(make("strong", "", who), " ");
+      words.append(says);
+      line.dataset.state = state;
+      line.append(words);
+      if (key) { hover(line, "Go there"); line.onclick = () => owner.openRun(key); }
+      return line;
+    }));
+  }
+
+  function close(): void {
+    answer.hidden = true;
+    ask.setAttribute("aria-expanded", "false");
+  }
+
+  async function terminal(agent: Agent): Promise<void> {
+    let where = owner.folder();
+    if (!where && agent !== "shell") {
+      where = await calls.chooseProject().catch(error => { owner.notice(uiError(error)); return null; }) ?? undefined;
+      if (!where) return;
+    }
+    // One click never gives more access than the agent's own default.
+    const problem = await owner.open({ agent, project: where?.id ?? "", projectName: where?.name ?? "", access: "ask", prompt: "", plan: NO_PLAN });
+    if (problem) owner.notice(problem); else remember({ agent });
+  }
+
+  /** "Or open a terminal: Claude Code, Codex, Shell", with those that this computer has. */
+  function drawTerminals(): void {
+    const box = el("kee-terminals"), offer = owner.offer(), where = owner.folder()?.name;
+    const agents = offer.agents.blocked ? [] : (Object.keys(AGENTS) as Agent[]).filter(agent => installed(offer, agent)), now = JSON.stringify([agents, where]);
+    if (box.dataset.drawn === now) return;
+    box.dataset.drawn = now;
+    box.replaceChildren(...agents.flatMap((agent, i) => {
+      const button = textButton(AGENTS[agent], "kee-link");
+      describe(button, `Open ${AGENTS[agent]} in a terminal`, agent === "shell" ? `A plain terminal in ${where ?? "your home folder"}` : where ? `The program itself, in ${where}` : "The program itself. Asks which folder to work in.");
+      button.onclick = () => void terminal(agent);
+      // The Return that ended the last terminal may still be held.
+      button.addEventListener("keydown", preventHeldActivation);
+      return [i ? ", " : "Or open a terminal: ", button];
+    }));
+  }
+
+  function drawSolve(pro: boolean, hurdle: Hurdle): void {
+    const now = hurdle + pro;
+    if (solve.dataset.drawn === now) return;
+    solve.dataset.drawn = now;
+    const button = (label: string, className: string, text: string, run: () => void) => {
+      const one = textButton(label, className);
+      hover(one, text);
+      one.onclick = run;
+      return one;
+    };
+    const again = button("Check again", "quiet", "Looks again whether Kee can work", () => void owner.load());
+    if (hurdle === "none") solve.replaceChildren(...GET.map(([name, url]) => button(name, "kee-key", "Opens the page of its maker in your browser", () => owner.openLink(url))), again);
+    else if (pro) solve.replaceChildren(button("See plans", "kee-key", "Opens the plans in your browser", () => void calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))), again);
+    else solve.replaceChildren(button("Open Keebye", "kee-key", "Go back to the main window", owner.back), again);
+  }
+
+  el("kee-choose").addEventListener("submit", event => {
+    event.preventDefault();
+    const picked = el("kee-choose").querySelector<HTMLInputElement>("input:checked")!.value as Works;
+    void chatCalls.choose(picked).then(owner.chosen, error => owner.notice(uiError(error)));
+  });
+
+  return {
+    draw({ name, blocked }, hurdle, awake) {
+      const pro = PRO.test(blocked ?? "");
+      const [title, text] = {
+        start: ["What should get done?", ""],
+        choose: [`Which one should ${name} work with?`, "Both are on this computer, each with your own sign-in. You can change it at any time."],
+        none: [`${name} works with Claude Code or Codex`, "Neither is on this computer yet. Get one of them, sign in there once, and come back."],
+        blocked: pro ? ["The Factory is part of Pro", `${name} works for you here, and so do your own terminals, up to nine side by side. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`]
+          : ["The Factory is not ready yet", blocked ?? ""],
+      }[hurdle];
+      write(el("kee-title"), title);
+      write(el("kee-text"), text);
+      el("kee-text").hidden = !text;
+      setFigure(hare, awake ? "ready" : "resting");
+      el("kee-choose").hidden = hurdle !== "choose";
+      solve.hidden = hurdle !== "blocked" && hurdle !== "none";
+      if (!solve.hidden) drawSolve(pro, hurdle);
+      examples.hidden = hurdle !== "start";
+      if (hurdle !== "start") close(); else drawExamples();
+      drawTerminals();
+      refresh();
+    },
+    report, refresh, close,
+    focus() { (solve.hidden ? el("kee-choose").querySelector<HTMLElement>("input:checked")! : solve.querySelector("button")!).focus(); },
+  };
+}

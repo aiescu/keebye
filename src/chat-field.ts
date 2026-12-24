@@ -1,0 +1,155 @@
+// The one field for everything one says to Kee, and the line under it: which
+// folder it works in, what it may do there, and which agent does the work.
+
+import { deliberateReturn } from "./activation";
+import type { ChatRow, Works } from "./chat-calls";
+import { calls, type Project } from "./terminal-calls";
+import { describe, el, hover, write } from "./terminal-dom";
+import { projectOptions } from "./terminal-new";
+import { AGENTS } from "./terminal-state";
+import { uiError } from "./ui-error";
+
+export interface FieldOwner {
+  projects(): Project[];
+  send(): void;
+  stop(): void;
+  /** The access of the open chat was changed. */
+  allow(access: ChatRow["access"]): void;
+  /** Name, notes and agent. */
+  about(): void;
+  /** Another folder was chosen for the next chat. */
+  picked(): void;
+  /** The keyboard came to the field or left it. */
+  typing(on: boolean): void;
+  notice(text: string): void;
+}
+
+export interface Field {
+  /** `chat` null: the next message begins one. */
+  draw(chat: ChatRow | null, name: string, works: Works | null): void;
+  /** What stands there now. `project` is the id of a listed folder. */
+  read(): { text: string; project: string | null; access: ChatRow["access"] };
+  set(text: string): void;
+  /** Until the app has answered, nothing can be sent twice. */
+  wait(on: boolean): void;
+  /** A sentence under the field, "" for none. */
+  problem(text: string): void;
+  focus(): void;
+  hasKeyboard(): boolean;
+}
+
+/** The folder of the last chat. What Kee may do there is asked anew each time. */
+const FOLDER = "keebye.kee.folder";
+const recall = (): string => { try { return localStorage.getItem(FOLDER) ?? ""; } catch { return ""; } };
+const remember = (path: string): void => { try { localStorage.setItem(FOLDER, path); } catch { /* The next one starts without. */ } };
+
+export function wireField(owner: FieldOwner): Field {
+  const input = el<HTMLTextAreaElement>("kee-input"), send = el<HTMLButtonElement>("kee-send"), stop = el<HTMLButtonElement>("kee-stop");
+  const folder = el<HTMLSelectElement>("kee-folder"), access = el<HTMLSelectElement>("kee-access"), browse = el<HTMLButtonElement>("kee-browse");
+  let listed = "", waits = false, open: ChatRow | null = null, called = "Kee";
+
+  const chosen = (): Project | undefined => owner.projects().find(one => one.id === folder.value);
+
+  /** As high as its text, up to the most that the style sheet allows. */
+  function grow(): void {
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight ? input.scrollHeight + "px" : "";
+  }
+
+  function edited(): void {
+    grow();
+    send.disabled = waits || !input.value.trim();
+    write(el("kee-problem"), "");
+  }
+
+  function drawFolders(): void {
+    const projects = owner.projects(), now = JSON.stringify(projects);
+    if (now === listed) return;
+    const first = !listed, before = folder.value;
+    listed = now;
+    folder.replaceChildren(new Option("No folder", ""), ...projectOptions(projects));
+    folder.value = (first ? projects.find(one => one.detail === recall())?.id : projects.find(one => one.id === before)?.id) ?? "";
+  }
+
+  function drawLine(): void {
+    const where = chosen(), place = open?.project;
+    write(el("kee-place"), place?.name ?? "No folder");
+    hover(el("kee-place"), place ? place.path : `${called} sees no files in this chat`);
+    el("kee-place").hidden = !open;
+    el("kee-folder-pick").hidden = !!open || !owner.projects().length;
+    browse.hidden = !!open;
+    write(browse, owner.projects().length ? "Browse…" : "Choose a folder…");
+    write(el("kee-folder-name"), where?.name ?? "No folder");
+    hover(folder, where ? where.detail : `${called} sees no files. Choose a folder to let it look at your work.`);
+    // Without a folder there is nothing that it could change.
+    el("kee-access-pick").hidden = open ? !place : !where;
+    write(el("kee-access-name"), access.selectedOptions[0].textContent);
+    access.setAttribute("aria-label", `What ${called} may do in ${(place ?? where)?.name ?? "the folder"}`);
+    hover(access, access.value === "edit" ? "It changes files there. It never sends or publishes anything." : "It reads what is there and changes nothing");
+  }
+
+  function pick(project: Project | undefined): void {
+    folder.value = project?.id ?? "";
+    remember(project?.detail ?? "");
+    access.value = "read";
+    owner.picked();
+  }
+
+  input.addEventListener("input", edited);
+  input.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (deliberateReturn(event)) owner.send();
+  });
+  input.addEventListener("focus", () => owner.typing(true));
+  input.addEventListener("blur", () => owner.typing(false));
+  window.addEventListener("resize", grow);
+  el("kee-form").addEventListener("submit", event => { event.preventDefault(); owner.send(); });
+  stop.onclick = () => owner.stop();
+  // A click into the empty part of the card means the text, as in every field.
+  el("kee-form").querySelector(".kee-field")!.addEventListener("mousedown", event => {
+    if ((event.target as Element).closest("textarea, button, select, .kee-place")) return;
+    event.preventDefault();
+    input.focus();
+  });
+  folder.onchange = () => pick(chosen());
+  access.onchange = () => { drawLine(); if (open) owner.allow(access.value as ChatRow["access"]); };
+  browse.onclick = async () => {
+    const picked = await calls.chooseProject().catch(error => { owner.notice(uiError(error)); return null; });
+    if (!picked) return;
+    const projects = owner.projects();
+    if (!projects.some(one => one.id === picked.id)) projects.unshift(picked);
+    drawFolders();
+    pick(picked);
+    input.focus();
+  };
+  el("kee-with").onclick = () => owner.about();
+
+  return {
+    draw(chat, name, works) {
+      // The next chat may only look, whatever the last one could do.
+      if (open?.id !== chat?.id) access.value = "read";
+      open = chat;
+      called = name;
+      drawFolders();
+      if (chat) access.value = chat.access;
+      drawLine();
+      const agent = chat?.works ?? works;
+      write(el("kee-with"), agent ? "with " + AGENTS[agent] : "");
+      if (agent) describe(el("kee-with"), `${name} works with ${AGENTS[agent]}. Name and notes`, `Give ${name} a name and notes, or let another agent do the work`);
+      input.placeholder = chat ? `Message to ${name}` : "Ask a question or describe the work";
+      input.setAttribute("aria-label", `Message to ${name}`);
+      const busy = chat?.state === "working", held = document.activeElement === send || document.activeElement === stop;
+      send.hidden = busy;
+      stop.hidden = !busy;
+      if (held && document.activeElement !== (busy ? stop : send)) input.focus();
+      send.disabled = waits || !input.value.trim();
+    },
+    read: () => ({ text: input.value.trim(), project: folder.value || null, access: access.value as ChatRow["access"] }),
+    set(text) { input.value = text; edited(); },
+    wait(on) { waits = on; send.disabled = on || !input.value.trim(); },
+    problem(text) { write(el("kee-problem"), text); },
+    focus() { input.focus(); },
+    hasKeyboard: () => document.activeElement === input,
+  };
+}
