@@ -39,9 +39,16 @@ You pick the folder yourself, from the list or in the dialog of your system. It 
 The two agents keep to this in different ways:
 
 - **Claude Code** gets only the tools for reading, searching and, if you allow it, changing files. It cannot run commands, so it cannot run your tests either. With a folder it sees the results of a web search and cannot open the pages, so that a page cannot make it give away what stands in your files.
-- **Codex** can run commands inside its own sandbox. The sandbox has no network and keeps Codex from writing outside the folder and the system's folders for temporary files. It does not keep Codex from reading other files on your computer. Kee is told to leave them alone unless you name them. Its web search uses a stored index, not the live pages.
+- **Codex** can run commands inside its own sandbox. The sandbox has no network and keeps Codex from writing outside the folder and the system's folders for temporary files. It does not keep Codex from reading other files on your computer, also in a chat without a folder. Kee is told to leave them alone, and nothing but that holds it back. If that is not enough for you, choose Claude Code. Its web search uses a stored index, not the live pages.
 
-Your own settings, rules and connected services for these agents do not count in a chat, so a model you chose there is not used either. Kee is also told never to commit, push, publish, send or pay. Read what Kee changed before you use it.
+Keebye starts both agents without your own setup for them, as far as their options allow it:
+
+- **Claude Code** ignores the settings files of yours and of the project, your skills and the MCP servers you added. Settings that an organization manages still count.
+- **Codex** does not load your `config.toml`, nor the `.rules` files of yours and of the project.
+
+So a model that you chose in these files is not used either. Neither agent promises to leave out files with instructions, such as `CLAUDE.md` or `AGENTS.md`, so these may still count.
+
+Kee is also told never to commit, push, publish, send or pay. Read what Kee changed before you use it.
 
 ## When it cannot go on
 
