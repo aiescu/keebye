@@ -55,11 +55,11 @@ A walkthrough of setup, the dashboard, local AI polish and starting an agent by 
 
 ## Several agents in one window
 
-![The Factory with four terminals: one agent needs an answer, the Second Reader is finished, one works and one waits for its limit](docs/readme/factory.png)
+![The Factory with four terminals: one agent needs an answer, one is finished, one works and one waits for its limit](docs/readme/factory.png)
 
 The **Factory** holds up to nine terminals side by side: Claude Code, Codex or a plain shell, each in its own project. The list at the left says who needs you, who is ready and who still works. Speak to the terminal you clicked, or send one prompt to several.
 
-- **A crew.** Start an agent as the Second Reader, the Planner, the Designer or the Writer. Each has its own short working instructions, which you can read before it starts.
+- **Kee.** Write or say what should get done, in a chat instead of a terminal. Kee works through the Claude Code or Codex on your computer and changes no file until you allow it. [More about Kee](docs/agent.md).
 - **Long runs.** At a usage limit Keebye can wait for the reset and let the agent go on. **Work until** ends a run after a number of hours or prompts, and runs your own check, such as `npm test`, after each round.
 - **Notices.** A small card at the bottom of the screen says when an agent needs you or is ready.
 - **After a restart.** Keebye still knows which agents were open. Each one waits until you press **Continue**.
@@ -129,7 +129,8 @@ Open Keebye, sign in and choose your languages. Allow the microphone and grant A
 | Terminal mode and voice commands (on Windows, in terminals you open in Keebye) | | Yes |
 | Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
-| Up to nine terminals side by side, with a crew and autonomous mode (beta) | | Yes |
+| Kee, one agent to write to in a chat (beta) | | Yes |
+| Up to nine terminals side by side, with autonomous mode (beta) | | Yes |
 
 Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [See plans and pricing](https://keebye.com/#pricing).
 

@@ -7,8 +7,8 @@ The text for the release page. Publish it before the update feed changes, see [C
 ## New
 
 - **Setup** asks for your languages, shows how loud the microphone is, opens the right page of System Settings on a Mac and ends with a first dictation of your own.
-- **Factory** (Pro) is one window for up to nine terminals and for tasks in the background. A list says what needs you, what is ready and what still works. Claude Code and Codex run with your own accounts.
-- **The crew** stands on a shelf in the Factory. The Lookout says what is going on. The Second Reader, the Planner, the Designer and the Writer each do one kind of work.
+- **Factory** (Pro) is one window for Kee, for up to nine terminals and for tasks in the background. A list says what needs you, what is ready and what still works. Claude Code and Codex run with your own accounts.
+- **Kee** (Pro) is one agent for whatever you want done. You write or dictate in a chat, and Kee works through the Claude Code or Codex on your computer. You choose whether Kee only looks or may change files in the folder you picked.
 - **Longer runs.** An agent can go on when its usage limit resets, get the prompt again when it has finished, or work until a time, a number of prompts or a check that passes.
 - **Notices** at the bottom of the screen say when an agent needs you or is ready. You can turn them off in Settings.
 - **Account** and **Invite friends** have new pages.
@@ -25,4 +25,4 @@ Settings, dictionary and history of 0.2.0 are taken over. Do not open them with 
 
 ## Text for `latest.json`
 
-> Needs a Mac with Apple silicon and macOS 13.4 or later. New setup, the Factory with its crew, longer runs and notices.
+> Needs a Mac with Apple silicon and macOS 13.4 or later. New setup, the Factory with its agent Kee, longer runs and notices.

@@ -97,4 +97,5 @@ An agent's completion message is not proof of a passing test. Check the activity
 - Keebye starts the CLI in the reviewed project and passes the prompt through standard input. It stops on reported file writes outside the approved scope. CLI permissions and operating system protections still matter.
 - Signing out stops active tasks and clears pending work. Turning the second shortcut off leaves tasks alone. The CLI may keep its own logs or sessions.
 - To work with an agent yourself, or with several side by side, open them as [terminals in the Factory](terminals.md).
+- To go back and forth with one agent in a chat, [write to Kee](agent.md).
 - To dictate into a terminal you already have open, focus it and use the ordinary dictation key. In a Keebye terminal, stay in the same pane until the words appear. See [terminal support](compatibility.md). [Ask by voice](ask-by-voice.md) is a separate, optional tool that lets an agent ask you a question.
