@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 const CORE: &str = include_str!("agent/core.md");
 
+/// How Kee does each kind of work, in the order it is told.
+const SKILLS: &[&str] = &[include_str!("agent/write.md")];
+
 /// What the agent is called until the person gives it another name.
 pub const NAME: &str = "Kee";
 /// Most characters of a name that the person gives it.
@@ -46,6 +49,10 @@ pub struct Facts {
 /// Everything Kee is told before a message. The person's own notes come last.
 pub fn instructions(note: &str, facts: &Facts) -> String {
     let mut text = format!("{CORE}\n{}", this_chat(facts));
+    for skill in SKILLS {
+        text.push('\n');
+        text.push_str(skill);
+    }
     let note = note.trim();
     if !note.is_empty() {
         let note: String = note.chars().take(MOST_NOTE_CHARS).collect();
@@ -130,6 +137,22 @@ mod tests {
         instructions("", &facts(Some("shop"), Access::Edit))
     }
 
+    /// The lines under `title`, up to the next heading.
+    fn part(title: &str) -> String {
+        let text = text();
+        let lines = text.lines().skip_while(|line| *line != title).skip(1);
+        let lines: Vec<&str> = lines.take_while(|line| !line.starts_with('#')).collect();
+        assert!(!lines.is_empty(), "{title}");
+        lines.join("\n")
+    }
+
+    fn keeps(title: &str, sentences: &[&str]) {
+        let part = part(title);
+        for sentence in sentences {
+            assert!(part.contains(sentence), "{title}: {sentence}");
+        }
+    }
+
     /// The sentences that must not get lost when somebody edits the text.
     #[test]
     fn the_core_keeps_its_most_important_sentences() {
@@ -155,14 +178,7 @@ mod tests {
     /// What Kee leaves to the person, whatever the wish is.
     #[test]
     fn the_nevers_name_every_step_that_belongs_to_the_person() {
-        let text = text();
-        let never: Vec<&str> = text
-            .lines()
-            .skip_while(|line| *line != "## Never")
-            .skip(1)
-            .take_while(|line| !line.starts_with('#'))
-            .collect();
-        let never = never.join("\n").to_lowercase();
+        let never = part("## Never").to_lowercase();
         for word in [
             "send",
             "post",
@@ -320,5 +336,18 @@ mod tests {
         // JSON writes these texts the same way, so its reader can judge.
         let read: String = serde_json::from_str(&line).unwrap();
         assert_eq!(read, text);
+    }
+
+    #[test]
+    fn writing_keeps_the_persons_voice_and_invents_nothing() {
+        keeps(
+            "## Writing",
+            &[
+                "mend its mistakes and leave the rest",
+                "The voice is the person's.",
+                "Never invent a number, a quote, a customer or a review.",
+                "`[check: …]`",
+            ],
+        );
     }
 }
