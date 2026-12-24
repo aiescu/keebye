@@ -11,6 +11,9 @@ export class FakeKee {
   /** The newest first. */
   chats: Chat[] = [];
   private next = 1;
+  private changes = 0;
+  /** Each row as it was given away last. */
+  private readonly given = new Map<string, string>();
 
   constructor(private readonly emit: (event: string, payload?: unknown) => void, private readonly now: () => number, private readonly projects: () => Project[]) {}
 
@@ -18,7 +21,7 @@ export class FakeKee {
   add(items: NewItem[] = [], more: Partial<ChatRow> = {}): Chat {
     const chat: Chat = {
       id: "c-" + this.next++, title: "A chat", project: null, works: this.setup.works ?? "claude", access: "read", state: "resting", line: "",
-      updatedAt: this.at(), keepGoing: false, retryAt: null, items: [], ...more,
+      updatedAt: this.at(), keepGoing: false, retryAt: null, change: 0, items: [], ...more,
     };
     this.put(chat, items);
     this.chats.unshift(chat);
@@ -40,6 +43,7 @@ export class FakeKee {
       case "agent_chat": {
         const chat = this.get(args.id);
         if (chat.state === "ready") chat.state = "resting";
+        this.row(chat);
         return chat;
       }
       case "agent_send": return this.send(args);
@@ -69,6 +73,7 @@ export class FakeKee {
     const chat = id ? this.get(id) : this.add([], { title: text, project: folder ? { id: folder.id, name: folder.name, path: folder.detail } : null, access: folder ? access : "read", keepGoing });
     this.put(chat, [{ kind: "you", text }]);
     this.begin(chat);
+    this.row(chat);
     return chat;
   }
 
@@ -80,7 +85,13 @@ export class FakeKee {
   }
 
   private at = (): string => new Date(this.now()).toISOString();
-  private row({ items: _, ...row }: Chat): ChatRow { return row; }
+  /** The row for whoever asks. It has a new number when it is not the one that was given away last. */
+  private row(chat: Chat): ChatRow {
+    const now = (): ChatRow => { const { items: _, ...row } = chat; return row; };
+    if (this.given.get(chat.id) !== JSON.stringify(now())) chat.change = ++this.changes;
+    this.given.set(chat.id, JSON.stringify(now()));
+    return now();
+  }
   private put(chat: Chat, items: NewItem[]): ChatItem[] {
     return items.map(item => {
       const last = chat.items[chat.items.length - 1]?.seq ?? 0, seq = item.seq ?? last + 1;

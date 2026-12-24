@@ -123,11 +123,19 @@ export function wireKee(owner: KeeOwner): Kee {
 
   // --- What the app says -------------------------------------------------------
 
-  const place = (next: ChatRow): void => { const at = rows.findIndex(one => one.id === next.id); if (at < 0) rows.unshift(next); else rows[at] = next; };
+  /** False: a later row is there already, and it stays. */
+  function place(next: ChatRow): boolean {
+    const at = rows.findIndex(one => one.id === next.id);
+    if (rows[at]?.change > next.change) return false;
+    if (at < 0) rows.unshift(next); else rows[at] = next;
+    return true;
+  }
 
   function take({ items, ...next }: Chat): void {
-    place(next);
+    const latest = place(next);
     loaded.set(next.id, { ...next, items });
+    // It has gone on since this answer was given.
+    if (!latest) void read(next.id);
   }
 
   function hear({ row: next, items }: ChatNews): void {
@@ -173,7 +181,7 @@ export function wireKee(owner: KeeOwner): Kee {
     const who = account, all = await chatCalls.chats().catch(() => null);
     await released();
     if (!all || who !== account) return;
-    rows = all;
+    rows = all.map(one => { const known = rows.find(({ id }) => id === one.id); return known && known.change > one.change ? known : one; });
     if (current && !row()) begin();
     draw();
     owner.changed();

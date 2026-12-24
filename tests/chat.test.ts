@@ -443,6 +443,37 @@ test("Return while it works keeps the words, and Stop ends the work", async () =
   expect(document.activeElement).toBe(field());
 });
 
+/** The answer to `command` is on its way while `meanwhile` happens, and comes after the news of that. */
+const overtaken = (command: string, meanwhile: () => void) => {
+  bridge.invoke = (name: string, args: unknown) => {
+    const answer = app.invoke(name, args);
+    if (name === command) meanwhile();
+    return answer;
+  };
+};
+
+test("an answer that comes after later news changes nothing", async () => {
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "It did not work.", action: "retry" }], { state: "needs" });
+  await settle(50);
+  overtaken("agent_retry", () => app.kee.does(chat.id, [{ seq: 3, kind: "note", tone: "problem", text: "Could not start.", action: "retry" }], { state: "needs", line: "Could not start" }));
+  await click(named("Try again"));
+  expect([$("#kee-send").hidden, $("#kee-stop").hidden]).toEqual([false, true]);
+  overtaken("agent_chats", () => app.kee.does(chat.id, [], { title: "A better name" }));
+  bridge.listeners.get("agent-chats-changed")!({ payload: null });
+  await settle(50);
+  expect([$("#chat-title").textContent, $(".run[data-kind=chat] .run-name").textContent]).toEqual(["A better name", "A better name"]);
+});
+
+test("a chat that has gone on while it was read is read once more", async () => {
+  const chat = app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello", state: "working" });
+  await start();
+  overtaken("agent_chat", () => { if (chat.state === "working") app.kee.does(chat.id, [{ kind: "agent", text: "Good morning.", done: true }], { state: "needs" }); });
+  await click(".run[data-kind=chat]");
+  expect(calls("agent_chat")).toHaveLength(2);
+  expect([$(".answer").textContent, $("#kee-stop").hidden]).toEqual(["Good morning.", true]);
+});
+
 test("news that was missed is read again", async () => {
   const chat = await working();
   const count = calls("agent_chat").length, listener = bridge.listeners.get("agent-chat")!;

@@ -21,6 +21,8 @@ export interface ChatRow {
   /** Go on by itself once the limit has reset, and when that is. */
   keepGoing: boolean;
   retryAt: string | null;
+  /** Grows with every change. Answers and events can overtake each other, and the row with the larger number is the later one. */
+  change: number;
 }
 
 export type You = { seq: number; kind: "you"; text: string; at: string };
