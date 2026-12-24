@@ -334,16 +334,18 @@ pub async fn agent_chats(app: AppHandle, webview: tauri::Webview) -> Result<Vec<
     away(app, |desk| desk.rows()).await
 }
 
-/// A chat to look at, which also means that the person has seen it.
+/// A chat to read. Only the page knows whether the person has it in front of
+/// them and so has `seen` it.
 #[tauri::command]
 pub async fn agent_chat(
     app: AppHandle,
     webview: tauri::Webview,
     id: String,
+    seen: bool,
 ) -> Result<Chat, String> {
     admit(&webview)?;
     away(app, move |desk| {
-        let (row, items) = desk.chat(&id)?;
+        let (row, items) = desk.chat(&id, seen)?;
         Ok(Chat { row, items })
     })
     .await

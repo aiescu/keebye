@@ -491,11 +491,12 @@ impl Desk {
         })
     }
 
-    /// A chat to look at. An answer that was new is not new any more.
-    pub fn chat(&self, id: &str) -> Result<(Row, Vec<Item>), String> {
+    /// A chat to look at. Once the person has `seen` it, nothing in it is new
+    /// any more.
+    pub fn chat(&self, id: &str, seen: bool) -> Result<(Row, Vec<Item>), String> {
         let (news, chat) = self.open_chat(id, |chat, _| {
-            let news = !std::mem::replace(&mut chat.head.row.seen, true);
-            if chat.head.row.state == State::Ready {
+            let news = seen && !std::mem::replace(&mut chat.head.row.seen, true);
+            if seen && chat.head.row.state == State::Ready {
                 chat.head.row.state = State::Resting;
             }
             let items = chat.log().items().to_vec();

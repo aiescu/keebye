@@ -252,7 +252,7 @@ fn settled(desk: &Desk, id: &str) -> Row {
 }
 
 fn items(desk: &Desk, id: &str) -> Vec<Item> {
-    desk.chat(id).unwrap().1
+    desk.chat(id, false).unwrap().1
 }
 
 /// What was said, by both.
@@ -491,7 +491,7 @@ fn signing_out_stops_and_hides_the_chats_but_keeps_them() {
     let ben = Account::new("ben@example.com".into(), Some(4));
     stage.signs_in(Some(ben));
     assert!(desk.rows().unwrap().is_empty());
-    assert!(desk.chat(&id).is_err());
+    assert!(desk.chat(&id, false).is_err());
     stage.signs_in(ana);
     assert_eq!(desk.rows().unwrap().len(), 2);
     assert_eq!(row(&desk, &id).state, State::Resting);
@@ -549,7 +549,7 @@ fn a_chat_that_cannot_be_read_is_not_written_over() {
     let later = stage.desk();
     later.rows().unwrap();
     stage.db.remove_chat("ana@example.com", &id).unwrap();
-    assert!(later.chat(&id).is_err());
+    assert!(later.chat(&id, true).is_err());
     assert!(later.send(again(&id, &stage, "More")).is_err());
     later.save(&id);
     assert!(stage.db.chats("ana@example.com").unwrap().is_empty());
@@ -609,8 +609,18 @@ fn an_answer_is_new_until_the_person_sees_it() {
     let desk = stage.desk();
     let id = desk.send(stage.message("Hello")).unwrap().0.id;
     assert_eq!(settled(&desk, &id).state, State::Ready);
-    desk.chat(&id).unwrap();
-    assert_eq!(row(&desk, &id).state, State::Resting);
+    // Its page is there, but the person is somewhere else.
+    let (read, items) = desk.chat(&id, false).unwrap();
+    assert_eq!(
+        (read.state, read.seen, items.len()),
+        (State::Ready, false, 2)
+    );
+    assert_eq!(row(&desk, &id), read);
+    assert_eq!(stage.stood(&id), Some(RunState::Ready));
+    let (read, _) = desk.chat(&id, true).unwrap();
+    assert_eq!((read.state, read.seen), (State::Resting, true));
+    assert_eq!(row(&desk, &id), read);
+    assert_eq!(stage.stood(&id), Some(RunState::Resting));
     *stage.front.lock().unwrap() = Some(id.clone());
     desk.send(again(&id, &stage, "More")).unwrap();
     assert_eq!(settled(&desk, &id).state, State::Resting);
@@ -629,7 +639,9 @@ fn a_chat_needs_the_person_until_they_have_looked() {
     let later = stage.desk();
     later.follow(stage.who.lock().unwrap().as_ref());
     assert_eq!(stage.stood(&id), Some(RunState::NeedsYou));
-    assert_eq!(later.chat(&id).unwrap().0.state, State::Needs);
+    later.chat(&id, false).unwrap();
+    assert_eq!(stage.stood(&id), Some(RunState::NeedsYou));
+    assert_eq!(later.chat(&id, true).unwrap().0.state, State::Needs);
     assert_eq!(stage.stood(&id), Some(RunState::Resting));
     let kept = row(&stage.desk(), &id);
     assert_eq!((kept.state, kept.seen), (State::Needs, true));
@@ -719,7 +731,7 @@ fn the_page_gets_a_chat_in_one_piece() {
     let desk = stage.desk();
     let id = desk.send(stage.message("Hello")).unwrap().0.id;
     settled(&desk, &id);
-    let (row, items) = desk.chat(&id).unwrap();
+    let (row, items) = desk.chat(&id, true).unwrap();
     let chat = serde_json::to_value(super::Chat { row, items }).unwrap();
     assert_eq!(chat["id"], id);
     assert_eq!(chat["state"], "resting");
