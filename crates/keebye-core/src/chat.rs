@@ -399,6 +399,46 @@ impl Log {
     }
 }
 
+/// Most bytes of an earlier chat that a new conversation begins with, and of
+/// one message in it.
+const MOST_RECAP: usize = 24 * 1024;
+const MOST_RECAP_ITEM: usize = 4 * 1024;
+
+/// The last message of the person for a program that knows nothing of the chat
+/// so far. `None` without a message.
+pub fn recap(items: &[Item]) -> Option<String> {
+    let asked = |item: &Item| matches!(item, Item::You { .. });
+    let at = items.iter().rposition(asked)?;
+    let Item::You { text: message, .. } = &items[at] else {
+        return None;
+    };
+    let mut bytes = 0;
+    let mut said: Vec<String> = items
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(n, _)| *n != at)
+        .filter_map(|(_, item)| match item {
+            Item::You { text, .. } => Some(("The person wrote", text)),
+            Item::Agent { text, .. } => Some(("You answered", text)),
+            _ => None,
+        })
+        .map(|(who, text)| format!("{who}:\n{}", clip(text, MOST_RECAP_ITEM)))
+        .take_while(|said| {
+            bytes += said.len();
+            bytes <= MOST_RECAP
+        })
+        .collect();
+    if said.is_empty() {
+        return Some(message.clone());
+    }
+    said.reverse();
+    Some(format!(
+        "This chat goes on in a new conversation. What was said in it so far, oldest first:\n\n{}\n\nWork on the last message may have begun already, so look first at what is there.\n\nThe last message of the person:\n\n{message}",
+        said.join("\n\n")
+    ))
+}
+
 /// Most characters of a title, also of one that the person writes.
 pub const MOST_TITLE: usize = 60;
 
@@ -680,5 +720,35 @@ mod tests {
         assert!(long.ends_with("word…") && long.chars().count() <= MOST_TITLE);
         let long = title(&format!("https://example.com/{}", "a".repeat(200)));
         assert!(long.ends_with('…') && long.chars().count() == MOST_TITLE);
+    }
+
+    #[test]
+    fn a_new_conversation_begins_with_what_was_said() {
+        let mut log = Log::default();
+        assert_eq!(recap(log.items()), None);
+        log.you("Make it calmer", AT);
+        log.think();
+        assert_eq!(recap(log.items()).as_deref(), Some("Make it calmer"));
+        log.answer("I changed the blue.", AT);
+        log.note(Tone::Problem, "At a limit.", None);
+        log.you("And the red?", AT);
+        log.answer("I began with", AT);
+        let text = recap(log.items()).unwrap();
+        let place = |part: &str| text.find(part).unwrap_or(usize::MAX);
+        let order = [
+            place("The person wrote:\nMake it calmer"),
+            place("You answered:\nI changed the blue."),
+            place("You answered:\nI began with"),
+            place("The last message of the person:\n\nAnd the red?"),
+        ];
+        assert!(order.is_sorted() && order[3] < text.len(), "{text}");
+        assert!(!text.contains("At a limit") && text.ends_with("And the red?"));
+
+        for _ in 0..100 {
+            log.answer(&"long ".repeat(2000), AT);
+            log.you("Next", AT);
+        }
+        let text = recap(log.items()).unwrap();
+        assert!(text.len() < MOST_RECAP + 1024 && !text.contains("calmer"));
     }
 }
