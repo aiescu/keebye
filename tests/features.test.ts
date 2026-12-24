@@ -124,6 +124,15 @@ test("the buttons for names and texts lead to the field where one begins", () =>
   }
 });
 
+test("the sentence about names says that the dictionary wants two things and only swaps them", () => {
+  // It compares words. A name that is misheard in another way the next time stays wrong.
+  expect(el("dict-from").getAttribute("aria-label")).toBe("Word as heard");
+  expect(el("dict-to").getAttribute("aria-label")).toBe("Word as written");
+  const said = el("feature-name-panel").querySelector("p")!.textContent!;
+  expect(said).toMatch(/heard.*spelled.*swaps one for the other/);
+  expect(said + el("feature-name").dataset.hover).not.toMatch(/once|right|for good/i);
+});
+
 // --- Free and Pro --------------------------------------------------------------
 
 test("what needs Pro says so to people who do not have it, and to nobody else", () => {
