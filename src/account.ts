@@ -143,13 +143,14 @@ export function checkedWords(plan: AccountPlan, now: number): string {
 
 /** What `history_stats` tells besides its numbers. */
 export interface HistoryState { recording_enabled: boolean; problem: string | null }
-/** What stays on this computer, and what does not. */
-export function keptWords(plan: AccountPlan, history: HistoryState | null): string {
+/** What stays on this computer, and what does not. `left`: dictations from before history was switched off. */
+export function keptWords(plan: AccountPlan, history: HistoryState | null, left = false): string {
   if (history?.problem) return "Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.";
-  const chats = pays(plan) ? " and your chats with Kee" : "";
-  const here = history?.recording_enabled === false ? `Your dictionary${chats}, but no new dictations.`
-    : `Your dictations for 30 days${chats ? `, your dictionary${chats}` : " and your dictionary"}.`;
-  return `${here} Your name, email and plan are kept online.`;
+  const list = (...items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+  const rest = ["your dictionary", ...pays(plan) ? ["your chats with Kee"] : []];
+  const here = history?.recording_enabled !== false ? list("your dictations for 30 days", ...rest)
+    : left ? `${list(...rest, "your earlier dictations until they are 30 days old")}, but no new ones` : `${list(...rest)}, but no new dictations`;
+  return `${here[0].toUpperCase()}${here.slice(1)}. Your name, email and plan are kept online.`;
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */
@@ -182,6 +183,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let knownFor: number | undefined;
   let asking: Promise<boolean> | null = null;
   let history: HistoryState | null = null;
+  let left = false;
   /** What came of a check, next to the button that asked for it, until the page is opened again. */
   let said: { at: "card" | "row"; text: string } | null = null;
 
@@ -214,7 +216,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
     write(byId("account-checked"), said?.at === "row" ? said.text : checkedWords(plan, Date.now()));
     show("pro-check", pays(plan) && plan.action !== "check_plan");
-    write(byId("account-kept"), keptWords(plan, history));
+    write(byId("account-kept"), keptWords(plan, history, left));
 
     // Otherwise the button on the card leads there.
     show("account-billing", pays(plan) && plan.action === "check_plan");
@@ -275,6 +277,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     await released();
     if (request !== counts || !auth?.authenticated) return;
     history = state;
+    left = stats?.dictations_total !== 0;
     draw();
     write(byId("account-words"), wordsText(stats, state?.recording_enabled !== false));
     const days = stats ? lastMonth(stats).days.map(entry => entry.words) : [];

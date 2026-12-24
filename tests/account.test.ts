@@ -87,6 +87,9 @@ test("one line says what is kept on this computer and what is not, as far as it 
   expect(keptWords(free(), null)).toBe(`Your dictations for 30 days and your dictionary. ${online}`);
   expect(keptWords(plan(), { recording_enabled: false, problem: null })).toBe(`Your dictionary and your chats with Kee, but no new dictations. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: null })).toBe(`Your dictionary, but no new dictations. ${online}`);
+  // Switching history off deletes nothing.
+  expect(keptWords(plan(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary, your chats with Kee and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
+  expect(keptWords(free(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
   expect(keptWords(plan(), { recording_enabled: true, problem: "The key is gone." })).toBe("Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.");
 });
 
@@ -255,10 +258,20 @@ test("a check asked for while the page is still asking waits for that answer", a
 
 test("the page says what is saved here and leads to the setting for it", async () => {
   replies.history_stats = () => ({ recording_enabled: false, problem: null });
+  replies.insights_stats = () => month([]);
   const account = page();
   account.render(ada, true); account.opened(); await settle();
   expect(el("account-computer").hidden).toBe(false);
   expect(el("account-kept").textContent).toMatch(/^Your dictionary and your chats with Kee, but no new dictations\./);
+  // The numbers above count dictations that are still there, and so does this line.
+  replies.insights_stats = () => month([400, 0, 643], {}, 6);
+  account.opened(); await settle();
+  expect(text("month-dictations")).toBe("12");
+  expect(el("account-kept").textContent).toMatch(/ and your earlier dictations until they are 30 days old, but no new ones\./);
+  // Where nobody could count them, they may be there all the same.
+  replies.insights_stats = () => { throw "busy"; };
+  account.opened(); await settle();
+  expect(el("account-kept").textContent).toMatch(/your earlier dictations/);
   const way = el("account-kept").closest(".set-row")!.querySelector("button")!;
   expect([way.textContent, way.dataset.navigate, way.dataset.focus]).toEqual(["History settings", "settings", "history-enabled"]);
   account.render({ authenticated: false, session_revision: 5, user: null }, false); await settle();
