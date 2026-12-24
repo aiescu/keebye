@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::steps::{Doing, Steps};
 use super::{Log, Works};
 use crate::excerpt::{first_line, shorten, shown_path};
+use crate::insights::civil_from_days;
 use crate::task_limit::{Limit, Watch};
 
 /// When something happened.
@@ -23,6 +24,29 @@ pub struct Moment {
     pub utc_offset: i32,
     /// ISO 8601, UTC, for the page.
     pub iso: String,
+}
+
+impl Moment {
+    /// The day where the person is, as one writes it: 24 December 2026.
+    pub fn day(&self) -> String {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let local = self.unix + i64::from(self.utc_offset);
+        let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+        format!("{day} {} {year}", MONTHS[month as usize - 1])
+    }
 }
 
 /// How a turn went.
@@ -461,6 +485,23 @@ mod tests {
 {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}},"parent_tool_use_id":null}
 {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private thought"}},"parent_tool_use_id":null}
 "#;
+
+    #[test]
+    fn a_day_is_the_one_on_the_persons_own_calendar() {
+        let day = |unix, utc_offset| {
+            let iso = String::new();
+            Moment {
+                unix,
+                utc_offset,
+                iso,
+            }
+            .day()
+        };
+        // 2026-12-24 22:30 UTC.
+        assert_eq!(day(1_798_151_400, 0), "24 December 2026");
+        assert_eq!(day(1_798_151_400, 7_200), "25 December 2026");
+        assert_eq!(day(1_798_151_400 + 7 * 86_400, 7_200), "1 January 2027");
+    }
 
     #[test]
     fn claude_answers_in_pieces_and_then_whole() {
