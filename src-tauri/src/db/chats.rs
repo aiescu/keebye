@@ -1,6 +1,6 @@
 //! The chats with Kee, in the same file as the history. Each belongs to the
-//! account that wrote it. Signing out hides them, and only the person deletes
-//! one.
+//! account that wrote it, and signing out hides them. One goes when the person
+//! deletes it, or when it is the oldest of more than [`MOST_CHATS`].
 
 use anyhow::{Context, Result};
 use keebye_core::chat::record::Head;
