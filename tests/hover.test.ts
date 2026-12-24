@@ -190,3 +190,8 @@ test("on something that is still moving it stands right once the movement ends",
     expect(tip()!.style.transform).toBe("translate(350px, 337px)");
   } finally { delete (document as unknown as Record<string, unknown>).getAnimations; }
 });
+test("beside the sidebar no text lies on a control that stands past its edge", () => {
+  const tip = { width: 150, height: 30 }, view = { width: 1000, height: 740 };
+  expect(place(box(10, 60, 52, 38), tip, view, -1, 72).x).toBe(79);
+  expect(place(box(90, 14, 28, 28), tip, view, -1, 72).x).toBe(125);
+});
