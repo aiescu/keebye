@@ -84,9 +84,9 @@ test('a press that did not arrive can be repeated', async () => {
 });
 
 test('several share the card, each opens its own, and the others are a number', async () => {
-  await show(card({ title: '5 agents need you', runs: [run('a'), run('b', 'Codex', 'calc'), run('c', 'Planner', 'notes')], more: 2 }));
+  await show(card({ title: '5 agents need you', runs: [run('a'), run('b', 'Codex', 'calc'), run('c', 'Kee', 'notes')], more: 2 }));
   const rows = [...root().querySelectorAll<HTMLButtonElement>('.run')];
-  expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(['Open Claude Code, harbor-web', 'Open Codex, calc', 'Open Planner, notes']);
+  expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(['Open Claude Code, harbor-web', 'Open Codex, calc', 'Open Kee, notes']);
   expect(root().querySelector('.more')!.textContent).toBe('and 2 more in the Factory');
   rows[1].click();
   expect(calls('notice_open')).toEqual([{ card: 1, run: 'b' }]);

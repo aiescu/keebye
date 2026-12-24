@@ -141,7 +141,7 @@ test("App updates has the same room above its text as below, with and without no
 test("the notes of an update keep their lines", () => {
   expect(rule(read("settings.css"), "#update-notes {")).toContain("white-space: pre-line");
 });
-test("a line of the Lookout breaks instead of being cut off", () => {
+test("a line of the answer to What needs me? breaks instead of being cut off", () => {
   // The words of every other button stay on one line.
   const line = rule(read("terminals.css"), ".report-line {");
   expect(line).toContain("white-space: normal");
