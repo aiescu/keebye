@@ -216,9 +216,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
 
     // Otherwise the button on the card leads there.
     show("account-billing", pays(plan) && plan.action === "check_plan");
-    show("account-invite", auth.authenticated);
     show("sign-out-ask", auth.authenticated);
-    if (!auth.authenticated) askToLeave(false);
+    askToLeave(auth.authenticated && !byId("sign-out-answer").hidden);
+    away(!auth.authenticated, "Until you sign in", "Trouble signing in?");
 
     // The sidebar repeats only what needs a hand: an offer, or a payment.
     const due = plan.action === "update_payment", offer = plan.action === "upgrade";
@@ -253,6 +253,12 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let counts = 0;
   const count = async () => {
     const request = ++counts;
+    if (!auth?.authenticated) {
+      const saved = await invoke<unknown[]>("history_list", { limit: 1, offset: 0 }).catch(() => null);
+      await released();
+      if (request === counts) show("away-history", !!saved?.length);
+      return;
+    }
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
     const apps = enough(stats) ? await countApps().catch(() => null) : null;
@@ -269,7 +275,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-month", enough(stats) || !!stats && starts);
   };
   /** For news while the page is on the screen. Opening it counts anyway. */
-  const countShown = () => { if (auth?.authenticated && !byId("panel-account").hidden) void count(); };
+  const countShown = () => { if (!byId("panel-account").hidden) void count(); };
   const drawMonth = (month: number[]) => {
     const drawn = JSON.stringify(month), host = byId("account-wave");
     if (host.dataset.drawn === drawn) return;
@@ -279,8 +285,14 @@ export function createAccount(report: (message: string) => void, reload: () => v
 
   /** Nobody to count for: the line of the voice without a word on it. */
   const silence = () => drawMonth(Array<number>(HEAT_DAYS).fill(0));
+  /** Without a sign-in: what works all the same, and who helps. */
+  const away = (shown: boolean, title: string, trouble: string) => {
+    show("account-away", shown);
+    write(byId("account-away-title"), title);
+    write(byId("away-trouble"), trouble);
+  };
   const askToLeave = (asked: boolean) => {
-    document.querySelector<HTMLElement>(".account-foot")!.hidden = asked;
+    document.querySelector<HTMLElement>(".account-foot")!.hidden = asked || !auth?.authenticated;
     show("sign-out-answer", asked);
   };
   const leave = async (button: HTMLButtonElement) => {
@@ -331,7 +343,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
       for (const id of ["account-name", "account-email", "account-when", "account-more"]) line(id, "");
       silence();
       askToLeave(false);
-      for (const id of ["account-month", "account-computer", "account-words", "account-billing", "account-invite", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
+      away(true, "Until your account can be read", "Still no answer?");
+      countShown();
+      for (const id of ["account-month", "account-computer", "account-words", "account-billing", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },
@@ -347,7 +361,10 @@ export function createAccount(report: (message: string) => void, reload: () => v
       byId("sign-in").addEventListener("click", () => {
         void emit("open-login").catch(error => report(`Could not open sign in: ${uiError(error)}`));
       });
-      byId("write-to-us").addEventListener("click", () => {
+      byId("away-open").addEventListener("click", () => {
+        void emit("open-history").catch(() => report("Could not open history. Try again."));
+      });
+      for (const id of ["write-to-us", "away-write"]) byId(id).addEventListener("click", () => {
         void openUrl(`mailto:${ADDRESS}`).catch(() => report(`Could not open your mail app. The address is ${ADDRESS}.`));
       });
       byId("pro-check").addEventListener("click", () => void check(byId("pro-check")));

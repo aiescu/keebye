@@ -495,7 +495,14 @@
               <div class="set-row"><div class="set-copy"><span class="set-label">What is saved here</span><p id="account-kept" class="hint"></p></div><button type="button" class="pill-button" data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div>
             </div>
           </section>
-          <div class="account-foot">
+          <section id="account-away" class="account-part" aria-labelledby="account-away-title" hidden>
+            <h2 id="account-away-title"></h2>
+            <div class="group-list">
+              <div id="away-history" class="set-row" hidden><div class="set-copy"><span class="set-label">Earlier dictations</span><p class="hint">Read and copy them without signing in, until they are 30 days old.</p></div><button id="away-open" type="button" class="pill-button" data-hover="Shows every dictation of the last 30 days">Open history</button></div>
+              <div class="set-row"><div class="set-copy"><span id="away-trouble" class="set-label">Trouble signing in?</span><p class="hint">Write to hello@keebye.com and say what you see.</p></div><button id="away-write" type="button" class="pill-button" data-hover="Starts an email to hello@keebye.com">Write to us</button></div>
+            </div>
+          </section>
+          <div class="account-foot" hidden>
             <button id="write-to-us" type="button" class="quiet" data-hover="Starts an email to hello@keebye.com">Write to us</button>
             <button id="account-invite" type="button" class="quiet" data-navigate="invite" data-hover="A message about Keebye that you send yourself">Invite friends</button>
             <button id="account-billing" type="button" class="quiet" hidden data-hover="Opens your billing page on keebye.com">Billing page</button>

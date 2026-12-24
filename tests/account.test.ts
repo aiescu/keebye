@@ -291,6 +291,34 @@ test("someone who pays finds the billing page while the card asks for something 
   expect(calls("auth_open_site")).toEqual([{ path: "/dashboard/billing" }]);
 });
 
+test("signed out the page leads to what is still here and to help, and to nothing that needs a sign-in", async () => {
+  replies.history_list = () => into("com.apple.mail");
+  const account = page();
+  account.render({ authenticated: false, session_revision: 5, user: null }, false); account.opened(); await settle();
+  expect(el("account-away").hidden).toBe(false);
+  expect(text("account-away-title")).toBe("Until you sign in");
+  expect(el("away-history").hidden).toBe(false);
+  expect(calls("history_list")).toEqual([{ limit: 1, offset: 0 }]);
+  el("away-open").click();
+  expect(ipc.emit).toHaveBeenCalledWith("open-history");
+  expect(text("away-trouble")).toBe("Trouble signing in?");
+  ipc.openUrl.mockResolvedValue(undefined);
+  el("away-write").click(); await settle();
+  expect(ipc.openUrl.mock.calls).toEqual([["mailto:hello@keebye.com"]]);
+  expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
+  // Nothing was ever saved, or it cannot be read: then there is nothing to open.
+  replies.history_list = () => [];
+  account.opened(); await settle();
+  expect(el("away-history").hidden).toBe(true);
+  account.render(ada, true); await settle();
+  expect(el("account-away").hidden).toBe(true);
+  expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(false);
+  account.fail("offline"); await settle();
+  expect(el("account-away").hidden).toBe(false);
+  expect([text("account-away-title"), text("away-trouble")]).toEqual(["Until your account can be read", "Still no answer?"]);
+  expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
+});
+
 test("signing out says what is lost and asks once", async () => {
   page().render(ada, true); await settle();
   expect(el("sign-out-answer").hidden).toBe(true);
