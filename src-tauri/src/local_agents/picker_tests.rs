@@ -393,7 +393,7 @@ fn a_folder_without_git_is_for_chats_only() {
             .collect()
     };
     let project = (sandbox.project.id.clone(), true);
-    assert_eq!(listed(Kind::Checkout), [project.clone()]);
+    assert_eq!(listed(Kind::Checkout), std::slice::from_ref(&project));
     assert_eq!(
         listed(Kind::Any),
         [(chosen.project.id.clone(), false), project]
@@ -406,7 +406,7 @@ fn a_folder_without_git_is_for_chats_only() {
         assert_eq!(refused.as_deref(), Some(picker::NEEDS_GIT));
     }
     // Not even a page that knows its ID gets a task into it.
-    assert!(picker::snapshots(who, &[chosen.project.clone()]).is_empty());
+    assert!(picker::snapshots(who, std::slice::from_ref(&chosen.project)).is_empty());
     let draft = sandbox.compose("Fix this", "auto", false);
     let mut request = sandbox.request(&draft);
     request.project_id = &chosen.project.id;
