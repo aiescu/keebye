@@ -52,7 +52,7 @@ impl Turn {
     pub fn read(&mut self, event: &Value, log: &mut Log, now: &Moment) {
         match self.works {
             Works::Claude => self.read_claude(event, log, now),
-            Works::Codex => {}
+            Works::Codex => self.read_codex(event, log, now),
         }
     }
 
@@ -111,6 +111,85 @@ impl Turn {
         }
     }
 
+    fn read_codex(&mut self, event: &Value, log: &mut Log, now: &Moment) {
+        let item = &event["item"];
+        match text(event, "type") {
+            "thread.started" => self.name_session(event, "thread_id"),
+            "turn.started" => log.think(),
+            "item.started" | "item.updated" => self.codex_item(item, false, log, now),
+            "item.completed" => self.codex_item(item, true, log, now),
+            _ => {}
+        }
+    }
+
+    fn codex_item(&mut self, item: &Value, over: bool, log: &mut Log, now: &Moment) {
+        let id = text(item, "id");
+        let failed = matches!(text(item, "status"), "failed" | "declined");
+        match text(item, "type") {
+            "agent_message" if over => log.answer(text(item, "text"), &now.iso),
+            "reasoning" => log.think(),
+            "command_execution" => {
+                let command = bare_command(text(item, "command"));
+                self.steps
+                    .begin(log, id, Doing::Run, command, Some(command));
+                if over {
+                    let code = item["exit_code"].as_i64().filter(|code| *code != 0);
+                    let said = first_line(text(item, "aggregated_output"));
+                    let why = match code {
+                        Some(code) if said.is_empty() => Some(format!("Exit {code}")),
+                        Some(code) => Some(format!("Exit {code}, {said}")),
+                        None if text(item, "status") == "declined" => Some("not allowed".into()),
+                        None => failed.then(String::new),
+                    };
+                    self.steps.end(log, id, why.as_deref());
+                }
+            }
+            "file_change" => {
+                for (n, change) in list(item, "changes").iter().enumerate() {
+                    let part = format!("{id}/{n}");
+                    self.file_step(log, &part, Doing::Change, text(change, "path"));
+                    if over {
+                        self.steps.end(log, &part, failed.then_some(""));
+                    }
+                }
+            }
+            "web_search" => {
+                let query = text(item, "query");
+                self.steps.begin(log, id, Doing::Web, query, Some(query));
+                if over {
+                    self.steps.end(log, id, failed.then_some(""));
+                }
+            }
+            "mcp_tool_call" => {
+                let tool = text(item, "tool");
+                self.steps.begin(log, id, Doing::Use, tool, Some(tool));
+                if over {
+                    let why = failed.then(|| text(&item["error"], "message"));
+                    self.steps.end(log, id, why);
+                }
+            }
+            "todo_list" => {
+                let steps = list(item, "items");
+                let done = |step: &&Value| step["completed"] == true;
+                let line = format!(
+                    "{} of {} steps done",
+                    steps.iter().filter(done).count(),
+                    steps.len()
+                );
+                let all: Vec<_> = steps
+                    .iter()
+                    .map(|step| {
+                        let mark = if done(&step) { "x" } else { " " };
+                        format!("[{mark}] {}", text(step, "text"))
+                    })
+                    .collect();
+                self.steps
+                    .begin(log, id, Doing::Plan, &line, Some(&all.join("\n")));
+            }
+            _ => {}
+        }
+    }
+
     fn claude_step(&mut self, log: &mut Log, id: &str, name: &str, input: &Value) {
         let quoted = |text: &str| match text {
             "" => String::new(),
@@ -146,6 +225,22 @@ impl Turn {
             self.session = Some(id.to_owned());
         }
     }
+}
+
+/// A command without the shell that Codex runs it in, as in
+/// `/bin/zsh -lc 'cargo test'`.
+fn bare_command(command: &str) -> &str {
+    let inner = ["-lc ", "-c ", "-Command "].iter().find_map(|flag| {
+        let (shell, inner) = command.split_once(flag)?;
+        let shell = shell.to_ascii_lowercase();
+        let is_shell = ["sh ", "bash ", "zsh ", "powershell", "pwsh"];
+        (shell.len() < 200 && is_shell.iter().any(|name| shell.contains(name))).then_some(inner)
+    });
+    let inner = inner.unwrap_or(command).trim();
+    ['\'', '"']
+        .iter()
+        .find_map(|quote| inner.strip_prefix(*quote)?.strip_suffix(*quote))
+        .unwrap_or(inner)
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -327,5 +422,91 @@ null
         );
         assert_eq!(shown(&log), [""; 0]);
         assert_eq!(turn.session(), None);
+    }
+
+    #[test]
+    fn codex_shows_its_steps_and_its_answer() {
+        let (turn, log) = read(
+            Works::Codex,
+            r#"
+{"type":"thread.started","thread_id":"0f7c2f5e-6a3b-4c1d-9e8f-1a2b3c4d5e6f"}
+{"type":"turn.started"}
+"#,
+        );
+        assert_eq!(turn.session(), Some(SESSION));
+        assert_eq!(shown(&log), ["Running: Thinking"]);
+        let (_, log) = read(
+            Works::Codex,
+            r#"
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Looking around**"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I look at the styles first."}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'rg pill src'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'rg pill src'","aggregated_output":"src/a.css:1\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"cargo test","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"cargo test","aggregated_output":"error: no\nmore","exit_code":101,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"file_change","changes":[{"path":"/code/site/src/a.css","kind":"update"},{"path":"/code/site/b.css","kind":"add"}],"status":"completed"}}
+{"type":"item.started","item":{"id":"item_5","type":"web_search","query":"","action":{"type":"other"}}}
+{"type":"item.completed","item":{"id":"item_5","type":"web_search","query":"calm blue","action":{"type":"search"}}}
+{"type":"item.started","item":{"id":"item_6","type":"todo_list","items":[{"text":"Look","completed":true},{"text":"Change","completed":false}]}}
+{"type":"item.updated","item":{"id":"item_6","type":"todo_list","items":[{"text":"Look","completed":true},{"text":"Change","completed":true}]}}
+{"type":"item.started","item":{"id":"item_7","type":"mcp_tool_call","server":"docs","tool":"search","arguments":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_8","type":"agent_message","text":"Done."}}
+"#,
+        );
+        assert_eq!(
+            shown(&log),
+            [
+                "agent true: I look at the styles first.",
+                "Done: Ran 2 commands",
+                "Done: Changed 2 files",
+                "Done: Searched the web for calm blue",
+                "Done: Plan: 2 of 2 steps done",
+                "Running: Using search",
+                "agent true: Done.",
+            ]
+        );
+        let sent = serde_json::to_string(log.items()).unwrap();
+        assert!(sent.contains(r"rg pill src\ncargo test: Exit 101, error: no"));
+        assert!(sent.contains(r"src/a.css\nb.css"));
+        assert!(!sent.contains("Looking around"));
+    }
+
+    #[test]
+    fn a_step_that_codex_may_not_take_has_failed() {
+        let (_, log) = read(
+            Works::Codex,
+            r#"
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"touch a","aggregated_output":"","exit_code":null,"status":"declined"}}
+{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"/code/site/a.css","kind":"update"}],"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"something_new","text":"Hello"}}
+{"type":"item.completed"}
+{"type":"item.completed","item":{"id":"item_4","type":"file_change","changes":null}}
+"#,
+        );
+        assert_eq!(
+            shown(&log),
+            [
+                "Failed: This command failed: touch a",
+                "Failed: Could not change a.css",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_is_shown_without_its_shell() {
+        for (command, bare) in [
+            ("/bin/zsh -lc 'cargo test'", "cargo test"),
+            ("bash -lc \"ls -la\"", "ls -la"),
+            ("bash -lc ls", "ls"),
+            (
+                r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'Get-Item a'"#,
+                "Get-Item a",
+            ),
+            ("grep -c pill a.css", "grep -c pill a.css"),
+            ("", ""),
+        ] {
+            assert_eq!(bare_command(command), bare);
+        }
     }
 }
