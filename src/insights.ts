@@ -12,7 +12,7 @@ export interface InsightsStats {
   wpm: number | null;
   streak_current: number;
   streak_longest: number;
-  /** Up to 182 days, oldest first; the heatmap draws the last 30, as long as history keeps. */
+  /** Up to 182 days, oldest first; `lastMonth` counts the last 30, as long as history keeps. */
   days: InsightsDay[];
 }
 
@@ -46,8 +46,36 @@ const days = (n: number) => `${n.toLocaleString()} ${n === 1 ? "day" : "days"}`;
 /** History keeps 30 days, so the heatmap shows no more than that. */
 export const HEAT_DAYS = 30;
 
-function renderHeatmap(all: InsightsDay[]): void {
-  const list = all.slice(-HEAT_DAYS);
+export interface Month {
+  days: InsightsDay[];
+  words: number;
+  dictations: number;
+  /** Days with a dictation, and how many of them in a row. */
+  used: number;
+  current: number;
+  longest: number;
+}
+
+/**
+ * The 30 days on the page and what they add up to. History is kept for 30
+ * times 24 hours, so the totals of the reply also hold the rest of a 31st day.
+ */
+export function lastMonth(stats: InsightsStats): Month {
+  const month: Month = { days: stats.days.slice(-HEAT_DAYS), words: 0, dictations: 0, used: 0, current: 0, longest: 0 };
+  let run = 0;
+  month.days.forEach((day, i) => {
+    month.words += day.words;
+    month.dictations += day.dictations;
+    if (day.dictations) month.used++;
+    run = day.dictations ? run + 1 : 0;
+    month.longest = Math.max(month.longest, run);
+    // A silent today does not end a streak before the day is over.
+    if (run || i < month.days.length - 1) month.current = run;
+  });
+  return month;
+}
+
+function renderHeatmap(list: InsightsDay[]): void {
   const grid = byId("insights-heatmap");
   const months = byId("insights-months");
   if (list.length === 0) { grid.replaceChildren(); months.replaceChildren(); return; }
@@ -103,12 +131,13 @@ export function renderInsights(stats: InsightsStats | null): void {
   byId("insights-body").hidden = empty;
   byId("insights-empty").hidden = !empty;
   if (!stats || empty) { renderHeatmap([]); return; }
-  countChange(byId("insights-words"), stats.words_total);
+  const month = lastMonth(stats);
+  countChange(byId("insights-words"), month.words);
   countChange(byId("insights-wpm"), stats.wpm === null ? null : Math.round(stats.wpm));
-  countChange(byId("insights-dictations"), stats.dictations_total);
-  countChange(byId("insights-streak"), stats.streak_current, days);
-  byId("insights-streak-longest").textContent = `Longest: ${days(stats.streak_longest)}`;
-  renderHeatmap(stats.days);
+  countChange(byId("insights-dictations"), month.dictations);
+  countChange(byId("insights-streak"), month.current, days);
+  byId("insights-streak-longest").textContent = `Longest: ${days(month.longest)}`;
+  renderHeatmap(month.days);
 }
 
 /** Why there is nothing to count: History cannot be opened, is off, or has saved nothing yet. */

@@ -21,7 +21,7 @@ function days(words: (index: number) => number) {
   });
 }
 const stats = (over: Record<string, unknown> = {}) => ({
-  words_total: 12345, dictations_total: 321, wpm: 142.4, streak_current: 5, streak_longest: 12,
+  words_total: 12345, dictations_total: 321, wpm: 142.4, streak_current: 31, streak_longest: 31,
   days: days(i => (i === 181 ? 800 : i === 180 ? 20 : i % 9 === 0 ? 400 : 0)), ...over,
 });
 let reply: () => unknown;
@@ -56,12 +56,25 @@ test("Insights shows four stat cards from insights_stats", async () => {
   expect(el("panel-insights").hidden).toBe(false);
   expect(el("panel-insights").querySelector("h1")!.textContent).toBe("Your usage");
   expect(document.querySelectorAll("#panel-insights .stat-card")).toHaveLength(4);
-  expect(el("insights-words").textContent).toBe((12345).toLocaleString());
+  // The totals of the reply also hold the rest of a 31st day, which is not on the page.
+  expect(el("insights-words").textContent).toBe((2020).toLocaleString());
   expect(el("insights-wpm").textContent).toBe("142");
-  expect(el("insights-dictations").textContent).toBe("321");
-  expect(el("insights-streak").textContent).toBe("5 days");
-  expect(el("insights-streak-longest").textContent).toBe("Longest: 12 days");
+  expect(el("insights-dictations").textContent).toBe("10");
+  expect(el("insights-streak").textContent).toBe("2 days");
+  expect(el("insights-streak-longest").textContent).toBe("Longest: 2 days");
   expect([...document.querySelectorAll("#panel-insights .foot-note")].map(note => note.textContent)).toEqual(["Last 30 days are kept on this device."]);
+});
+
+test("the month counts the 30 days on the page, and a streak lives until the day is over", async () => {
+  const { lastMonth } = await import("../src/insights");
+  const used = (pattern: string) => lastMonth(stats({ days: [...pattern].map((on, i) => ({ date: `2026-10-${String(i % 28 + 1).padStart(2, "0")}`, words: Number(on) * 10, dictations: Number(on) })) }) as never);
+  // Someone who dictates every day has used Keebye on 30 of 30 days, not on 31.
+  expect(used("1".repeat(31))).toMatchObject({ words: 300, dictations: 30, used: 30, current: 30, longest: 30 });
+  expect(used("0011101")).toMatchObject({ used: 4, current: 1, longest: 3 });
+  // Nothing yet today: yesterday still counts, the day before does not.
+  expect(used("0010110")).toMatchObject({ used: 3, current: 2, longest: 2 });
+  expect(used("0110100")).toMatchObject({ used: 3, current: 0, longest: 2 });
+  expect(used("")).toMatchObject({ words: 0, dictations: 0, used: 0, current: 0, longest: 0 });
 });
 
 test("the heatmap shows the 30 days history keeps, aligned to weekdays, in four green intensities", async () => {
@@ -99,7 +112,7 @@ test("today's cell is marked so the grid reads from where you are", async () => 
 });
 
 test("a day with no words, an unknown speed and a one-day streak read naturally", async () => {
-  reply = () => stats({ wpm: null, streak_current: 1, streak_longest: 1, days: days(() => 0) });
+  reply = () => stats({ wpm: null, days: days(() => 0).map((day, i) => i === 181 ? { ...day, dictations: 1 } : day) });
   await openInsights();
   expect(el("insights-wpm").textContent).toBe("—");
   expect(el("insights-streak").textContent).toBe("1 day");
@@ -143,8 +156,8 @@ test("a newer read wins over an older one", async () => {
   reply = () => new Promise(resolve => { release = resolve; });
   await openInsights();
   const older = release;
-  reply = () => stats({ words_total: 7 });
+  reply = () => stats({ days: days(i => i === 181 ? 7 : 0) });
   el("tab-home").click(); el("tab-insights").click(); await settle();
-  older(stats({ words_total: 99 })); await settle();
+  older(stats({ days: days(i => i === 181 ? 99 : 0) })); await settle();
   expect(el("insights-words").textContent).toBe("7");
 });
