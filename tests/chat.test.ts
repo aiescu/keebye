@@ -823,13 +823,28 @@ test("at the limit the chat goes on after the reset only when somebody says so, 
   expect($("#kee-with").textContent).toBe("with Codex");
 });
 
+test("the wait for a limit is read aloud when it is turned on and off, and the keyboard stays on its button", async () => {
+  const chat = await working(), heard: string[] = [];
+  app.kee.limit(chat.id);
+  await settle();
+  new MutationObserver(() => heard.push($("#term-announce").textContent!)).observe($("#term-announce"), { childList: true });
+  named("Keep going after the reset").focus();
+  await click(document.activeElement as HTMLElement);
+  expect(document.activeElement).toBe(named("Do not go on"));
+  await click(document.activeElement as HTMLElement);
+  expect(document.activeElement).toBe(named("Keep going after the reset"));
+  expect(heard).toEqual(["Claude Code reached its usage limit. Kee goes on at 12:01.", "Claude Code reached its usage limit. It resets at 12:00."]);
+  // A key that is held down turns it only once.
+  expect(await press("Enter", { repeat: true })).toBe(true);
+});
+
 test("a button that has done its work gives the keyboard to the field", async () => {
   const chat = await working();
   app.kee.limit(chat.id);
   await settle();
-  named("Keep going after the reset").focus();
+  named("Continue with Codex").focus();
   await click(document.activeElement as HTMLElement);
-  expect([!!named("Do not go on"), document.activeElement]).toEqual([true, field()]);
+  expect([named("Continue with Codex"), document.activeElement]).toEqual([undefined, field()]);
 });
 
 test("wherever Kee asks which agent to work with, each one shows its own icon", async () => {

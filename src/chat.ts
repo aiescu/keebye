@@ -161,8 +161,10 @@ export function wireKee(owner: KeeOwner): Kee {
   /** A screen reader hears once what came of a turn: what Keebye says about it, or else the answer. Later it hears of a new problem. */
   function announce(before: Chat, { state }: ChatRow, items: ChatItem[]): void {
     if (state === "working") return;
-    const note = items.find(item => item.kind === "note" && !before.items.some(one => one.kind === "note" && one.seq === item.seq)) as Note | undefined;
-    if (before.state !== "working" && note?.tone !== "problem") return;
+    const known = before.items.filter(one => one.kind === "note");
+    const note = items.find(item => item.kind === "note" && !known.some(one => one.seq === item.seq && one.text === item.text)) as Note | undefined;
+    // Words that take the place of others, as when the person lets the chat wait for its limit, are news as well.
+    if (before.state !== "working" && note?.tone !== "problem" && !known.some(one => one.seq === note?.seq)) return;
     const text = flat(note?.text ?? turns(merge(before.items, items), false).pop()?.answer?.text ?? "");
     if (!text) return;
     // Always new text, or the same words would be silent the second time.
@@ -278,15 +280,15 @@ export function wireKee(owner: KeeOwner): Kee {
 
   /** Do something with the open chat and show how it stands then. */
   async function change(run: (chat: ChatRow) => Promise<ChatRow>): Promise<void> {
-    const chat = row(), who = account, held = document.activeElement;
+    const chat = row(), who = account, held = document.activeElement, note = held?.closest<HTMLElement>(".note");
     if (!chat) return;
     try {
       const next = await run(chat);
       if (who !== account) return;
       place(next);
       draw();
-      // The button that was pressed may be gone with its note.
-      if (held && !held.isConnected && document.activeElement === document.body) focus();
+      // The button that was pressed may be gone. Another one in its place takes the keyboard.
+      if (held && !held.isConnected && document.activeElement === document.body) (note?.isConnected && note.querySelector("button") || { focus }).focus();
       owner.changed();
     } catch (error) { if (who === account) owner.notice(uiError(error)); }
   }

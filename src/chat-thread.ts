@@ -2,6 +2,7 @@
 // as plain text, and between them one line for the work. What stands there
 // already stays while the chat grows, so nothing jumps and no selection is lost.
 
+import { preventHeldActivation } from "./activation";
 import type { Answer, Chat, ChatRow, Note, Step, Works } from "./chat-calls";
 import { drawMarkdown, type Reader } from "./chat-markdown";
 import { stands, turns, worked, type Turn } from "./chat-state";
@@ -102,6 +103,7 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
       await owner.act(action);
       button.disabled = false;
     };
+    button.addEventListener("keydown", preventHeldActivation);
     node.append(button);
   }
 
