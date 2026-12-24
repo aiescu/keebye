@@ -147,6 +147,10 @@ test("a line of the Lookout breaks instead of being cut off", () => {
   expect(line).toContain("white-space: normal");
   expect(line).toContain("overflow-wrap: anywhere");
 });
+test("the dots of the answer to What needs me? are as light by day as by night, since its sky is dark both times", () => {
+  const night = read("theme.css").split("@media (prefers-color-scheme: light)")[0], answer = rule(read("chat.css"), ".kee-report {");
+  for (const name of ["amber", "success", "teal"]) expect(answer, name).toContain(`--${name}: ${new RegExp(`--${name}: (#\\w+);`).exec(night)![1]};`);
+});
 
 test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
   const css = read("settings.css"), correction = read("correction.css");

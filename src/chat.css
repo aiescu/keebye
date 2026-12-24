@@ -18,7 +18,8 @@ button.kee-example:hover:not(:disabled) { border: 0; background: var(--sky-fill)
 .kee-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 20px; margin: 22px 0 0; padding: 0 18px; color: var(--sky-text); font-size: 13px; line-height: 1.7; }
 button.kee-link { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: #fff; font-size: inherit; font-weight: 550; line-height: inherit; text-decoration: underline #ffffff59; text-underline-offset: 3px; }
 button.kee-link:hover:not(:disabled) { border: 0; background: none; text-decoration-color: currentColor; }
-.kee-report { max-width: 640px; margin: 2px 0 8px; padding: 0 10px 0 18px; }
+/* The sky is dark by day too, so the dots keep the colors of the night. */
+.kee-report { --amber: #ebc38c; --success: #8ed6b6; --teal: #86cbd3; max-width: 640px; margin: 2px 0 8px; padding: 0 10px 0 18px; }
 .kee-report .report-line { --track: #ffffff8a; color: #fff; font-size: 14px; }
 .kee-report button.report-line:hover:not(:disabled) { background: var(--sky-fill); }
 .kee:not([data-view="chat"]) :is(.kee-example, .kee-link, .report-line, .kee-solve button):focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
