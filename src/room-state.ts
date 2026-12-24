@@ -15,7 +15,7 @@ const TITLES: [RunState, string][] = [
 
 export interface Run {
   key: string;
-  kind: "terminal" | "task";
+  kind: "terminal" | "task" | "chat";
   id: string;
   name: string;
   project: string;
@@ -38,7 +38,7 @@ export interface News {
   since_ms: number;
 }
 
-const flat = (text: string): string => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
+export const flat = (text: string): string => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
 const sentences = (text: string): string[] => flat(text).match(/[^.!?]+(?:[.!?]+(?=\s|$)|[.!?]+(?=\S)[^.!?]*)*[.!?]*/g)?.map(one => one.trim()) ?? [];
 export const firstSentence = (text: string): string => sentences(text)[0] ?? "";
 const first = firstSentence;

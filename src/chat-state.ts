@@ -1,0 +1,69 @@
+// How a chat reads. Pure: items of the app go in, turns and words come out.
+
+import type { AgentSetup, Answer, ChatItem, ChatRow, Note, Step, Works, You } from "./chat-calls";
+import type { FigureState } from "./figures";
+import { flat, type Run } from "./room-state";
+
+/** `more` replaces what has the same number. The rest goes where its number says. */
+export function merge(items: ChatItem[], more: ChatItem[]): ChatItem[] {
+  const all = new Map([...items, ...more].map(item => [item.seq, item]));
+  return [...all.values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** One question and what came of it. */
+export interface Turn {
+  you: You | null;
+  /** Steps, and what the agent said on the way. */
+  work: (Step | Answer)[];
+  /** Its last words, once it has stopped working. */
+  answer: Answer | null;
+  notes: Note[];
+  over: boolean;
+}
+
+/** `working`: the agent is still at the last one. */
+export function turns(items: ChatItem[], working: boolean): Turn[] {
+  const all: Turn[] = [];
+  for (const item of items) {
+    if (item.kind === "you" || !all.length) all.push({ you: item.kind === "you" ? item : null, work: [], answer: null, notes: [], over: true });
+    const turn = all[all.length - 1];
+    if (item.kind === "note") turn.notes.push(item);
+    else if (item.kind !== "you") turn.work.push(item);
+  }
+  if (working && all.length) all[all.length - 1].over = false;
+  for (const turn of all) if (turn.over) {
+    turn.answer = turn.work.filter((one): one is Answer => one.kind === "agent").pop() ?? null;
+    turn.work = turn.work.filter(one => one !== turn.answer);
+  }
+  return all;
+}
+
+const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+function lasted(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000)), minutes = Math.round(seconds / 60);
+  if (seconds < 60) return count(seconds, "second");
+  if (minutes < 60) return count(minutes, "minute");
+  const rest = minutes % 60;
+  return count(Math.floor(minutes / 60), "hour") + (rest > 4 ? " " + count(rest, "minute") : "");
+}
+
+/** "Worked for 40 seconds, 6 steps", or "" when there is nothing to fold up. */
+export function worked({ you, work, answer }: Turn): string {
+  if (!work.length) return "";
+  const steps = work.filter(one => one.kind === "step").length, took = you && answer ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
+  return [took >= 0 ? "Worked for " + lasted(took) : "", steps ? count(steps, "step") : ""].filter(Boolean).join(", ") || "On the way";
+}
+
+const STANDS: Record<ChatRow["state"], FigureState> = { resting: "resting", working: "working", ready: "ready", needs: "needs_you", limit: "waiting" };
+export const stands = (state: ChatRow["state"]): FigureState => STANDS[state];
+
+/** A chat as the list and "What needs me?" show it. */
+export const chatRun = ({ id, title, project, works, state, line }: ChatRow): Run =>
+  ({ key: "chat:" + id, kind: "chat", id, name: title.trim() || "New chat", project: project?.name ?? "", agent: works, state: stands(state), line: flat(line) });
+
+export const REPORT = "What needs me?";
+export const asksForReport = (text: string): boolean => /^what needs me\s*\?*$/i.test(text.trim());
+
+/** Which agent does the work. Null: the person has to say so, or there is none. */
+export const worksWith = ({ works, found }: AgentSetup): Works | null => works && found.includes(works) ? works : found.length === 1 ? found[0] : null;
