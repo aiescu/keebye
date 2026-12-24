@@ -416,7 +416,9 @@ test('the window bar owns the collapse control and the profile is the only Accou
   expect(el('sidebar-toggle').closest('.window-bar')).not.toBeNull();
   expect(document.querySelector('.context-bar #sidebar-toggle')).toBeNull();
   expect(document.querySelector('.tabs #tab-account')).toBeNull();
-  expect(document.querySelector('.tabs')?.getAttribute('aria-owns')).toBe('tab-invite tab-account');
+  // The list of tabs names all of them, those in the foot of the sidebar too.
+  const owned=document.querySelector('[role="tablist"]')!.getAttribute('aria-owns')!.split(' ');
+  expect(owned).toEqual([...document.querySelectorAll('[role="tab"]')].map(tab=>tab.id));
   expect(el('tab-account').classList.contains('sidebar-account')).toBe(true);
   expect(document.querySelectorAll('[aria-controls="panel-account"]')).toHaveLength(1);
   el('tab-account').click();

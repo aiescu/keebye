@@ -1,8 +1,5 @@
 /* Keebye's short gesture, from a held key to a reviewable draft. */
 #panel-factory { container: factory / inline-size; }
-/* The way to the agents, which have a window of their own. */
-#open-factory { flex:none; margin-top:4px; }
-body[data-collapsed="true"] #open-factory { align-self:center; }
 .factory-head {
   display:flex; gap:14px; align-items:center; justify-content:space-between;
   padding:18px 22px; border-radius:var(--radius-lg); color:#fff; background:var(--sky);

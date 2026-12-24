@@ -152,7 +152,10 @@ test("the sidebar lists the six pages in order and each opens alone", async () =
   expect(document.querySelector('[role="tabpanel"] [role="tabpanel"]')).toBeNull();
   const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tabs [role='tab']")];
   expect(tabs.map(tab => tab.id)).toEqual(["tab-home", "tab-insights", "tab-factory", "tab-dictionary", "tab-integrations", "tab-settings"]);
-  expect(tabs.map(tab => tab.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Insights", "Drafts", "Dictionary", "Integrations", "Settings"]);
+  // The Factory opens a window of its own, so it stands among the pages without being a tab.
+  const all = [...document.querySelectorAll<HTMLButtonElement>(".tabs button")];
+  expect(all.map(entry => entry.querySelector(".nav-label")!.textContent)).toEqual(["Home", "Factory", "Insights", "Drafts", "Dictionary", "Integrations", "Settings"]);
+  expect(document.querySelectorAll("[role='tablist'] :not([role='tab'], [role='tab'] *)")).toHaveLength(0);
   expect(el("panel-home").hidden).toBe(false);
   for (const tab of tabs) {
     tab.click();
