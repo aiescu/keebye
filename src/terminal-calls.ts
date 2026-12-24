@@ -4,8 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { News } from "./room-state";
 import type { Access, Agent, Limits, Plan, Terminal } from "./terminal-state";
 
-/** A folder the person may open a terminal in. `detail` is its full path. */
-export interface Project { id: string; name: string; detail: string }
+/** A folder the person may work in. `detail` is its full path. Without `git`, changes there cannot be taken back. */
+export interface Project { id: string; name: string; detail: string; git: boolean }
 /** `blocked` is the sentence why nothing can be opened: signed out, or no Pro. */
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
 export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; cols: number; rows: number }

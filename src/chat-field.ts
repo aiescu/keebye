@@ -2,15 +2,15 @@
 // folder it works in, what it may do there, and which agent does the work.
 
 import { deliberateReturn } from "./activation";
-import type { Blocked, ChatRow, Works } from "./chat-calls";
-import { calls, type Project } from "./terminal-calls";
+import { chatCalls, type Blocked, type ChatRow, type Works } from "./chat-calls";
+import type { Project } from "./terminal-calls";
 import { describe, el, hover, write } from "./terminal-dom";
 import { projectOptions } from "./terminal-new";
 import { AGENTS } from "./terminal-state";
 import { uiError } from "./ui-error";
 
 export interface FieldOwner {
-  projects(): Project[];
+  folders(): Project[];
   send(): void;
   stop(): void;
   /** The access of the open chat was changed. */
@@ -51,7 +51,7 @@ export function wireField(owner: FieldOwner): Field {
   const held = el("kee-held"), unblock = el<HTMLButtonElement>("kee-held-go");
   let listed = "", waits = false, open: ChatRow | null = null, called = "Kee", agent: Works | null = null;
 
-  const chosen = (): Project | undefined => owner.projects().find(one => one.id === folder.value);
+  const chosen = (): Project | undefined => owner.folders().find(one => one.id === folder.value);
 
   /** As high as its text, up to the most that the style sheet allows. */
   function grow(): void {
@@ -66,9 +66,9 @@ export function wireField(owner: FieldOwner): Field {
   }
 
   function drawFolders(): void {
-    const projects = owner.projects(), now = JSON.stringify(projects);
+    const projects = owner.folders(), now = JSON.stringify(projects);
     if (now === listed) return;
-    const first = !listed, before = folder.value;
+    const first = folder.options.length < 2, before = folder.value;
     listed = now;
     folder.replaceChildren(new Option("No folder", ""), ...projectOptions(projects));
     folder.value = (first ? projects.find(one => one.detail === recall())?.id : projects.find(one => one.id === before)?.id) ?? "";
@@ -82,9 +82,9 @@ export function wireField(owner: FieldOwner): Field {
     write(el("kee-place"), place?.name ?? "No folder");
     hover(el("kee-place"), place ? inside(place.path) : without(" in this chat"));
     el("kee-place").hidden = !open;
-    el("kee-folder-pick").hidden = !!open || !owner.projects().length;
+    el("kee-folder-pick").hidden = !!open || !owner.folders().length;
     browse.hidden = !!open;
-    write(browse, owner.projects().length ? "Browse…" : "Choose a folder…");
+    write(browse, owner.folders().length ? "Browse…" : "Choose a folder…");
     write(el("kee-folder-name"), where?.name ?? "No folder");
     hover(folder, where ? inside(where.detail) : without(". Choose a folder to let it look at your work."));
     // Without a folder there is nothing that it could change.
@@ -123,9 +123,9 @@ export function wireField(owner: FieldOwner): Field {
   folder.onchange = () => pick(chosen());
   access.onchange = () => { drawLine(); if (open) owner.allow(access.value as ChatRow["access"]); };
   browse.onclick = async () => {
-    const picked = await calls.chooseProject().catch(error => { owner.notice(uiError(error)); return null; });
+    const picked = await chatCalls.chooseFolder().catch(error => { owner.notice(uiError(error)); return null; });
     if (!picked) return;
-    const projects = owner.projects();
+    const projects = owner.folders();
     if (!projects.some(one => one.id === picked.id)) projects.unshift(picked);
     drawFolders();
     pick(picked);

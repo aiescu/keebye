@@ -12,8 +12,8 @@ const KEPT = 256 * 1024;
 export class FakeTerminals {
   agents: Agents = { claude: true, codex: true, blocked: null };
   projects: Project[] = [
-    { id: "p1", name: "keebye", detail: "/Users/ada/work/keebye" },
-    { id: "p2", name: "website", detail: "/Users/ada/work/website" },
+    { id: "p1", name: "keebye", detail: "/Users/ada/work/keebye", git: true },
+    { id: "p2", name: "website", detail: "/Users/ada/work/website", git: true },
   ];
   /** What the folder dialog answers. Null is Cancel. */
   picked: Project | null = null;

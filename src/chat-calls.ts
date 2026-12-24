@@ -1,7 +1,7 @@
 // The commands of the agent one talks to, with their types.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Size } from "./terminal-calls";
+import type { Project, Size } from "./terminal-calls";
 import type { Terminal } from "./terminal-state";
 
 /** The program on this computer that does the thinking, with the person's own sign-in. */
@@ -13,7 +13,7 @@ export interface AgentSetup { name: string; note: string; works: Works | null; f
 export interface ChatRow {
   id: string;
   title: string;
-  project: { id: string; name: string; path: string } | null;
+  project: { id: string; name: string; path: string; git: boolean } | null;
   works: Works;
   access: "read" | "edit";
   state: "resting" | "working" | "ready" | "needs" | "limit";
@@ -45,6 +45,9 @@ export const chatCalls = {
   setup: () => invoke<AgentSetup>("agent_setup"),
   save: (name: string, note: string) => invoke<AgentSetup>("agent_save", { name, note }),
   choose: (works: Works) => invoke<AgentSetup>("agent_choose", { works }),
+  /** Folders for chats need no Git. Those for terminals do. */
+  folders: () => invoke<Project[]>("agent_folders"),
+  chooseFolder: () => invoke<Project | null>("agent_choose_folder"),
   chats: () => invoke<ChatRow[]>("agent_chats"),
   /** `seen`: the person has it in front of them. Then nothing in it is new any more. */
   chat: (id: string, seen: boolean) => invoke<Chat>("agent_chat", { id, seen }),

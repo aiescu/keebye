@@ -10,6 +10,10 @@ export class FakeKee {
   setup: AgentSetup = { name: "Kee", note: "", works: "claude", found: ["claude", "codex"], blocked: null, unkept: null };
   /** The newest first. */
   chats: Chat[] = [];
+  /** Folders that only a chat may use, for example without Git. */
+  folders: Project[] = [];
+  /** What the folder dialog answers. Null is Cancel. */
+  picked: Project | null = null;
   /** What the page says that the person has in front of them. */
   front: string | null = null;
   private next = 1;
@@ -29,6 +33,8 @@ export class FakeKee {
     this.chats.unshift(chat);
     return chat;
   }
+
+  private listed = (): Project[] => [...this.folders, ...this.projects()];
 
   /** The agent goes on: new items at the end, or a known `seq` again. What ends in front of the person has been seen. */
   does(id: string, items: NewItem[], row: Partial<ChatRow> = {}): void {
@@ -66,6 +72,10 @@ export class FakeKee {
       case "agent_setup": return this.setup;
       case "agent_save": return this.own({ name: args.name.trim() || "Kee", note: args.note });
       case "agent_choose": return this.own({ works: args.works });
+      case "agent_folders": return this.listed();
+      case "agent_choose_folder":
+        if (this.picked && !this.listed().some(one => one.id === this.picked!.id)) this.folders.unshift(this.picked);
+        return this.picked;
       case "agent_chats": return this.chats.map(chat => this.row(chat));
       case "agent_chat": {
         const chat = this.get(args.id);
@@ -109,8 +119,9 @@ export class FakeKee {
 
   private send({ id, text, project, access, keepGoing }: Message): Chat {
     if (id && this.get(id).state === "working") throw `${this.setup.name} is still working in this chat.`;
-    const folder = this.projects().find(one => one.id === project);
-    const chat = id ? this.get(id) : this.add([], { title: text, project: folder ? { id: folder.id, name: folder.name, path: folder.detail } : null, access: folder ? access : "read", keepGoing });
+    const folder = this.listed().find(one => one.id === project);
+    if (project && !folder) throw "Choose a folder first.";
+    const chat = id ? this.get(id) : this.add([], { title: text, project: folder ? { id: folder.id, name: folder.name, path: folder.detail, git: folder.git } : null, access: folder ? access : "read", keepGoing });
     this.put(chat, [{ kind: "you", text }]);
     this.begin(chat);
     this.row(chat);

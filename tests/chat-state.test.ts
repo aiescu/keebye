@@ -67,7 +67,7 @@ test("the work is told in one line: how long, and how many steps", () => {
 });
 
 test("a chat has a row in the list, with one line without marks", () => {
-  expect(chatRun(row({ state: "needs", seen: false, line: "**Which** of the `two`?", project: { id: "p1", name: "keebye", path: "/x" } }))).toEqual({
+  expect(chatRun(row({ state: "needs", seen: false, line: "**Which** of the `two`?", project: { id: "p1", name: "keebye", path: "/x", git: true } }))).toEqual({
     key: "chat:c-1", kind: "chat", id: "c-1", name: "Fix the login test", project: "keebye", agent: "claude", state: "needs_you", line: "Which of the two?",
   });
   expect(chatRun(row({ title: " " })).name).toBe("New chat");

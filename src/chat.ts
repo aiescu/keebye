@@ -12,7 +12,7 @@ import { confirmCopied, copyText } from "./copy";
 import { prefersMotion, TRAVEL } from "./motion";
 import { afterPress, released } from "./press";
 import { flat, report, type Run } from "./room-state";
-import { calls } from "./terminal-calls";
+import { calls, type Project } from "./terminal-calls";
 import { el, write } from "./terminal-dom";
 import type { Offer, Wish } from "./terminal-new";
 import { uiError } from "./ui-error";
@@ -75,7 +75,7 @@ const UPDATE: Record<Works, string> = { claude: "https://code.claude.com/docs/en
 
 export function wireKee(owner: KeeOwner): Kee {
   const root = el("kee"), scroll = el("chat-scroll"), form = el("kee-form"), newest = el("chat-newest");
-  let setup: AgentSetup | null = null, rows: ChatRow[] = [], current: string | null = null;
+  let setup: AgentSetup | null = null, folders: Project[] = [], rows: ChatRow[] = [], current: string | null = null;
   /** Counts the accounts. An answer for an earlier one is not shown. */
   let account = 0, seeing: ReturnType<typeof setTimeout> | undefined, sending = false;
   let follows = true;
@@ -194,9 +194,13 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   async function load(): Promise<void> {
-    const who = account, answer = await chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: { why: "other", text: uiError(error) }, unkept: null });
+    const who = account, [answer, listed] = await Promise.all([
+      chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: { why: "other", text: uiError(error) }, unkept: null }),
+      chatCalls.folders().catch(() => folders),
+    ]);
     if (who !== account) return;
     setup = answer;
+    folders = listed;
     await readRows();
     draw();
   }
@@ -296,7 +300,7 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   const field = wireField({
-    projects: () => owner.offer().projects,
+    folders: () => folders,
     send: () => void send(),
     stop: () => void change(({ id }) => chatCalls.stop(id)),
     allow: access => void change(({ id, keepGoing }) => chatCalls.options(id, access, keepGoing)),
@@ -308,7 +312,7 @@ export function wireKee(owner: KeeOwner): Kee {
   });
   const start = wireStart({
     ...owner,
-    folder: () => owner.offer().projects.find(one => one.id === field.read().project),
+    folder: () => folders.find(one => one.id === field.read().project),
     fill(text) { field.set(text); field.focus(); },
     report: () => report(owner.runs()),
     focus,
@@ -362,6 +366,7 @@ export function wireKee(owner: KeeOwner): Kee {
     leave() {
       account++;
       setup = null;
+      folders = [];
       rows = [];
       current = null;
       loaded.clear();

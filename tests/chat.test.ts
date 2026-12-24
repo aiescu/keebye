@@ -189,7 +189,7 @@ test("Browse picks a folder and sends nothing yet", async () => {
   await start();
   await click("#kee-browse");
   expect($("#kee-folder-name").textContent).toBe("No folder");
-  app.picked = { id: "p9", name: "notes", detail: "/Users/ada/notes" };
+  app.kee.picked = { id: "p9", name: "notes", detail: "/Users/ada/notes", git: false };
   await click("#kee-browse");
   expect($("#kee-folder-name").textContent).toBe("notes");
   expect(document.activeElement).toBe(field());
@@ -204,7 +204,7 @@ test("without a known folder there is only the way to choose one", async () => {
 });
 
 test("two folders with one name are told apart", async () => {
-  app.projects = [{ id: "a", name: "site", detail: "/Users/ada/site" }, { id: "b", name: "Site", detail: "/Users/ada/old/Site" }];
+  app.projects = [{ id: "a", name: "site", detail: "/Users/ada/site", git: true }, { id: "b", name: "Site", detail: "/Users/ada/old/Site", git: true }];
   await start();
   expect(options("#kee-folder")).toEqual(["No folder", "site (/Users/ada/site)", "Site (/Users/ada/old/Site)"]);
 });
@@ -257,6 +257,18 @@ test("a terminal is one click away, in the folder that is chosen, and asks befor
 
 test("without a folder an agent in a terminal asks for one, and a shell needs none", async () => {
   await start();
+  await click(named("Open Claude Code in a terminal"));
+  expect([calls("terminals_choose_project").length, calls("terminals_open").length]).toEqual([1, 0]);
+  await click(named("Open Shell in a terminal"));
+  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "shell", project: "" });
+});
+
+test("a terminal does not open in a folder that only a chat may use", async () => {
+  app.kee.picked = { id: "p9", name: "recipes", detail: "/Users/ada/recipes", git: false };
+  await start();
+  await click("#kee-browse");
+  expect($("#kee-folder-name").textContent).toBe("recipes");
+  expect(named("Open Claude Code in a terminal").dataset.hover).toBe("The program itself. Asks which folder to work in.");
   await click(named("Open Claude Code in a terminal"));
   expect([calls("terminals_choose_project").length, calls("terminals_open").length]).toEqual([1, 0]);
   await click(named("Open Shell in a terminal"));
