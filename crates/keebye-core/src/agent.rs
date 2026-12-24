@@ -13,6 +13,7 @@ const CORE: &str = include_str!("agent/core.md");
 const SKILLS: &[&str] = &[
     include_str!("agent/write.md"),
     include_str!("agent/design.md"),
+    include_str!("agent/plan.md"),
 ];
 
 /// What the agent is called until the person gives it another name.
@@ -363,6 +364,20 @@ mod tests {
                 "take away before you add",
                 "4.5 to 1 for text",
                 "Whether it looks right, the person decides.",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_plan_asks_first_fits_a_page_and_starts_nothing() {
+        keeps(
+            "## Planning",
+            &[
+                "one question at a time, five at most",
+                "at most 400 words",
+                "each with a sign that it is done",
+                "**Open**: what you assumed and what nobody decided",
+                "Begin with the work only when the person says so.",
             ],
         );
     }
