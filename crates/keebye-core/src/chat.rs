@@ -242,10 +242,11 @@ impl Log {
             .any(|item| item.seq() == seq)
     }
 
-    /// Nothing works in this chat any more. A step that never reported its
-    /// end did not get there.
+    /// Nothing works or waits in this chat any more. A step that never
+    /// reported its end did not get there.
     pub fn stops(&mut self) {
         self.answer_ends();
+        self.retire_actions();
         for item in &mut self.items {
             if item.is_thinking() {
                 continue;

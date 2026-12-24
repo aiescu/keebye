@@ -889,7 +889,6 @@ impl Chat {
             name,
             other,
         };
-        self.log().retire_actions();
         let end = End::Limit(limit);
         self.stand(|log| after(log, &end, next, who, now));
         if let Some(Next::WaitUntil(until)) = next {

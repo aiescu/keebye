@@ -157,7 +157,8 @@ fn at_limit(log: &mut Log, limit: &Limit, next: Option<Next>, who: Who, now: &Mo
     if let Some(Next::WaitUntil(until)) = next {
         let on = format!(" {} goes on {}.", who.name, at(until));
         text.push_str(&on);
-        log.note(Tone::Info, &text, None);
+        // The way to call it off.
+        log.note(Tone::Info, &text, Some(Action::KeepGoing));
         return Standing::new(State::Limit, &format!("Goes on {}", at(until)));
     }
     if let Some(reset) = limit.resets_at {
@@ -322,7 +323,17 @@ mod tests {
         let stands = after(&mut log, &End::Limit(limit.clone()), next, WHO, &now());
         assert_eq!(stands, standing(State::Limit, "Goes on at 12:01"));
         let text = "Claude Code reached its usage limit. Kee goes on at 12:01.";
-        assert_eq!(notes(&log), [(text, None)]);
+        assert_eq!(notes(&log), [(text, Some(Action::KeepGoing))]);
+        // That can be called off for as long as it waits.
+        for ends in [
+            |log: &mut Log| stopped(log, "Kee"),
+            |log: &mut Log| interrupted(log, "Kee", Cut::ClosedWaiting),
+            |log: &mut Log| after(log, &End::NoPro("No.".into()), None, WHO, &now()),
+        ] {
+            let mut log = log.clone();
+            ends(&mut log);
+            assert_eq!(notes(&log)[0], (text, None));
+        }
 
         // Waiting does not help, and there is no other agent.
         for next in [None, Some(Next::GiveUp(Reason::Spending))] {

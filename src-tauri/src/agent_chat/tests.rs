@@ -386,15 +386,18 @@ fn a_chat_at_its_limit_waits_only_when_the_person_wants_it() {
         .retry_at
         .is_some_and(|at| at.starts_with("2030-03-17")));
     assert_eq!(desk.at_work(), 1);
+    assert_eq!(buttons(&desk, &id), [Action::KeepGoing]);
     // It can be called off, and wanted again.
     let off = desk.options(&id, Access::Read, false, Ok(())).unwrap();
     assert_eq!((off.retry_at, desk.at_work()), (None, 0));
+    assert_eq!(buttons(&desk, &id), [Action::KeepGoing, Action::OtherAgent]);
     desk.options(&id, Access::Read, true, Ok(())).unwrap();
     stage.time_passes();
     until("goes on", || row(&desk, &id).state == State::Ready);
     assert!(stage.clock.load(Ordering::SeqCst) >= RESET);
     assert!(stage.read("resume-stdin").contains("where you left off"));
     assert_eq!(row(&desk, &id).retry_at, None);
+    assert_eq!(buttons(&desk, &id), []);
 }
 
 #[test]

@@ -207,6 +207,7 @@ impl Ticket {
                         (work.waits, work.cancel) = (false, None);
                     }
                     chat.limit = None;
+                    chat.log().retire_actions();
                     chat.log().think();
                     chat.stand(|log| Standing::working(log));
                 }
