@@ -11,6 +11,8 @@ pub enum Doing {
     /// Through the files.
     Search,
     Web,
+    /// One page of the web.
+    Open,
     Run,
     /// A tool that Keebye does not know.
     Use,
@@ -138,7 +140,7 @@ impl Group {
             Doing::Read => Icon::Read,
             Doing::Change => Icon::Edit,
             Doing::Search => Icon::Search,
-            Doing::Web => Icon::Web,
+            Doing::Web | Doing::Open => Icon::Web,
             Doing::Run | Doing::Use => Icon::Run,
             Doing::Plan => Icon::Think,
         }
@@ -232,6 +234,9 @@ fn one(doing: Doing, state: Progress, what: &str) -> String {
         (Web, Done) => ("Searched ", "the web"),
         (Web, Failed) if named => ("Could not search the web for ", ""),
         (Web, Failed) => ("Could not search ", "the web"),
+        (Open, Running) => ("Opening ", "a page"),
+        (Open, Done) => ("Opened ", "a page"),
+        (Open, Failed) => ("Could not open ", "a page"),
         (Run, Running) => ("Running ", "a command"),
         (Run, Done) => ("Ran ", "a command"),
         (Run, Failed) => ("This command failed: ", "no name"),
@@ -254,6 +259,8 @@ fn many(doing: Doing, state: Progress, count: usize) -> String {
         Doing::Search => format!("Searched the files {count} times"),
         Doing::Web if failed => format!("{count} web searches failed"),
         Doing::Web => format!("Searched the web {count} times"),
+        Doing::Open if failed => format!("Could not open {count} pages"),
+        Doing::Open => format!("Opened {count} pages"),
         Doing::Run if failed => format!("{count} commands failed"),
         Doing::Run => format!("Ran {count} commands"),
         Doing::Use if failed => format!("Could not use {count} tools"),

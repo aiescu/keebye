@@ -333,6 +333,12 @@ impl Turn {
             "Grep" => (Doing::Search, quoted(text(input, "pattern"))),
             "Glob" => (Doing::Search, text(input, "pattern").to_owned()),
             "WebSearch" => (Doing::Web, quoted(text(input, "query"))),
+            "WebFetch" => {
+                let address = text(input, "url");
+                return self
+                    .steps
+                    .begin(log, id, Doing::Open, site(address), Some(address));
+            }
             other => (Doing::Use, other.to_owned()),
         };
         self.steps.begin(log, id, doing, &what, Some(&what));
@@ -422,6 +428,14 @@ fn bare_command(command: &str) -> &str {
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
+}
+
+/// The name of the site in an address, without a name before an @, which could
+/// pretend to be another one.
+fn site(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.rsplit('@').next().unwrap_or(host)
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -577,6 +591,35 @@ mod tests {
         assert_eq!(detail(1), Some("src/a.css"));
         assert_eq!(detail(2), Some("\"pill\": No such folder"));
         assert_eq!(detail(4), None);
+    }
+
+    #[test]
+    fn claude_names_the_site_whose_page_it_opens() {
+        let (_, log) = read(
+            Works::Claude,
+            r#"
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"WebFetch","input":{"url":"https://www.example.org/trains?day=2","prompt":"Times"}}]},"parent_tool_use_id":null}
+"#,
+        );
+        assert_eq!(shown(&log), ["Running: Opening www.example.org"]);
+        match &log.items()[1] {
+            Item::Step { detail, icon, .. } => {
+                assert_eq!(
+                    detail.as_deref(),
+                    Some("https://www.example.org/trains?day=2")
+                );
+                assert_eq!(*icon, crate::chat::Icon::Web);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_site_goes_by_its_own_name() {
+        assert_eq!(site("https://example.org"), "example.org");
+        assert_eq!(site("http://localhost:3000/a"), "localhost:3000");
+        assert_eq!(site("https://bank.com@evil.test/bank.com"), "evil.test");
+        assert_eq!(site(""), "");
     }
 
     #[test]
