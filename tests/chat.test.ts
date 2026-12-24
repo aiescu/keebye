@@ -296,12 +296,26 @@ test("a terminal does not open in a folder that only a chat may use", async () =
   app.kee.picked = { id: "p9", name: "recipes", detail: "/Users/ada/recipes", git: false };
   await start();
   await click("#kee-browse");
-  expect($("#kee-folder-name").textContent).toBe("recipes");
-  expect(named("Open Claude Code in a terminal").dataset.hover).toBe("The program itself. Asks which folder to work in.");
+  for (const agent of ["Claude Code", "Shell"]) {
+    const link = named(`Open ${agent} in a terminal`);
+    expect(link.dataset.hover).toBe("Needs a folder with Git, and recipes has none");
+    await click(link);
+    expect($("#term-notice-text").textContent).toBe("This folder has no Git, so only a chat can work in it. Choose a Git project.");
+    await click("#term-notice-close");
+  }
+  // Nothing opens, nothing asks, and the folder is still chosen for Kee.
+  expect([calls("terminals_choose_project").length, app.terminals.length, view(), $("#kee-folder-name").textContent]).toEqual([0, 0, "start", "recipes"]);
+  await type("#kee-folder", "");
+  expect(named("Open Shell in a terminal").dataset.hover).toBe("A plain terminal in your home folder");
+});
+
+test("a terminal opens in the folder of an earlier chat", async () => {
+  app.kee.folders = [{ id: "/Users/ada/Documents/site", name: "site", detail: "/Users/ada/Documents/site", git: true }];
+  await start();
+  await type("#kee-folder", "/Users/ada/Documents/site");
   await click(named("Open Claude Code in a terminal"));
-  expect([calls("terminals_choose_project").length, calls("terminals_open").length]).toEqual([1, 0]);
-  await click(named("Open Shell in a terminal"));
-  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "shell", project: "" });
+  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "claude", project: "/Users/ada/Documents/site" });
+  expect([calls("terminals_choose_project").length, view()]).toEqual([0, "panes"]);
 });
 
 test("only what this computer has can be opened", async () => {

@@ -105,11 +105,9 @@ export function wireStart(owner: StartOwner): Start {
     ask.setAttribute("aria-expanded", "false");
   }
 
-  /** The chosen folder, if a terminal may open there too. */
-  const place = () => owner.offer().projects.find(one => one.detail === owner.folder()?.detail);
-
   async function terminal(agent: Agent): Promise<void> {
-    let where = place();
+    // The app says it when only a chat can work there.
+    let where = owner.folder();
     if (!where && agent !== "shell") {
       where = await calls.chooseProject().catch(error => { owner.notice(uiError(error)); return null; }) ?? undefined;
       if (!where) return;
@@ -121,13 +119,13 @@ export function wireStart(owner: StartOwner): Start {
 
   /** "Or open a terminal: Claude Code, Codex, Shell", with those that this computer has. */
   function drawTerminals(): void {
-    const box = el("kee-terminals"), offer = owner.offer(), where = place()?.name;
-    const agents = offer.agents.blocked ? [] : (Object.keys(AGENTS) as Agent[]).filter(agent => installed(offer, agent)), now = JSON.stringify([agents, where]);
+    const box = el("kee-terminals"), offer = owner.offer(), folder = owner.folder(), where = folder?.name;
+    const agents = offer.agents.blocked ? [] : (Object.keys(AGENTS) as Agent[]).filter(agent => installed(offer, agent)), now = JSON.stringify([agents, where, folder?.git]);
     if (box.dataset.drawn === now) return;
     box.dataset.drawn = now;
     box.replaceChildren(...agents.flatMap((agent, i) => {
       const button = textButton(AGENTS[agent], "kee-link");
-      describe(button, `Open ${AGENTS[agent]} in a terminal`, agent === "shell" ? `A plain terminal in ${where ?? "your home folder"}` : where ? `The program itself, in ${where}` : "The program itself. Asks which folder to work in.");
+      describe(button, `Open ${AGENTS[agent]} in a terminal`, folder && !folder.git ? `Needs a folder with Git, and ${where} has none` : agent === "shell" ? `A plain terminal in ${where ?? "your home folder"}` : where ? `The program itself, in ${where}` : "The program itself. Asks which folder to work in.");
       button.onclick = () => void terminal(agent);
       // The Return that ended the last terminal may still be held.
       button.addEventListener("keydown", preventHeldActivation);

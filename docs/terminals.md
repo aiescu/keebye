@@ -10,7 +10,7 @@ When you open Keebye again, it knows which agents were open. Nothing starts by i
 
 ## Open a terminal
 
-Under the field for Kee, one click on **Claude Code**, **Codex** or **Shell** opens a terminal in the folder that is chosen in the field. Without a folder, Keebye asks for one. A shell then opens in your home folder. For every other choice:
+Under the field for Kee, one click on **Claude Code**, **Codex** or **Shell** opens a terminal in the folder that is chosen in the field. Without a folder, Keebye asks for one. A shell then opens in your home folder. In a folder without Git only a chat can work, and Keebye says so. For every other choice:
 
 1. Choose **New terminal**, then the agent and the project folder. **Terminal** opens it here, **Background** drafts a [coding task](voice-tasks.md#start-a-coding-task) instead.
 2. Choose the access. **Asks first** makes the agent ask before it changes a file or runs a command, also when your own settings for that agent say otherwise. **Works on its own** lets it continue without asking, inside the agent's own safety rules. Keebye has no switch that turns those rules off.

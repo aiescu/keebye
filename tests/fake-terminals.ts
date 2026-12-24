@@ -149,7 +149,8 @@ export class FakeTerminals {
   private open(request: OpenRequest): Terminal {
     if (this.agents.blocked) throw this.agents.blocked;
     if (this.terminals.length >= 9) throw "Nine terminals are open. Close one first.";
-    const project = this.projects.find(p => p.id === request.project);
+    const project = [...this.projects, ...this.kee.invoke("agent_folders", {}) as Project[]].find(p => p.id === request.project);
+    if (project && !project.git) throw "This folder has no Git, so only a chat can work in it. Choose a Git project.";
     if (!project && (request.project || request.agent !== "shell")) throw "Choose a project first.";
     const terminal = this.add({ agent: request.agent, access: request.access, project: project?.detail ?? "", projectName: project?.name ?? "", prompt: request.prompt ?? null });
     this.changed();
