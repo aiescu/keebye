@@ -13,6 +13,8 @@ const TITLES: [RunState, string][] = [
   ["needs_you", "Needs you"], ["ready", "Ready"], ["working", "Working"], ["waiting", "Waiting for a limit"], ["resting", "Resting"],
 ];
 
+export const stateTitle = (state: RunState): string => TITLES.find(([one]) => one === state)![1];
+
 export interface Run {
   key: string;
   kind: "terminal" | "task" | "chat";

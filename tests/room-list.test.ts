@@ -91,3 +91,35 @@ test.each([true, false])("rows make room when one is added, with motion allowed:
     expect(moves).toEqual(allowed ? ["new opacity", "a translateY(-100px)", "b translateY(-100px)"] : []);
   } finally { measure.mockRestore(); delete (Element.prototype as { animate?: unknown }).animate; vi.unstubAllGlobals(); }
 });
+
+const chat = (n: number, state: Run["state"] = "resting") => run("chat:" + n, state, { kind: "chat", name: "Chat " + n, project: "" });
+
+test("the chats stand above everything else, the newest first as they come", () => {
+  list.draw([chat(2, "working"), chat(1), run("a", "needs_you")], "chat:1");
+  expect([...box.querySelectorAll("h2")].map(head => head.textContent)).toEqual(["Chats", "Needs you"]);
+  expect(names()).toEqual(["chat:2", "chat:1", "a"]);
+  expect(rows()[0].getAttribute("aria-label")).toBe("Chat 2. Working");
+  expect(rows()[0].dataset.state).toBe("working");
+  expect(rows()[0].querySelector<HTMLElement>(".figure")!.dataset.state).toBe("working");
+  expect(rows()[1].getAttribute("aria-current")).toBe("true");
+  list.draw([chat(1), chat(2)], null);
+  expect(names()).toEqual(["chat:1", "chat:2"]);
+});
+
+test("of many chats the newest stand there, and every one that is at work or open", () => {
+  const many = Array.from({ length: 12 }, (_, i) => chat(12 - i, i === 9 ? "needs_you" : "resting"));
+  list.draw(many, "chat:1");
+  expect(names()).toEqual(["chat:12", "chat:11", "chat:10", "chat:9", "chat:8", "chat:7", "chat:6", "chat:5", "chat:3", "chat:1"]);
+  const more = box.querySelector<HTMLButtonElement>(".run-more")!;
+  expect(more.textContent).toBe("Show 2 more");
+  more.focus();
+  more.click();
+  expect(names()).toHaveLength(12);
+  expect([more.textContent, document.activeElement]).toEqual(["Show fewer", more]);
+  list.draw(many, "chat:1");
+  expect(document.activeElement).toBe(more);
+  expect(key("ArrowUp")).toBe(true);
+  expect((document.activeElement as HTMLElement).dataset.run).toBe("chat:1");
+  list.draw(many.slice(0, 5), null);
+  expect(box.querySelector(".run-more")).toBeNull();
+});

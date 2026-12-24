@@ -2,10 +2,11 @@
 // needs. A row keeps its button while it moves, so a press or the keyboard on
 // it is never lost.
 
-import { describe, make, write } from "./terminal-dom";
+import { describe, hover, make, textButton, write } from "./terminal-dom";
 import { glide } from "./motion";
+import { figure, setFigure } from "./figures";
 import { agentIcon } from "./terminal-pane";
-import { calm, sections, type Run, type Shown } from "./room-state";
+import { calm, sections, stateTitle, type Run, type Shown } from "./room-state";
 
 export interface ListOwner {
   /** Show the run in the panes. */
@@ -22,6 +23,9 @@ export interface RunList {
   follow(): void;
 }
 
+/** So many chats stand there before one asks for the rest. */
+const CHATS = 8;
+
 interface Row { button: HTMLButtonElement; mark: HTMLElement; name: HTMLElement; project: HTMLElement; line: HTMLElement; drawn: string; shown?: Shown; run: Run }
 
 export function wireList(box: HTMLElement, owner: ListOwner): RunList {
@@ -30,7 +34,11 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
   let stop: HTMLButtonElement | null = null;
   /** The row that was last brought into view. */
   let followed: string | null = null;
-  const buttons = () => [...box.querySelectorAll<HTMLButtonElement>("button.run")];
+  const buttons = () => [...box.querySelectorAll<HTMLButtonElement>("button:is(.run, .run-more)")];
+  let allChats = false;
+  const more = textButton("", "run-more");
+  more.onclick = () => { allChats = !allChats; draw(...last); };
+  let last: Parameters<typeof draw> = [[], null];
 
   function rowFor(run: Run): Row {
     let row = rows.get(run.key);
@@ -51,13 +59,14 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
 
   function fill(row: Row, title: string, current: boolean): void {
     const { run, button } = row, shown = row.shown = calm(row.shown, run, Date.now());
-    const mark = run.agent ?? "task";
+    const talks = run.kind === "chat", mark = talks ? "chat" : run.agent ?? "task";
     if (row.mark.dataset.of !== mark) {
-      row.mark.dataset.of = mark;
-      row.mark.replaceChildren(run.agent ? agentIcon(run.agent) : make("span", "glyph g-notes"));
+      row.mark.dataset.of = button.dataset.kind = mark;
+      row.mark.replaceChildren(talks ? figure(run.state, "row") : run.agent ? agentIcon(run.agent) : make("span", "glyph g-notes"));
       // The row says it all in words.
       row.mark.firstElementChild!.setAttribute("aria-hidden", "true");
     }
+    if (talks) { button.dataset.state = run.state; setFigure(row.mark.firstElementChild as HTMLElement, run.state); }
     if (current) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
     const says = JSON.stringify([run.name, run.project, title, shown.line, run.keys]);
     if (says === row.drawn) return;
@@ -85,23 +94,31 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
   const put = (parent: HTMLElement, child: HTMLElement, at: number) => { if (parent.children[at] !== child) parent.insertBefore(child, parent.children[at] ?? null); };
 
   function draw(runs: Run[], current: string | null): void {
+    last = [runs, current];
     const held = box.contains(document.activeElement) ? document.activeElement as HTMLButtonElement : null;
     const at = held ? buttons().indexOf(held) : -1;
     const order = [...rows.keys()], place = (run: Run) => { const i = order.indexOf(run.key); return i < 0 ? order.length : i; };
-    const list = [...runs].sort((a, b) => place(a) - place(b));
-    const keys = new Set(list.map(run => run.key));
+    // The chats stand as they come, the newest first. Everything else stays where it was.
+    const chats = runs.filter(run => run.kind === "chat"), list = runs.filter(run => run.kind !== "chat").sort((a, b) => place(a) - place(b));
+    const near = chats.filter((run, i) => i < CHATS || run.state !== "resting" || run.key === current), few = chats.length > near.length;
+    const keys = new Set(runs.map(run => run.key));
     for (const [key, row] of rows) if (!keys.has(key)) { row.button.remove(); rows.delete(key); }
-    const shown = sections(list), settle = glide(buttons, row => row);
+    const shown = [...(chats.length ? [{ state: "chats", title: "Chats", runs: allChats ? chats : near }] : []), ...sections(list)], settle = glide(buttons, row => row);
     for (const [state, part] of parts) if (!shown.some(one => one.state === state)) part.root.remove();
     shown.forEach((one, i) => {
       const part = partFor(one.state, one.title);
       put(box, part.root, i);
       one.runs.forEach((run, j) => {
         const row = rowFor(run);
-        fill(row, one.title, run.key === current);
+        fill(row, run.kind === "chat" ? stateTitle(run.state) : one.title, run.key === current);
         put(part.list, row.button, j);
       });
-      while (part.list.children.length > one.runs.length) part.list.lastElementChild!.remove();
+      for (const extra of [...part.list.children].slice(one.runs.length)) if (extra !== more) extra.remove();
+      if (one.state !== "chats") return;
+      if (!few) return more.remove();
+      write(more, allChats ? "Show fewer" : `Show ${chats.length - near.length} more`);
+      hover(more, allChats ? "Only the newest chats" : "The older chats");
+      if (more.parentNode !== part.list) part.list.append(more);
     });
     settle();
     const all = buttons();
@@ -122,7 +139,7 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
     stop.focus();
   }
 
-  box.addEventListener("focusin", event => { const button = (event.target as Element).closest<HTMLButtonElement>("button.run"); if (button && button !== stop) { if (stop) stop.tabIndex = -1; stop = button; stop.tabIndex = 0; } });
+  box.addEventListener("focusin", event => { const button = (event.target as Element).closest<HTMLButtonElement>("button:is(.run, .run-more)"); if (button && button !== stop) { if (stop) stop.tabIndex = -1; stop = button; stop.tabIndex = 0; } });
   box.addEventListener("keydown", event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const all = buttons(), at = all.indexOf(document.activeElement as HTMLButtonElement);
