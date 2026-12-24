@@ -18,7 +18,7 @@ use keebye_core::owner::Account;
 use keebye_core::run_state::RunState;
 
 use super::desk::{Around, Desk, Message, Told, NOT_KEPT, SIGNED_OUT};
-use super::NEED_PRO;
+use super::{News, CHAT, CHATS, NEED_PRO};
 use crate::db::{tests::mem_db, Db};
 use crate::local_agents::{Permit, Program};
 
@@ -44,14 +44,16 @@ fn stand_in() -> &'static [u8] {
 }
 
 /// The app around the chats, as a test wants it.
-struct Stage {
+pub(super) struct Stage {
     root: PathBuf,
     db: Arc<Db>,
-    who: Mutex<Option<Account>>,
+    pub who: Mutex<Option<Account>>,
     permit: Mutex<Permit>,
     installed: Mutex<Vec<Works>>,
     front: Mutex<Option<String>>,
     told: Mutex<Vec<(Instant, Row, Vec<Item>)>>,
+    /// The same as the page gets it, and what [`super::courses`] adds.
+    pub sent: Mutex<Vec<serde_json::Value>>,
     /// How the chats stood last, for the notices.
     stood: Mutex<HashMap<String, RunState>>,
     /// The database is not open yet.
@@ -110,6 +112,12 @@ impl Around for Seen {
     }
 
     fn tell(&self, told: Told) {
+        self.0.sent.lock().unwrap().push(match &told {
+            Told::Chat(row, items, _) => {
+                serde_json::json!({ "event": CHAT, "payload": News { row, items } })
+            }
+            Told::Chats(_) => serde_json::json!({ "event": CHATS, "payload": null }),
+        });
         let mut stood = self.0.stood.lock().unwrap();
         match told {
             Told::Chat(row, items, report) => {
@@ -142,7 +150,7 @@ impl Around for Seen {
 }
 
 impl Stage {
-    fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         let root = std::env::temp_dir().join(format!("keebye-run-{}", uuid::Uuid::new_v4()));
         let stage = Self {
             db: Arc::new(mem_db()),
@@ -151,6 +159,7 @@ impl Stage {
             installed: Mutex::new(vec![Works::Claude, Works::Codex]),
             front: Mutex::default(),
             told: Mutex::default(),
+            sent: Mutex::default(),
             stood: Mutex::default(),
             closed: AtomicBool::new(false),
             unkept: Mutex::default(),
@@ -177,7 +186,7 @@ impl Stage {
         self.root.join(name)
     }
 
-    fn project(&self) -> PathBuf {
+    pub fn project(&self) -> PathBuf {
         self.root.join("reviewed repo")
     }
 
@@ -186,7 +195,7 @@ impl Stage {
     }
 
     /// What the stand-in does from now on.
-    fn plays(&self, scenario: &str) {
+    pub fn plays(&self, scenario: &str) {
         for dir in [self.project(), self.own()] {
             fs::write(dir.join("scenario"), scenario).unwrap();
             fs::write(dir.join("visits"), "").unwrap();
@@ -197,7 +206,7 @@ impl Stage {
         fs::read_to_string(self.project().join(name)).unwrap()
     }
 
-    fn desk(self: &Arc<Self>) -> Arc<Desk> {
+    pub fn desk(self: &Arc<Self>) -> Arc<Desk> {
         Desk::new(Seen(self.clone()))
     }
 
@@ -215,15 +224,15 @@ impl Stage {
         self.stood.lock().unwrap().get(id).copied()
     }
 
-    fn may(&self, permit: Permit) {
+    pub fn may(&self, permit: Permit) {
         *self.permit.lock().unwrap() = permit;
     }
 
-    fn signs_in(&self, who: Option<Account>) {
+    pub fn signs_in(&self, who: Option<Account>) {
         *self.who.lock().unwrap() = who;
     }
 
-    fn message(&self, text: &str) -> Message {
+    pub fn message(&self, text: &str) -> Message {
         let path = self.project().to_string_lossy().into_owned();
         Message {
             id: None,
@@ -247,7 +256,7 @@ impl Drop for Stage {
     }
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");

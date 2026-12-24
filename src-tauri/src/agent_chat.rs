@@ -8,6 +8,8 @@ pub(crate) mod instructions;
 mod work;
 
 #[cfg(test)]
+mod courses;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
@@ -319,7 +321,15 @@ async fn away<T: Send + 'static>(
 }
 
 fn setup(app: &AppHandle, desk: &Desk, own: OwnAgent) -> AgentSetup {
-    let found = found();
+    setup_of(own, found(), blocked(app), desk.around.unkept())
+}
+
+fn setup_of(
+    own: OwnAgent,
+    found: Vec<Works>,
+    blocked: Option<Blocked>,
+    unkept: Option<String>,
+) -> AgentSetup {
     AgentSetup {
         name: match own.name.as_str() {
             "" => NAME.into(),
@@ -328,8 +338,8 @@ fn setup(app: &AppHandle, desk: &Desk, own: OwnAgent) -> AgentSetup {
         note: own.note,
         works: works(own.works, &found),
         found,
-        blocked: blocked(app),
-        unkept: desk.around.unkept(),
+        blocked,
+        unkept,
     }
 }
 
