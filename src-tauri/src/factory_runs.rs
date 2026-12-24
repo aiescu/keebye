@@ -333,7 +333,6 @@ mod tests {
             .as_millis() as i64;
         Record {
             id: id.into(),
-            crew: None,
             agent: Agent::Claude,
             access: Access::Ask,
             project: "/code/site".into(),

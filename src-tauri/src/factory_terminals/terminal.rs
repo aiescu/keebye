@@ -484,7 +484,6 @@ impl State {
         let run = &self.kept;
         let record = Record {
             id: live.id.clone(),
-            crew: None,
             agent: about.agent,
             access: about.access,
             project: about.project.clone(),

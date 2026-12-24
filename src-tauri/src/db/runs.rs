@@ -182,7 +182,6 @@ mod tests {
     fn run(id: &str, last_at: i64) -> Record {
         Record {
             id: id.into(),
-            crew: Some(CrewId::Planner),
             agent: Agent::Claude,
             access: Access::Read,
             project: "/code/site".into(),

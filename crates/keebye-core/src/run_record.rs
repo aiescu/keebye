@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::autonomy::{Access, Agent, Plan};
-use crate::crew::CrewId;
 use crate::run_limits::Limits;
 
 /// Most bytes kept of the first prompt.
@@ -70,7 +69,6 @@ pub enum State {
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub id: String,
-    pub crew: Option<CrewId>,
     pub agent: Agent,
     pub access: Access,
     pub project: String,
@@ -208,7 +206,6 @@ mod tests {
     fn record() -> Record {
         Record {
             id: "run".into(),
-            crew: Some(CrewId::Reader),
             agent: Agent::Claude,
             access: Access::Read,
             project: "/code/site".into(),
@@ -387,7 +384,6 @@ mod tests {
         };
         let text = serde_json::to_string(&record).unwrap();
         for part in [
-            r#""crew":"reader""#,
             r#""agent":"claude""#,
             r#""access":"read""#,
             r#""state":"needsYou""#,
@@ -397,5 +393,8 @@ mod tests {
             assert!(text.contains(part), "{part} in {text}");
         }
         assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), record);
+        // An earlier version wrote down who of the crew worked there.
+        let earlier = text.replacen('{', r#"{"crew":"reader","#, 1);
+        assert_eq!(serde_json::from_str::<Record>(&earlier).unwrap(), record);
     }
 }

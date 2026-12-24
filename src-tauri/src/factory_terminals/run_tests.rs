@@ -167,7 +167,6 @@ fn only_the_rest_of_the_owners_plan_is_kept() {
 fn earlier(state: State) -> Record {
     Record {
         id: "earlier".into(),
-        crew: None,
         agent: Agent::Claude,
         access: Access::Ask,
         project: "/somewhere".into(),
