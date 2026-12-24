@@ -133,6 +133,17 @@ test("the words of the dictionary keep their columns, and only the one with the 
   expect(rest).toBe(px("th:last-child, td:last-child", "width") + 2);
   expect(lines()).toContain("#dict-table :is(th, td):last-child { width: auto; }");
 });
+test("Drafts keeps the arrangement it has beside the open sidebar, so nothing on it changes its place while the edge moves", () => {
+  const page = readFileSync("src/factory.css", "utf8"), beside = px(".sidebar", "width") + 2 * px(".page", "--gutter") + 2;
+  // A width of the page itself passes these marks while the edge moves, the width of the window does not.
+  expect(page).toContain(`@media (max-width:${625 + beside}px) {`);
+  expect(page).toMatch(new RegExp(`@media \\(max-width:\\d+px\\), \\(min-width:701px\\) and \\(max-width:${510 + beside}px\\) \\{`));
+  // The others come only in a window that has no wide sidebar.
+  for (const [, mark] of page.matchAll(/@container factory \(max-width:(\d+)px\)/g)) expect(Number(mark)).toBeLessThan(701 - beside);
+  // The heading keeps its size and its lines. Of --spare 16px are there beside the open sidebar too, for the scroll bar.
+  expect(page.match(/h1\.display \{[^}]*font-size:clamp\([^;]*/g)!.every(size => size.includes("(100cqi - max(0px, var(--spare, 0px) - 16px))"))).toBe(true);
+  expect(keeps()).toContain(".factory-intro");
+});
 test("in a narrow window the banner changes its arrangement on the way and not at the click", () => {
   // It asks for the room it has. The state of the sidebar is known before anything has moved.
   expect(css.split("\n").filter(line => line.includes("data-collapsed") && /home-|ready-|keycap/.test(line))).toEqual([]);
