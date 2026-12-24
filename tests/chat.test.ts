@@ -85,8 +85,9 @@ test("Return sends, Shift and Return begin a new line, and an input method is le
   await start();
   await type("#kee-input", "Why is the sky blue?");
   expect(await press("Enter", { shiftKey: true })).toBe(false);
-  await press("Enter", { isComposing: true });
-  await press("Enter", { keyCode: 229 } as KeyboardEventInit);
+  // The input method needs its own Return, so the page may not take it either.
+  expect(await press("Enter", { isComposing: true })).toBe(false);
+  expect(await press("Enter", { keyCode: 229 } as KeyboardEventInit)).toBe(false);
   await press("Enter", { repeat: true });
   expect(calls("agent_send")).toEqual([]);
   expect(await press("Enter")).toBe(true);
