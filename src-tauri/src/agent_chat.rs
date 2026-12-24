@@ -118,6 +118,14 @@ fn own_words(name: &str, note: &str) -> Result<(String, String), String> {
     Ok((name.into(), note.into()))
 }
 
+/// Kee's own folder, for whatever has no project. It is there and empty.
+pub(crate) fn own_folder() -> Result<PathBuf, String> {
+    let data = dirs::config_dir().ok_or(NO_FOLDER)?;
+    let folder = data.join(crate::settings::data_dir_name()).join("kee");
+    std::fs::create_dir_all(&folder).map_err(|_| NO_FOLDER)?;
+    Ok(folder)
+}
+
 /// The app, as the chats know it.
 struct App(AppHandle);
 
@@ -150,10 +158,7 @@ impl Around for App {
     }
 
     fn own_folder(&self) -> Result<PathBuf, String> {
-        let data = dirs::config_dir().ok_or(NO_FOLDER)?;
-        let folder = data.join(crate::settings::data_dir_name()).join("kee");
-        std::fs::create_dir_all(&folder).map_err(|_| NO_FOLDER)?;
-        Ok(folder)
+        own_folder()
     }
 
     fn now(&self) -> Moment {

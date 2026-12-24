@@ -309,6 +309,7 @@ pub fn run() {
             agent_chat::agent_options,
             agent_chat::agent_rename,
             agent_chat::agent_delete,
+            factory_terminals::agent_sign_in,
             factory_terminals::quit::terminals_quit_question,
             factory_terminals::quit::terminals_quit,
             terminal::supported_targets,

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::{Agent, Phase, Plan, Verdict, CONTINUE};
+use keebye_core::chat::Works;
 use keebye_core::crew::CrewId;
 use keebye_core::delivery;
 use keebye_core::owner::Account;
@@ -727,6 +728,42 @@ pub async fn terminals_open(
         live.set_plan(plan, Some(&owner));
         live.set_limits(work, Some(&owner));
         Ok(live.view(Some(&owner)))
+    })
+    .await
+}
+
+/// Opens the agent that Kee works through in a terminal, where the person signs
+/// in to it. Keebye never sees the login.
+#[tauri::command]
+pub async fn agent_sign_in(
+    app: AppHandle,
+    webview: tauri::Webview,
+    works: Works,
+    cols: u16,
+    rows: u16,
+) -> Result<Terminal, String> {
+    let (owner, _) = admit_owner(&app, &webview)?;
+    let terminals = terminals(&app).clone();
+    away(move || {
+        let launch = Launch {
+            agent: match works {
+                Works::Claude => Agent::Claude,
+                Works::Codex => Agent::Codex,
+            },
+            access: Access::Read,
+            place: Place::Own(crate::agent_chat::own_folder()?),
+            crew: None,
+            resume: Mutex::default(),
+        };
+        let about = About {
+            agent: launch.agent,
+            access: launch.access,
+            crew: None,
+            project: String::new(),
+            project_name: launch.place.name(),
+        };
+        let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
+        terminals.open(about, prepare, None, pty::size(cols, rows), owner)
     })
     .await
 }

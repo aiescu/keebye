@@ -45,6 +45,8 @@ const TERMINAL_MARKERS: [&str; 3] = [
 pub(super) enum Place {
     Home(PathBuf),
     Project(Folder),
+    /// The empty folder of Kee, who is no project of the person.
+    Own(PathBuf),
 }
 
 impl Place {
@@ -56,7 +58,7 @@ impl Place {
 
     pub fn dir(&self) -> &Path {
         match self {
-            Self::Home(dir) => dir,
+            Self::Home(dir) | Self::Own(dir) => dir,
             Self::Project(folder) => folder.dir(),
         }
     }
@@ -65,6 +67,7 @@ impl Place {
         match self {
             Self::Home(_) => "Home".into(),
             Self::Project(folder) => folder.name(),
+            Self::Own(_) => keebye_core::agent::NAME.into(),
         }
     }
 
@@ -75,6 +78,8 @@ impl Place {
             Self::Home(dir) if dir.is_dir() => Ok(()),
             Self::Home(_) => Err("Your home folder could not be found.".into()),
             Self::Project(folder) => folder.check(),
+            Self::Own(dir) if dir.is_dir() => Ok(()),
+            Self::Own(_) => Err("Kee's folder could not be found. Try again.".into()),
         }
     }
 }
@@ -533,13 +538,15 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_gone_is_refused() {
-        let launch = Launch {
-            agent: Agent::Shell,
-            access: Access::Ask,
-            place: Place::Home("/nowhere/at/all".into()),
-            crew: None,
-            resume: Mutex::default(),
-        };
-        assert!(launch.prepare(None).is_err());
+        for place in [Place::Home, Place::Own] {
+            let launch = Launch {
+                agent: Agent::Shell,
+                access: Access::Ask,
+                place: place("/nowhere/at/all".into()),
+                crew: None,
+                resume: Mutex::default(),
+            };
+            assert!(launch.prepare(None).is_err());
+        }
     }
 }

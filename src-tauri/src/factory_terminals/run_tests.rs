@@ -105,6 +105,22 @@ fn a_shell_is_no_run() {
 }
 
 #[test]
+fn an_agent_that_the_person_only_signs_in_to_is_no_run() {
+    let desk = Desk::new();
+    let about = About {
+        project: String::new(),
+        ..about(Agent::Claude)
+    };
+    let size = pty::size(80, 24);
+    let opened = desk
+        .terminals
+        .open(about, script("exit 0"), None, size, ana());
+    let id = opened.unwrap().id;
+    desk.until_ended(&id);
+    assert!(desk.notes.runs.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_new_conversation_in_the_same_terminal_is_not_the_old_one() {
     let desk = Desk::new();
     let code = format!(

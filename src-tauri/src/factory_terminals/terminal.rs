@@ -463,10 +463,12 @@ impl State {
         }
     }
 
-    /// The run as it is now, and whose it is. A shell has none.
+    /// The run as it is now, and whose it is. A shell has none, and neither has
+    /// an agent without a project: the person only signs in there.
     fn record(&self, live: &Live) -> Option<(Account, Record)> {
         let about = &live.about;
-        let owner = self.owner.clone().filter(|_| about.agent != Agent::Shell)?;
+        let is_run = about.agent != Agent::Shell && !about.project.is_empty();
+        let owner = self.owner.clone().filter(|_| is_run)?;
         let mut plan = Plan::default();
         let mut work = None;
         if self
