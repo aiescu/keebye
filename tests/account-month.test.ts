@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { countApps, monthOf, shareText } from "../src/account-month";
 import { savedMinutes, todayStats } from "../src/dashboard";
 import type { InsightsStats } from "../src/insights";
@@ -8,6 +8,7 @@ const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
 
 const NOW = new Date(2026, 11, 23, 12);
+afterEach(() => vi.resetAllMocks());
 const stats = (more: Partial<InsightsStats> = {}): InsightsStats =>
   ({ words_total: 0, dictations_total: 0, wpm: 150, streak_current: 0, streak_longest: 0, days: [], ...more });
 
@@ -35,24 +36,36 @@ test("only the last 30 days count, and a month of silence has no best day", () =
   expect(monthOf(stats({ wpm: null, days: counted(Array(30).fill(0)) }))).toEqual({ dictations: 0, saved: null, used: 0, longest: 0, best: null });
 });
 
-const said = (...bundles: Array<string | null>) => bundles.map((target_bundle, i) => ({ id: 1000 - i, text: "Good morning", target_bundle }));
+/** Saved dictations, the newest first, one a minute. */
+const said = (...bundles: Array<string | null>) => bundles.map((target_bundle, i) => ({ id: 1000 - i, created_at: NOW.getTime() - i * 60_000, text: "Good morning", target_bundle }));
+const THIRTY = stats({ days: counted(Array(30).fill(5)) });
 
 test("the apps are counted by the name people know, over every page of history", async () => {
   const rows = [
     ...said(...Array(300).fill("com.tinyspeck.slackmacgap"), ...Array(200).fill("com.apple.mail"), ...Array(99).fill("com.openai.chat"), "com.openai.codex", null, "com.apple.Safari"),
-    { id: 1, text: "[command] send", target_bundle: "com.apple.Safari" },
+    { id: 1, created_at: NOW.getTime() - 36e5 * 11, text: "[command] send", target_bundle: "com.apple.Safari" },
   ];
   ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => rows.slice(offset, offset + limit));
   // A spoken command is no dictation, here as in Insights. An unknown app still counts in the whole.
-  expect(await countApps()).toEqual({ total: 602, apps: [{ name: "Slack", count: 300 }, { name: "Mail", count: 200 }, { name: "ChatGPT", count: 100 }] });
+  expect(await countApps(THIRTY)).toEqual({ total: 602, apps: [{ name: "Slack", count: 300 }, { name: "Mail", count: 200 }, { name: "ChatGPT", count: 100 }] });
   expect(ipc.invoke.mock.calls).toEqual([["history_list", { limit: 500, offset: 0 }], ["history_list", { limit: 500, offset: 500 }]]);
+});
+
+test("only dictations of the 30 days on the page are counted, and none after them is read", async () => {
+  // Counted days begin at midnight. The reply of the list goes back to this hour, 30 days ago.
+  const rows = [...said(...Array(499).fill("com.apple.mail")), ...Array.from({ length: 600 }, (_, i) => ({ id: 400 - i, created_at: new Date(2026, 10, 24).getTime() - i, text: "Good morning", target_bundle: "com.apple.notes" }))];
+  rows[499].created_at = new Date(2026, 10, 24).getTime();
+  ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => rows.slice(offset, offset + limit));
+  const month = stats({ days: counted(Array(31).fill(5)) });
+  expect(await countApps(month)).toEqual({ total: 500, apps: [{ name: "Mail", count: 499 }, { name: "Notes", count: 1 }] });
+  expect(ipc.invoke).toHaveBeenCalledTimes(2);
 });
 
 test("an app is never given a name that says nothing, and two apps are never counted as one", async () => {
   const list = async (...bundles: string[]) => {
     const rows = said(...bundles);
     ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => rows.slice(offset, offset + limit));
-    return (await countApps()).apps.map(({ name, count }) => `${name} ${count}`);
+    return (await countApps(THIRTY)).apps.map(({ name, count }) => `${name} ${count}`);
   };
   // The last word of an id can be "Mac" or "Client". Then the id itself is better than a wrong name.
   expect(await list("com.postmanlabs.mac", "com.postmanlabs.mac", "com.postmanlabs.mac", "ai.perplexity.mac", "ai.perplexity.mac", "com.spotify.client")).toEqual(["com.postmanlabs.mac 3", "ai.perplexity.mac 2", "com.spotify.client 1"]);
@@ -66,10 +79,10 @@ test("a dictation saved between two pages is not counted twice, and Windows may 
   const rows = said(...Array(501).fill("C:\\Apps\\slack.exe"), "Slack.EXE");
   let calls = 0;
   ipc.invoke.mockImplementation(async (_: string, { limit, offset }: { limit: number; offset: number }) => {
-    const now = calls++ ? [{ id: 2000, text: "New", target_bundle: null }, ...rows] : rows;
+    const now = calls++ ? [{ id: 2000, created_at: NOW.getTime() + 1, text: "New", target_bundle: null }, ...rows] : rows;
     return now.slice(offset, offset + limit);
   });
-  expect(await countApps()).toEqual({ total: 502, apps: [{ name: "slack", count: 502 }] });
+  expect(await countApps(THIRTY)).toEqual({ total: 502, apps: [{ name: "slack", count: 502 }] });
 });
 
 test("a share is never rounded to nothing or to all", () => {

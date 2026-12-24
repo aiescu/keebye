@@ -37,15 +37,16 @@ export interface Apps { total: number; apps: AppCount[] }
 const PAGE = 500;
 const MOST = 3;
 
-/** Which apps the saved dictations went into, the most used first. Of their words nothing is kept. */
-export async function countApps(): Promise<Apps> {
+/** Which apps the dictations of the month went into, the most used first. Of their words nothing is kept. */
+export async function countApps(stats: InsightsStats): Promise<Apps> {
+  const from = localDate(lastMonth(stats).days[0].date).getTime();
   const seen = new Set<number>(), apps = new Map<string, AppCount & { full: string }>();
   let total = 0;
   for (let offset = 0; ; offset += PAGE) {
-    const page = await invoke<Array<{ id: number; text: string; target_bundle?: string | null }>>("history_list", { limit: PAGE, offset });
-    for (const { id, text, target_bundle } of page) {
+    const page = await invoke<Array<{ id: number; created_at: number; text: string; target_bundle?: string | null }>>("history_list", { limit: PAGE, offset });
+    for (const { id, created_at, text, target_bundle } of page) {
       // One saved meanwhile moves the last row of a page to the top of the next.
-      if (seen.has(id) || text.startsWith("[command] ")) continue;
+      if (seen.has(id) || created_at < from || text.startsWith("[command] ")) continue;
       seen.add(id);
       total++;
       const { key, ...called } = appCounted(target_bundle ?? "");
@@ -54,7 +55,7 @@ export async function countApps(): Promise<Apps> {
       app.count++;
       apps.set(key, app);
     }
-    if (page.length < PAGE) break;
+    if (page.length < PAGE || page[PAGE - 1].created_at < from) break;
   }
   const most = [...apps.values()].sort((a, b) => b.count - a.count).slice(0, MOST);
   const shared = (name: string) => most.filter(app => app.name === name).length > 1;

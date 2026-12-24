@@ -291,7 +291,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const state = await invoke<HistoryState | null>("history_stats").catch(() => null);
     const settings = await taught();
-    const apps = enough(stats) ? await countApps().catch(() => null) : null;
+    const apps = stats && enough(stats) ? await countApps(stats).catch(() => null) : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
     history = state;
