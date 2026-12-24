@@ -847,7 +847,7 @@ test("bridge exceptions are actionable in account, permission and updater failur
   ipc.invoke.mockRejectedValue(failure);
   el('#account-retry').click(); el('#permissions-retry').click(); el('#update-check').click();
   await settle();
-  for (const selector of ['#account-checked', '#permissions-status', '#update-state']) {
+  for (const selector of ['#account-note', '#permissions-status', '#update-state']) {
     expect(el(selector).textContent).toContain('Reopen this window');
     expect(el(selector).textContent).not.toMatch(/TypeError|transformCallback/);
   }

@@ -189,16 +189,22 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   const account = page();
   account.render({ ...ada, premium_verification_required: true }, true); await settle();
   expect(buttons()).toEqual(["Check now"]);
-  // The card has the button, so the line below has none.
+  // Under the card stands what Keebye does by itself, and the answer takes its place there.
+  expect(el("account-note").textContent).toBe("Keebye also checks by itself as soon as you are online.");
+  // The card has the button, so the row below has none.
   expect(el("account-offline").textContent).toMatch(/^Dictation works offline until/);
   expect(el("pro-check").hidden).toBe(true);
   el("account-retry").click(); await settle();
   expect(calls("account_plan_refresh")).toHaveLength(1);
-  expect(el("account-checked").textContent).toContain("could not reach its server");
+  expect(el("account-note").textContent).toContain("could not reach its server");
+  expect(el("account-checked").textContent).toBe("Your sign-in renews itself while you are online.");
   replies.account_plan_refresh = () => plan();
   el("account-retry").click(); await settle();
-  expect(el("account-checked").textContent).toBe("Checked just now.");
+  expect(el("account-note").textContent).toBe("Checked just now.");
   expect(buttons()).toEqual(["Manage plan"]);
+  // The line stays until the page is opened again, so that nothing below it moves.
+  account.opened();
+  expect(el("account-note").hidden).toBe(true);
 });
 
 test("Check now stands in the row for offline use, for Pro only", async () => {

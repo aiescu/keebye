@@ -177,8 +177,8 @@ export function createAccount(report: (message: string) => void, reload: () => v
   let knownFor: number | undefined;
   let asking = false;
   let history: HistoryState | null = null;
-  /** What came of a check that was asked for here, until the page is opened again. */
-  let said: string | null = null;
+  /** What came of a check, next to the button that asked for it, until the page is opened again. */
+  let said: { at: "card" | "row"; text: string } | null = null;
 
   const draw = () => {
     const plan = known;
@@ -193,7 +193,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     line("account-when", words.when);
     write(byId("account-until"), words.until);
     line("account-more", words.more);
-    line("account-note", "");
+    line("account-note", said?.at === "card" ? said.text : plan.status === "paused" ? "Keebye also checks by itself as soon as you are online." : "");
     show("sign-in", plan.action === "sign_in");
     show("upgrade", plan.action === "upgrade");
     show("manage-plan", plan.action === "manage");
@@ -207,7 +207,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("offline-row", offline !== "");
     write(byId("account-offline"), offline);
     byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
-    write(byId("account-checked"), said ?? checkedWords(plan, Date.now()));
+    write(byId("account-checked"), said?.at === "row" ? said.text : checkedWords(plan, Date.now()));
     show("pro-check", pays(plan) && plan.action !== "check_plan");
     write(byId("account-kept"), keptWords(plan, history));
 
@@ -290,14 +290,15 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const check = async (button: HTMLButtonElement) => {
     if (button.getAttribute("aria-busy") === "true") return;
     button.setAttribute("aria-busy", "true");
-    said = "Checking your plan…";
-    draw();
+    const say = (text: string) => { said = { at: button.id === "account-retry" ? "card" : "row", text }; draw(); };
+    say("Checking your plan…");
+    let result: string;
     try {
-      said = await refresh() && known?.check === "fine" && known.answered !== false ? "Checked just now."
+      result = await refresh() && known?.check === "fine" && known.answered !== false ? "Checked just now."
         : "Keebye could not reach its server. Check your connection and try again.";
-    } catch (error) { said = `Could not check your plan: ${uiError(error)}`; }
+    } catch (error) { result = `Could not check your plan: ${uiError(error)}`; }
     button.removeAttribute("aria-busy");
-    draw();
+    say(result);
   };
 
   return {
