@@ -79,6 +79,11 @@ impl Turn {
         self.session.as_deref()
     }
 
+    /// The agent finished at least one step.
+    pub fn progressed(&self) -> bool {
+        self.limit.progress
+    }
+
     /// Looks at one event and adds to `log` what it says.
     pub fn read(&mut self, event: &Value, log: &mut Log, now: &Moment) {
         self.limit.observe(event, now.unix, now.utc_offset);
@@ -749,6 +754,10 @@ null
             "",
         );
         assert!(matches!(end, End::Limit(limit) if limit.resets_at.is_none()));
+        // A step before the limit counts as progress, so waiting is of use.
+        let step = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}"#;
+        assert!(read(Works::Claude, step).0.progressed());
+        assert!(!read(Works::Claude, CLAUDE_START).0.progressed());
     }
 
     #[test]
