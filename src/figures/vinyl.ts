@@ -1,4 +1,4 @@
-// What all figures are made of: smooth vinyl with soft light from the upper
+// What the figure is made of: smooth vinyl with soft light from the upper
 // left, and the last warm light of the evening low on the right.
 //
 // No filter anywhere: WebKit paints a page with hundreds of blurs so slowly
@@ -8,12 +8,9 @@
 /** Light, own colour, shadow. */
 type Tone = readonly [string, string, string];
 const TONES = {
-  night: ["#7f9fe0", "#34519a", "#121d44"],
-  cobalt: ["#97beff", "#3f74e0", "#17337f"],
   sand: ["#fff2df", "#eecba4", "#a06a54"],
   shell: ["#e3b593", "#b98262", "#6a4136"],
   moon: ["#ffffff", "#d9e4f6", "#7a92c0"],
-  mist: ["#f2f7ff", "#b4cbf2", "#5f7dbb"],
   dark: ["#5b72a8", "#26365f", "#0b1330"],
   top: ["#7088b8", "#465b92", "#22326a"],
   glass: ["#8fa3cf", "#42548a", "#16214a"],
@@ -39,15 +36,15 @@ export interface Look {
 export interface Vinyl {
   /** A solid part from its outline. */
   part(outline: string, tone: keyof typeof TONES, look?: Look): string;
-  /** The small light of the figure, in this outline. A mark can be lit in some states only. */
-  lamp(outline: string, states?: State[]): string;
+  /** The small light of the figure, in this outline. */
+  lamp(outline: string): string;
   /** What the light throws around itself when the figure needs you. It lies behind everything else. */
   shine(x: number, y: number, r: number): string;
   /** The side of the round base. */
   side(outline: string): string;
   /** A part with one gradient and no edges, for the small drawings. */
   flat(outline: string, tone: keyof typeof TONES): string;
-  /** The shadow of the base on the shelf. */
+  /** The shadow under the base. */
   ground(x: number, y: number, rx: number, ry: number): string;
   /** A soft dark spot where something stands. */
   spot(x: number, y: number, rx: number, ry: number, strength?: number): string;
@@ -104,8 +101,8 @@ export function draw(size: number, paint: (vinyl: Vinyl) => string): string {
         (name === "moon" ? fade(outline, dark, 2.2, 1, .5) : "") +
         fade(outline, ink("warm", "linear", `x1=".1" y1=".3" x2=".95" y2=".78"`, [[.6, WARM, 0], [1, WARM, 1]]), 5.5 * deep, 1.8, .62 * warm) + "</g>";
     },
-    lamp: (outline, states = Object.keys(LIGHTS) as State[]) => `<path class="fig-line" d="${outline}" fill="${tone("glass", TONES.glass)}"/>` +
-      states.map(state => on(state, `<path d="${outline}" fill="${tone(state, LIGHTS[state])}"/>`)).join(""),
+    lamp: outline => `<path class="fig-line" d="${outline}" fill="${tone("glass", TONES.glass)}"/>` +
+      (Object.keys(LIGHTS) as State[]).map(state => on(state, `<path d="${outline}" fill="${tone(state, LIGHTS[state])}"/>`)).join(""),
     shine: (x, y, r) => on("needs_you", `<circle class="fig-soft" cx="${x}" cy="${y}" r="${r}" fill="${ink("halo", "radial", "", [[.25, "#ffc266", .5], [1, "#ffc266", 0]])}"/>`),
     side: outline => `<path class="fig-line" d="${outline}" fill="${ink("side", "linear", "", [[0, "#1b284d"], [.26, "#4a609a"], [.6, "#1a264b"], [.88, "#151f40"], [1, "#6a5566"]])}"/>`,
     flat: (outline, name) => `<path class="fig-line" d="${outline}" fill="${tone(name, TONES[name])}"/>`,

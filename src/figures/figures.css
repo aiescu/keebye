@@ -1,4 +1,4 @@
-/* The crew (index.ts). The drawing is always the same. These rules bring it into its five poses. */
+/* Kee (index.ts). The drawing is always the same. These rules bring it into its five poses. */
 .figure { --u: 1px; display: inline-block; flex: none; width: 132px; height: 132px; line-height: 0; }
 .figure[data-size="notice"] { width: 72px; height: 72px; }
 .figure[data-size="row"] { --u: .2121px; width: 28px; height: 28px; }
@@ -6,67 +6,25 @@
 
 /* What can move, and around which point. All lengths are in the units of the large drawing. */
 .fig-head { transform-origin: var(--neck); transform: translate(calc(var(--head-x, 0) * var(--u)), calc(var(--head-y, 0) * var(--u))) rotate(var(--head, 0deg)); }
-.fig-neck { transform-origin: calc(97 * var(--u)) calc(111 * var(--u)); transform: translate(calc(var(--head-x, 0) * var(--u)), calc(var(--head-y, 0) * var(--u))) rotate(var(--head, 0deg)) scale(var(--in, 1)); }
 .fig-ear { transform-origin: calc(60 * var(--u)) calc(39 * var(--u)); transform: rotate(var(--ear, 0deg)); }
 .fig-ear-far { transform-origin: calc(52 * var(--u)) calc(39 * var(--u)); transform: rotate(var(--ear-far, 0deg)); }
-.fig-stalk { transform-origin: calc(95 * var(--u)) calc(69 * var(--u)); transform: rotate(var(--ear, 0deg)) scale(var(--out, 1)); }
-.fig-stalk-far { transform-origin: calc(103 * var(--u)) calc(69 * var(--u)); transform: rotate(var(--ear-far, 0deg)) scale(var(--out, 1)); }
 .fig-body { transform-origin: calc(49 * var(--u)) calc(112 * var(--u)); transform: scale(var(--wide, 1), var(--tall, 1)); }
-.fig-foot { transform-origin: calc(56 * var(--u)) calc(112 * var(--u)); transform: scaleX(var(--in-foot, 1)); }
-.fig-shell { transform-origin: calc(55 * var(--u)) calc(67 * var(--u)); transform: translateY(calc(var(--shell-y, 0) * var(--u))) rotate(var(--shell, 0deg)); }
-.fig-tail { transform-origin: calc(58 * var(--u)) calc(106 * var(--u)); transform: rotate(var(--tail, 0deg)); }
-.fig-wing { transform-origin: calc(62 * var(--u)) calc(76 * var(--u)); transform: rotate(var(--wing, 0deg)); }
-.fig-letter { transform-origin: calc(96 * var(--u)) calc(52 * var(--u)); transform: translate(calc(var(--letter-x, 0) * var(--u)), calc(var(--letter-y, 0) * var(--u))) rotate(var(--letter, 6deg)); }
-.figure[data-figure="lookout"] .fig-light { transform: translateY(calc(var(--lamp, 0) * var(--u))); }
+.fig-light { transform: translateY(calc(var(--lamp, 0) * var(--u))); }
 
-/* One light, one eye, standing or lying down. */
-.fig-on, .fig-shut, .fig-lie { opacity: 0; }
-.fig-lie { transform: translateY(calc(-5 * var(--u))); }
+/* One light, one eye. */
+.fig-on, .fig-shut { opacity: 0; }
 .figure[data-state="needs_you"] .fig-on[data-on="needs_you"], .figure[data-state="ready"] .fig-on[data-on="ready"],
 .figure[data-state="working"] .fig-on[data-on="working"], .figure[data-state="waiting"] .fig-on[data-on="waiting"],
-.figure[data-state="resting"] :is(.fig-shut, .fig-lie) { opacity: 1; --wait: 0ms; }
-.figure[data-state="resting"] :is(.fig-open, .fig-stand) { opacity: 0; }
-.figure[data-state="resting"] .fig-stand { transform: translateY(calc(9 * var(--u))); }
-.figure[data-state="resting"] .fig-lie { transform: none; }
+.figure[data-state="resting"] .fig-shut { opacity: 1; --wait: 0ms; }
+.figure[data-state="resting"] .fig-open { opacity: 0; }
 
 /* The hare: ears up when it calls, one to each side while it listens, flat on its back at rest. */
-.figure[data-figure="lookout"] { --neck: calc(57 * var(--u)) calc(64 * var(--u)); }
-.figure[data-figure="lookout"][data-state="needs_you"] { --head: -7deg; --head-y: -3; --ear: 12deg; --ear-far: 19deg; --lamp: -5; --tall: 1.04; }
-.figure[data-figure="lookout"][data-state="ready"] { --ear: 2deg; --ear-far: -4deg; }
-.figure[data-figure="lookout"][data-state="working"] { --head: 6deg; --head-x: 2; --ear: 22deg; --ear-far: -26deg; }
-.figure[data-figure="lookout"][data-state="waiting"] { --head: 3deg; --head-y: 3; --ear: -40deg; --ear-far: -46deg; --lamp: 10; --tall: .97; }
-.figure[data-figure="lookout"][data-state="resting"] { --head: 6deg; --head-x: 3; --head-y: 21; --ear: -84deg; --ear-far: -78deg; --lamp: 22; --tall: .74; --wide: 1.06; }
-
-/* The snail: up to look at you, down to the line it reads, at rest inside its shell. */
-.figure[data-figure="reader"][data-state="needs_you"] { --head: 3deg; --in: 1.07; --ear: 2deg; --ear-far: 6deg; --shell: -5deg; }
-.figure[data-figure="reader"][data-state="ready"] { --ear: 0deg; }
-.figure[data-figure="reader"][data-state="working"] { --head: 17deg; --in: .92; --ear: 34deg; --ear-far: 28deg; --shell: 7deg; }
-.figure[data-figure="reader"][data-state="waiting"] { --in: .84; --ear: 4deg; --ear-far: 10deg; --out: .6; }
-.figure[data-figure="reader"][data-state="resting"] { --head-x: -34; --head-y: 0; --in: .55; --out: .2; --in-foot: .72; --shell-y: 6; --shell: -12deg; }
-
-/* The bear: up to its star, nose on the way, lying down at rest. */
-.figure[data-figure="planner"] { --neck: calc(74 * var(--u)) calc(66 * var(--u)); }
-.figure[data-figure="planner"][data-state="needs_you"] { --head: -14deg; --head-y: -4; }
-.figure[data-figure="planner"][data-state="ready"] { --head: -3deg; }
-.figure[data-figure="planner"][data-state="working"] { --head: 16deg; --head-x: 1; --head-y: 14; }
-.figure[data-figure="planner"][data-state="waiting"] { --head: 8deg; --head-y: 5; }
-.figure[data-figure="planner"][data-state="resting"] { --head: 7deg; --head-x: 1; --head-y: 29; }
-
-/* The fox: the tail stands like a brush, paints while it works, and warms its nose at rest. */
-.figure[data-figure="designer"] { --neck: calc(76 * var(--u)) calc(64 * var(--u)); }
-.figure[data-figure="designer"][data-state="needs_you"] { --head: -9deg; --head-y: -3; --tail: -5deg; }
-.figure[data-figure="designer"][data-state="ready"] { --tail: 0deg; }
-.figure[data-figure="designer"][data-state="working"] { --head: 9deg; --head-y: 2; --tail: 15deg; }
-.figure[data-figure="designer"][data-state="waiting"] { --head: 4deg; --head-y: 3; --tail: -13deg; }
-.figure[data-figure="designer"][data-state="resting"] { --head: 9deg; --head-x: -3; --head-y: 34; }
-
-/* The dove: holds the letter up, writes it on the ground, puts it down at rest. */
-.figure[data-figure="writer"] { --neck: calc(74 * var(--u)) calc(62 * var(--u)); }
-.figure[data-figure="writer"][data-state="needs_you"] { --head: -6deg; --head-y: -5; --wing: 14deg; --letter: -5deg; --letter-y: -7; }
-.figure[data-figure="writer"][data-state="ready"] { --letter: 6deg; }
-.figure[data-figure="writer"][data-state="working"] { --head: 20deg; --head-x: 3; --head-y: 7; --letter: -10deg; --letter-x: -15; --letter-y: 38; }
-.figure[data-figure="writer"][data-state="waiting"] { --head: 6deg; --head-y: 4; --letter: 13deg; --letter-y: 7; }
-.figure[data-figure="writer"][data-state="resting"] { --head: 4deg; --head-x: -9; --head-y: 13; --letter: -10deg; --letter-x: -15; --letter-y: 38; }
+.figure { --neck: calc(57 * var(--u)) calc(64 * var(--u)); }
+.figure[data-state="needs_you"] { --head: -7deg; --head-y: -3; --ear: 12deg; --ear-far: 19deg; --lamp: -5; --tall: 1.04; }
+.figure[data-state="ready"] { --ear: 2deg; --ear-far: -4deg; }
+.figure[data-state="working"] { --head: 6deg; --head-x: 2; --ear: 22deg; --ear-far: -26deg; }
+.figure[data-state="waiting"] { --head: 3deg; --head-y: 3; --ear: -40deg; --ear-far: -46deg; --lamp: 10; --tall: .97; }
+.figure[data-state="resting"] { --head: 6deg; --head-x: 3; --head-y: 21; --ear: -84deg; --ear-far: -78deg; --lamp: 22; --tall: .74; --wide: 1.06; }
 
 /* One move per change. Called, it looks up at once and the ears follow. To rest it takes its time, and the light goes last.
    What appears does so before the old goes, so nobody sees through a figure. */
@@ -75,12 +33,11 @@
   .figure[data-state="needs_you"] { --time: 600ms; --way: cubic-bezier(.3, 1.6, .5, 1); }
   .figure[data-state="resting"] { --time: 1200ms; --way: cubic-bezier(.5, 0, .2, 1); }
   .figure [class^="fig-"] { transition: transform var(--time) var(--way) var(--wait), opacity var(--fade, 240ms) ease var(--wait); }
-  .figure :is(.fig-ear, .fig-ear-far, .fig-stalk, .fig-stalk-far, .fig-letter, .fig-wing) { --wait: 120ms; }
-  .fig-on, .fig-shut, .fig-lie { --wait: 120ms; }
-  .fig-stand, .fig-lie, .fig-open, .fig-shut { --fade: 140ms; }
-  .figure[data-state="resting"] :is(.fig-open, .fig-stand) { --wait: 120ms; }
+  .figure :is(.fig-ear, .fig-ear-far) { --wait: 120ms; }
+  .fig-on, .fig-shut { --wait: 120ms; }
+  .fig-open, .fig-shut { --fade: 140ms; }
+  .figure[data-state="resting"] .fig-open { --wait: 120ms; }
   .figure[data-state="resting"] .fig-on { --wait: 700ms; }
-  .figure:not([data-state="resting"]) .fig-lie { --time: 260ms; }
 }
 
 /* Windows high contrast: outlines in the colours of the system, the light in the colour of a choice. */

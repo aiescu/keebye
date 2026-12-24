@@ -15,7 +15,7 @@ const press = (label: string) => buttons().find(button => button.textContent ===
 const calls = (command: string) => ipc.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 async function settle() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
 
-const run = (id: string, name = 'Claude Code', project = 'harbor-web', crew: string | null = null) => ({ id, name, project, crew });
+const run = (id: string, name = 'Claude Code', project = 'harbor-web', kind = 'terminal') => ({ id, name, project, kind });
 const card = (over: object = {}) => ({
   id: 1, kind: 'needs_you', title: 'Claude Code needs an answer', runs: [run('a')], more: 0, question: null, ...over,
 });
@@ -141,28 +141,32 @@ test('a plain terminal shows the mark of its agent, the mini form shows none', a
 
 const figure = () => root().querySelector<HTMLElement>('.figure')!;
 
-test('a crew member stands on its card and looks up once', async () => {
-  const planner = [run('a', 'Planner', 'harbor-web', 'planner')];
-  await show(card({ title: 'Planner needs an answer', runs: planner }));
-  expect(figure().dataset).toMatchObject({ figure: 'planner', size: 'notice', state: 'resting' });
+test('Kee stands on the card of its chat and looks up once', async () => {
+  const kee = [run('c-1', 'Kee', '', 'chat')];
+  await show(card({ title: 'Kee needs an answer', runs: kee }));
+  expect(figure().dataset).toMatchObject({ size: 'notice', state: 'resting' });
   await vi.advanceTimersByTimeAsync(40);
   expect(figure().dataset.state).toBe('needs_you');
   // The title says who and what, so nobody hears it twice.
   expect(figure().closest('[aria-hidden="true"]')).not.toBeNull();
+  // A chat without a folder has no second line.
+  expect(root().querySelector('.project')).toBeNull();
+  expect(said()).toBe('Kee needs an answer');
   // The same card with news: it is awake already.
-  await show(card({ title: 'Planner needs an answer', runs: planner, question: 'Which way?' }));
+  await show(card({ title: 'Kee needs an answer', runs: kee, question: 'Which way?' }));
   expect(figure().dataset.state).toBe('needs_you');
-  await show(card({ id: 2, kind: 'ready', title: 'Planner is ready', runs: planner }));
+  await show(card({ id: 2, kind: 'ready', title: 'Kee is ready', runs: kee }));
   await vi.advanceTimersByTimeAsync(40);
   expect(figure().dataset.state).toBe('ready');
 });
 
-test('on a shared card the crew stands small in its lines, and an unknown one shows a mark', async () => {
-  await show(card({ runs: [run('a', 'Writer', 'notes', 'writer'), run('b', 'Codex', 'notes', 'pilot')] }));
+test('on a shared card Kee stands small in its line, and an agent in a terminal shows its mark', async () => {
+  await show(card({ runs: [run('c-1', 'Kee', '', 'chat'), run('b', 'Codex', 'notes')] }));
   expect(root().querySelectorAll('.figure')).toHaveLength(1);
-  expect(figure().dataset).toMatchObject({ figure: 'writer', size: 'row', state: 'needs_you' });
+  expect(figure().dataset).toMatchObject({ size: 'row', state: 'needs_you' });
   expect(root().querySelectorAll('.stage img')).toHaveLength(1);
-  await show(card({ runs: [run('a', 'Writer', 'notes', 'writer')] }), false);
+  expect(buttons().map(one => one.getAttribute('aria-label')).filter(Boolean)).toEqual(['Open Kee', 'Open Codex, notes']);
+  await show(card({ runs: [run('c-1', 'Kee', '', 'chat')] }), false);
   expect(figure()).toBeNull();
 });
 

@@ -1,37 +1,34 @@
 // @vitest-environment jsdom
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
-import { figure, setFigure, type FigureId, type FigureState } from "../src/figures";
+import { figure, setFigure, type FigureState } from "../src/figures";
 
-const IDS: FigureId[] = ["lookout", "reader", "planner", "designer", "writer"];
 const STATES: FigureState[] = ["needs_you", "ready", "working", "waiting", "resting"];
-const SIZES = ["shelf", "row", "notice"] as const;
+const SIZES = ["large", "row", "notice"] as const;
 const css = readFileSync("src/figures/figures.css", "utf8");
 
 afterEach(() => { vi.useRealTimers(); document.head.innerHTML = document.body.innerHTML = ""; });
 
-test.each(IDS)("the %s draws in every state and size", id => {
+test("Kee draws in every state and size", () => {
   for (const state of STATES) for (const size of SIZES) {
-    const node = figure(id, state, size), name = `${id} ${state} ${size}`;
+    const node = figure(state, size), name = `${state} ${size}`;
     expect(node.children, name).toHaveLength(1);
     expect(node.firstElementChild!.tagName, name).toBe("svg");
     expect(node.getElementsByTagName("path").length, name).toBeGreaterThan(9);
-    expect([node.dataset.figure, node.dataset.state, node.dataset.size], name).toEqual([id, state, size]);
+    expect([node.dataset.state, node.dataset.size], name).toEqual([state, size]);
     expect(node.innerHTML, name).not.toMatch(/undefined|NaN|\[object/);
   }
 });
 
-test("a screen reader hears the name and the state once, and nothing of the drawing", () => {
-  const node = figure("reader", "needs_you", "notice");
-  expect(node.getAttribute("role")).toBe("img");
-  expect(node.getAttribute("aria-label")).toBe("Second Reader, needs you");
-  expect(node.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
+test("a screen reader hears nothing of the drawing, since the state is written beside it", () => {
+  const node = figure("needs_you", "notice");
+  expect(node.getAttribute("aria-hidden")).toBe("true");
   expect(node.querySelector("title, desc, text")).toBeNull();
   expect(node.textContent!.trim()).toBe("");
 });
 
 test("ids never collide when several figures stand on one page", () => {
-  for (const size of SIZES) for (const id of [...IDS, ...IDS]) document.body.append(figure(id, "ready", size));
+  for (const size of SIZES) for (let i = 0; i < 5; i++) document.body.append(figure("ready", size));
   const ids: string[] = [];
   for (const svg of document.getElementsByTagName("svg")) {
     const own = [...svg.innerHTML.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id);
@@ -40,24 +37,22 @@ test("ids never collide when several figures stand on one page", () => {
     expect(new Set(used)).toEqual(new Set(own));
     ids.push(...own);
   }
-  expect(ids.length).toBeGreaterThan(100);
+  expect(ids.length).toBeGreaterThan(50);
   expect(new Set(ids).size).toBe(ids.length);
 });
 
 test("a change keeps the drawing, so that it can move, and lands in the new state", () => {
-  const node = figure("lookout", "resting", "shelf"), svg = node.querySelector("svg"), drawing = node.innerHTML;
+  const node = figure("resting", "large"), svg = node.querySelector("svg"), drawing = node.innerHTML;
   for (const state of STATES) {
     setFigure(node, state);
     expect(node.dataset.state).toBe(state);
   }
-  setFigure(node, "waiting");
-  expect(node.getAttribute("aria-label")).toBe("Lookout, waiting for a limit");
   expect(node.querySelector("svg")).toBe(svg);
   expect(node.innerHTML).toBe(drawing);
 });
 
 test("the same state again touches nothing", async () => {
-  const node = figure("writer", "working", "row"), seen = vi.fn();
+  const node = figure("working", "row"), seen = vi.fn();
   const observer = new MutationObserver(seen);
   observer.observe(node, { attributes: true, childList: true, subtree: true });
   setFigure(node, "working");
@@ -71,8 +66,8 @@ test("the same state again touches nothing", async () => {
 
 test("no timer and no frame stays behind", () => {
   vi.useFakeTimers();
-  for (const id of IDS) for (const size of SIZES) {
-    const node = figure(id, "working", size);
+  for (const size of SIZES) {
+    const node = figure("working", size);
     document.body.append(node);
     for (const state of STATES) setFigure(node, state);
   }
@@ -80,27 +75,25 @@ test("no timer and no frame stays behind", () => {
 });
 
 test("every state has a pose of its own, not only a light", () => {
-  for (const id of IDS) {
-    const poses = STATES.map(state => {
-      const [, pose] = new RegExp(`\\.figure\\[data-figure="${id}"\\]\\[data-state="${state}"\\] \\{([^}]+)\\}`).exec(css) ?? [];
-      expect(pose, `${id} ${state}`).toMatch(/--[a-z-]+: /);
-      return pose.trim();
-    });
-    expect(new Set(poses).size, id).toBe(STATES.length);
-  }
+  const poses = STATES.map(state => {
+    const [, pose] = new RegExp(`\\.figure\\[data-state="${state}"\\] \\{([^}]+)\\}`).exec(css) ?? [];
+    expect(pose, state).toMatch(/--[a-z-]+: /);
+    return pose.trim();
+  });
+  expect(new Set(poses).size).toBe(STATES.length);
 });
 
 test("one light burns, and only the one of the state", () => {
   const style = document.createElement("style");
   style.textContent = css;
   document.head.append(style);
-  for (const id of IDS) for (const size of ["shelf", "row"] as const) {
-    const node = figure(id, "ready", size);
+  for (const size of ["large", "row"] as const) {
+    const node = figure("ready", size);
     document.body.append(node);
     for (const state of STATES) {
       setFigure(node, state);
       const burning = [...node.querySelectorAll<HTMLElement>(".fig-on")].filter(light => getComputedStyle(light).opacity === "1").map(light => light.dataset.on);
-      expect([...new Set(burning)], `${id} ${size} ${state}`).toEqual(state === "resting" ? [] : [state]);
+      expect([...new Set(burning)], `${size} ${state}`).toEqual(state === "resting" ? [] : [state]);
     }
   }
 });
@@ -117,7 +110,7 @@ test("a change moves once, for two seconds at most, and only with transform and 
 });
 
 test("the drawing uses no filter, which WebKit would take seconds to paint", () => {
-  for (const id of IDS) for (const size of SIZES) expect(figure(id, "ready", size).innerHTML).not.toMatch(/filter|blur|mask/i);
+  for (const size of SIZES) expect(figure("ready", size).innerHTML).not.toMatch(/filter|blur|mask/i);
   expect(css).not.toMatch(/filter|blur|mask/);
 });
 
@@ -133,7 +126,7 @@ test("nothing moves for a reader who asked for less motion", () => {
   expect(parts[0]).not.toContain("transition");
 });
 
-test("the figures stay small", () => {
+test("the figure stays small", () => {
   const bytes = readdirSync("src/figures").reduce((sum, file) => sum + readFileSync(`src/figures/${file}`).length, 0);
-  expect(bytes).toBeLessThan(60 * 1024);
+  expect(bytes).toBeLessThan(20 * 1024);
 });
