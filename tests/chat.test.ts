@@ -528,6 +528,17 @@ test("a screen reader hears what went wrong, and hears it again when it goes wro
   expect(heard).toEqual([said, said]);
 });
 
+test("a problem that turns up after the answer stands under it, and a screen reader hears it", async () => {
+  const chat = await working(), said = "Keebye could not save this chat just now. It tries again with the next change in it.";
+  app.kee.does(chat.id, [{ kind: "agent", text: "It is one large picture.", done: true }]);
+  app.kee.does(chat.id, [], { state: "ready" });
+  await settle(50);
+  app.kee.does(chat.id, [{ kind: "note", tone: "problem", text: said, action: null }]);
+  await settle(50);
+  expect([$(".answer").textContent, $(".note").textContent, $(".note button")]).toEqual(["It is one large picture.", said, null]);
+  expect($("#term-announce").textContent).toBe(said);
+});
+
 test("Return while it works keeps the words, and Stop ends the work", async () => {
   const chat = await working();
   await say("And the other page?");

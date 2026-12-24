@@ -158,10 +158,11 @@ export function wireKee(owner: KeeOwner): Kee {
     owner.changed();
   }
 
-  /** A screen reader hears once what came of a turn: what Keebye says about it, or else the answer. */
+  /** A screen reader hears once what came of a turn: what Keebye says about it, or else the answer. Later it hears of a new problem. */
   function announce(before: Chat, { state }: ChatRow, items: ChatItem[]): void {
-    if (before.state !== "working" || state === "working") return;
+    if (state === "working") return;
     const note = items.find(item => item.kind === "note" && !before.items.some(one => one.kind === "note" && one.seq === item.seq)) as Note | undefined;
+    if (before.state !== "working" && note?.tone !== "problem") return;
     const text = flat(note?.text ?? turns(merge(before.items, items), false).pop()?.answer?.text ?? "");
     if (!text) return;
     // Always new text, or the same words would be silent the second time.
