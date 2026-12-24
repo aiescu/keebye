@@ -7,10 +7,11 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use keebye_core::agent::{instructions, Access, Facts};
+use keebye_core::chat::standing::Standing;
 use keebye_core::chat::turn::{End, Moment, Turn};
 use keebye_core::chat::{recap, Item, Tone, Works};
 use keebye_core::owner::Account;
-use keebye_core::task_limit::{resume_prompt, Next};
+use keebye_core::task_limit::{resume_prompt, stays_awake, Limit, Next};
 use sha2::{Digest, Sha256};
 
 use super::command::{prepare, Order};
@@ -34,6 +35,8 @@ pub(super) enum Start {
     Message,
     /// Where a limit cut the last one off.
     GoOn,
+    /// The same, but not before this time in Unix seconds.
+    Wait(i64),
 }
 
 /// The right to work in a chat, until somebody else has it.
@@ -74,14 +77,22 @@ impl Ticket {
 
     fn work(&self, mut start: Start) -> Result<(), Over> {
         loop {
+            if let Start::Wait(until) = start {
+                self.wait(until)?;
+                start = Start::GoOn;
+            }
             let _awake = self.desk.around.stay_awake();
             let known = self.with(|_, chat| chat.head.session.is_some())?;
-            let end = self.turn(&start)?.end;
+            let Done { end, progress } = self.turn(&start)?;
             start = match end {
                 End::Lost if known => {
                     self.begin_anew()?;
                     Start::Message
                 }
+                End::Limit(limit) => match self.at_limit(limit, progress)? {
+                    Some(until) => Start::Wait(until),
+                    None => return Ok(()),
+                },
                 end => {
                     self.finish(&end, None);
                     return Ok(());
@@ -148,6 +159,66 @@ impl Ticket {
             chat.log().note(Tone::Info, &text, None);
             chat.log().think();
         })
+    }
+
+    /// Says how the chat goes on after a limit, and when.
+    fn at_limit(&self, limit: Limit, progress: bool) -> Result<Option<i64>, Over> {
+        let now = self.desk.around.now();
+        let next = self.with(|name, chat| {
+            if !chat.head.row.keep_going {
+                return None;
+            }
+            chat.limit = Some(limit.clone());
+            let next = chat.next_try(&now, progress);
+            if let Next::WaitUntil(_) = next {
+                // While it waits, the chat stays with its program.
+                chat.wait_or_stop(Some(next), name, false, &now);
+                if let Some(work) = &mut chat.work {
+                    (work.waits, work.cancel) = (true, None);
+                }
+            }
+            Some(next)
+        })?;
+        if let Some(Next::WaitUntil(until)) = next {
+            self.desk.publish_and_save(&self.id);
+            return Ok(Some(until));
+        }
+        self.finish(&End::Limit(limit), next);
+        Ok(None)
+    }
+
+    /// Returns when it is time and one more chat may work.
+    fn wait(&self, until: i64) -> Result<(), Over> {
+        let around = &self.desk.around;
+        self.busy_with(Cancellation::waiting())?;
+        loop {
+            let permit = around.permit(&self.owner);
+            if let Permit::Closed(why) = permit {
+                self.finish(&End::NoPro(why.into()), None);
+                return Err(Over);
+            }
+            let now = around.now().unix;
+            let time = now >= until && permit == Permit::Open;
+            let goes_on = self.with_all(|inner| {
+                let goes_on = time && inner.has_room();
+                let chat = inner.find(&self.id)?;
+                if goes_on {
+                    if let Some(work) = &mut chat.work {
+                        (work.waits, work.cancel) = (false, None);
+                    }
+                    chat.limit = None;
+                    chat.log().think();
+                    chat.stand(|log| Standing::working(log));
+                }
+                Some(goes_on)
+            })?;
+            if goes_on {
+                self.desk.publish_and_save(&self.id);
+                return Ok(());
+            }
+            let _awake = stays_awake(now, until).then(|| around.stay_awake());
+            around.pause(WAIT_STEP);
+        }
     }
 
     /// One program from its start to its end.

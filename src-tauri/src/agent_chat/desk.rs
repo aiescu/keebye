@@ -505,7 +505,7 @@ impl Desk {
         first: impl FnOnce(&mut Inner, &Moment) -> Result<(), String>,
     ) -> Result<Row, String> {
         let number = self.count.fetch_add(1, Ordering::Relaxed) + 1;
-        let waits = false;
+        let waits = matches!(start, Start::Wait(_));
         let (row, owner, waited) = self.open(|inner, now| {
             let owner = inner.owner.clone().ok_or(SIGNED_OUT)?;
             if inner.find(id).is_some_and(|chat| chat.works()) {
@@ -644,6 +644,47 @@ impl Desk {
         })
     }
 
+    /// What counts from the next message on. Waiting for a limit begins or ends
+    /// at once.
+    pub fn options(
+        self: &Arc<Self>,
+        id: &str,
+        access: Access,
+        keep_going: bool,
+    ) -> Result<Row, String> {
+        let (name, works) = self.open(|inner, _| {
+            let works = inner.find(id).ok_or(GONE)?.head.row.works;
+            Ok((inner.name(), works))
+        })?;
+        let other = self.around.program(works.other()).is_some();
+        let (row, waited, until) = self.open_chat(id, |chat, now| {
+            let turned = chat.head.row.keep_going != keep_going;
+            chat.allow(access, keep_going);
+            let (mut waited, mut until) = (None, None);
+            let waits = chat.work.as_ref().is_some_and(|work| work.waits);
+            if turned && !keep_going && waits {
+                waited = chat.work.take();
+                chat.wait_or_stop(None, &name, other, now);
+            }
+            if turned && keep_going && chat.work.is_none() && chat.head.row.state == State::Limit {
+                let next = chat.next_try(now, false);
+                chat.wait_or_stop(Some(next), &name, other, now);
+                if let Next::WaitUntil(at) = next {
+                    until = Some(at);
+                }
+            }
+            Ok((chat.head.row.clone(), waited, until))
+        })?;
+        if let Some(cancel) = waited.and_then(|work| work.cancel) {
+            cancel.stop();
+        }
+        self.publish_and_save(id);
+        match until {
+            Some(until) => self.begin(id, Start::Wait(until), |_, _| Ok(())),
+            None => Ok(row),
+        }
+    }
+
     /// Chats that work or wait, for whoever wants to end Keebye.
     pub fn at_work(&self) -> usize {
         let inner = self.inner();
@@ -659,6 +700,35 @@ impl Chat {
         };
         if let Err(error) = db.save_chat(owner.person(), &self.head, log.items()) {
             eprintln!("keebye: a chat was not written down: {error}");
+        }
+    }
+
+    /// What to do at the limit where the chat stands. After a restart nobody
+    /// knows any more when that one resets.
+    pub fn next_try(&mut self, now: &Moment, progress: bool) -> Next {
+        let unknown = || Limit {
+            kind: keebye_core::autonomy::LimitKind::Account,
+            resets_at: None,
+        };
+        let limit = self.limit.get_or_insert_with(unknown).clone();
+        self.tries.next(&limit, now.unix, progress)
+    }
+
+    /// Says at a limit what happens next.
+    pub fn wait_or_stop(&mut self, next: Option<Next>, name: &str, other: bool, now: &Moment) {
+        let Some(limit) = self.limit.clone() else {
+            return;
+        };
+        let who = Who {
+            works: self.head.row.works,
+            name,
+            other,
+        };
+        self.log().retire_actions();
+        let end = End::Limit(limit);
+        self.stand(|log| after(log, &end, next, who, now));
+        if let Some(Next::WaitUntil(until)) = next {
+            self.head.row.retry_at = Some(super::iso(until));
         }
     }
 }

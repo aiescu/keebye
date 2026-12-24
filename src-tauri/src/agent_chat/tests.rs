@@ -313,6 +313,66 @@ fn a_conversation_that_its_program_lost_goes_on_from_the_chat() {
 }
 
 #[test]
+fn a_chat_at_its_limit_waits_only_when_the_person_wants_it() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("limit-once");
+    let id = desk.send(stage.message("Read all of it")).unwrap().0.id;
+    let stopped = settled(&desk, &id);
+    assert_eq!((stopped.state, stopped.retry_at), (State::Limit, None));
+    assert_eq!(buttons(&desk, &id), [Action::KeepGoing, Action::OtherAgent]);
+    let waiting = desk.options(&id, Access::Read, true).unwrap();
+    assert_eq!(waiting.state, State::Limit);
+    assert!(waiting
+        .retry_at
+        .is_some_and(|at| at.starts_with("2030-03-17")));
+    assert_eq!(desk.at_work(), 1);
+    // It can be called off, and wanted again.
+    let off = desk.options(&id, Access::Read, false).unwrap();
+    assert_eq!((off.retry_at, desk.at_work()), (None, 0));
+    desk.options(&id, Access::Read, true).unwrap();
+    stage.time_passes();
+    until("goes on", || row(&desk, &id).state == State::Ready);
+    assert!(stage.clock.load(Ordering::SeqCst) >= RESET);
+    assert!(stage.read("resume-stdin").contains("where you left off"));
+    assert_eq!(row(&desk, &id).retry_at, None);
+}
+
+#[test]
+fn keep_going_from_the_first_message_needs_nobody_at_the_limit() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("limit-once");
+    let message = Message {
+        keep_going: true,
+        ..stage.message("Read all of it")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    // Three others can work meanwhile.
+    stage.time_passes();
+    until("goes on", || row(&desk, &id).state == State::Ready);
+    assert_eq!(stage.read("visits").lines().count(), 2);
+}
+
+#[test]
+fn a_message_during_the_wait_is_sent_right_away() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("limit-once");
+    let message = Message {
+        keep_going: true,
+        ..stage.message("Read all of it")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    desk.send(again(&id, &stage, "Only the first page"))
+        .unwrap();
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    assert_eq!(stage.read("resume-stdin"), "Only the first page");
+}
+
+#[test]
 fn the_other_agent_hears_what_was_said_so_far() {
     let stage = Stage::new();
     let desk = stage.desk();
@@ -426,7 +486,7 @@ fn a_chat_that_cannot_be_read_is_not_written_over() {
 }
 
 #[test]
-fn nothing_starts_while_the_login_is_checked() {
+fn nothing_goes_on_without_pro_or_while_the_login_is_checked() {
     let stage = Stage::new();
     let desk = stage.desk();
     stage.may(Permit::Paused);
@@ -436,6 +496,19 @@ fn nothing_starts_while_the_login_is_checked() {
     assert_eq!(row(&desk, &id).state, State::Working);
     stage.may(Permit::Open);
     assert_eq!(settled(&desk, &id).state, State::Ready);
+
+    stage.plays("limit-once");
+    let message = Message {
+        keep_going: true,
+        ..stage.message("Read all of it")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    stage.may(Permit::Closed(NEEDS_PRO));
+    until("ends", || row(&desk, &id).state == State::Needs);
+    assert_eq!(buttons(&desk, &id), [Action::Pro]);
+    assert_eq!((row(&desk, &id).retry_at, desk.at_work()), (None, 0));
+    assert_eq!(stage.read("visits").lines().count(), 1);
 }
 
 #[test]
