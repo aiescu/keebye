@@ -5,7 +5,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { countApps, enough, renderMonth, renderStart } from "./account-month";
+import { countApps, enough, renderMonth, renderStart, uncounted } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, lastMonth, readStats, type InsightsStats } from "./insights";
 import { prefersMotion } from "./motion";
@@ -145,12 +145,13 @@ export function checkedWords(plan: AccountPlan, now: number): string {
 export interface HistoryState { recording_enabled: boolean; problem: string | null }
 /** What stays on this computer, and what does not. `left`: dictations from before history was switched off. */
 export function keptWords(plan: AccountPlan, history: HistoryState | null, left = false): string {
-  if (history?.problem) return "Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.";
+  const online = "Your name, email and plan are kept online.";
+  if (history?.problem) return `Your dictionary, and the file with your dictations${pays(plan) ? " and chats" : ""}, which Keebye cannot open now. ${online}`;
   const list = (...items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
   const rest = ["your dictionary", ...pays(plan) ? ["your chats with Kee"] : []];
   const here = history?.recording_enabled !== false ? list("your dictations for 30 days", ...rest)
     : left ? `${list(...rest, "your earlier dictations until they are 30 days old")}, but no new ones` : `${list(...rest)}, but no new dictations`;
-  return `${here[0].toUpperCase()}${here.slice(1)}. Your name, email and plan are kept online.`;
+  return `${here[0].toUpperCase()}${here.slice(1)}. ${online}`;
 }
 
 /** The caption under the ribbon. History is the only place that counts words. */
@@ -283,10 +284,11 @@ export function createAccount(report: (message: string) => void, reload: () => v
     write(byId("account-words"), wordsText(stats, state));
     const days = stats ? lastMonth(stats).days.map(entry => entry.words) : [];
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
-    // Where nothing is saved there is nothing to look forward to.
-    const starts = state?.recording_enabled === true && !state.problem;
-    if (stats && enough(stats)) renderMonth(stats, apps); else if (stats) renderStart(stats);
-    show("account-month", enough(stats) || !!stats && starts);
+    if (stats && enough(stats)) renderMonth(stats, apps); else renderStart(stats ? lastMonth(stats).dictations : 0, state);
+    // Without an answer about the history there is nothing true to say about what comes.
+    show("account-month", enough(stats) || uncounted(state) || !!stats && state !== null);
+    // The line of the month leads there already.
+    show("kept-settings", enough(stats) || !uncounted(state));
   };
   /** For news while the page is on the screen. Opening it counts anyway. */
   const countShown = () => { if (!byId("panel-account").hidden) void count(); };

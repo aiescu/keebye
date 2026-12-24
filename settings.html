@@ -484,7 +484,7 @@
               </dl>
               <button type="button" id="month-insights" class="quiet" data-navigate="insights" data-hover="Shows your pace, your streak and every single day">See Insights</button>
             </div>
-            <div id="month-start" class="group-list" hidden><div class="set-row"><div class="set-copy"><span id="month-start-count" class="set-label">No dictations yet</span><p id="month-start-text" class="hint"></p></div><button type="button" class="pill-button" data-test-dictation aria-haspopup="dialog" data-hover="Opens a practice box for your dictation key">Test dictation</button></div></div>
+            <div id="month-start" class="group-list" hidden><div class="set-row"><div class="set-copy"><span id="month-start-count" class="set-label">No dictations yet</span><p id="month-start-text" class="hint"></p></div><button type="button" id="month-test" class="pill-button" data-test-dictation aria-haspopup="dialog" data-hover="Opens a practice box for your dictation key">Test dictation</button><button type="button" id="month-history" class="pill-button" hidden data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div></div>
             <ol id="month-apps" class="today-card month-apps" aria-label="The apps you dictate into most"></ol>
             <p id="month-note" class="today-note"></p>
           </section>
@@ -492,7 +492,7 @@
             <h2 id="account-computer-title">This computer</h2>
             <div class="group-list">
               <div id="offline-row" class="set-row"><div class="set-copy"><p id="account-offline"></p><p id="account-checked" class="hint" role="status"></p></div><button id="pro-check" type="button" class="pill-button" hidden data-hover="Asks the server for your plan now">Check now</button></div>
-              <div class="set-row"><div class="set-copy"><span class="set-label">What is saved here</span><p id="account-kept" class="hint"></p></div><button type="button" class="pill-button" data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div>
+              <div class="set-row"><div class="set-copy"><span class="set-label">What is saved here</span><p id="account-kept" class="hint"></p></div><button type="button" id="kept-settings" class="pill-button" data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div>
             </div>
           </section>
           <section id="account-away" class="account-part" aria-labelledby="account-away-title" hidden>

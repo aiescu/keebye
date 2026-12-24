@@ -90,7 +90,8 @@ test("one line says what is kept on this computer and what is not, as far as it 
   // Switching history off deletes nothing.
   expect(keptWords(plan(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary, your chats with Kee and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
-  expect(keptWords(plan(), { recording_enabled: true, problem: "The key is gone." })).toBe("Keebye could not open your saved history. Nothing was deleted, but new dictations are not being saved.");
+  expect(keptWords(plan(), { recording_enabled: true, problem: "The key is gone." })).toBe(`Your dictionary, and the file with your dictations and chats, which Keebye cannot open now. ${online}`);
+  expect(keptWords(free(), { recording_enabled: false, problem: "The key is gone." })).toBe(`Your dictionary, and the file with your dictations, which Keebye cannot open now. ${online}`);
 });
 
 test("an answer of a later version is read as far as it is understood", () => {
@@ -499,7 +500,7 @@ test.each<[string, number, string]>([
   expect(el("account-month").hidden).toBe(false);
   expect(el("month-start").hidden).toBe(false);
   expect(`${text("month-start-count")}|${text("month-start-text")}`).toBe(line);
-  expect(document.querySelector("#month-start [data-test-dictation]")!.textContent).toBe("Test dictation");
+  expect([...document.querySelectorAll<HTMLElement>("#month-start button")].filter(button => !button.hidden).map(button => button.textContent)).toEqual(["Test dictation"]);
   for (const id of ["month-stats", "month-insights", "month-apps", "month-note"]) expect(el(id).hidden, id).toBe(true);
   // Nobody needs the shares of so few, so the history stays unread.
   expect(calls("history_list")).toHaveLength(0);
@@ -509,13 +510,27 @@ test.each<[string, number, string]>([
   for (const id of ["month-stats", "month-insights", "month-note"]) expect(el(id).hidden, id).toBe(false);
 });
 
-test.each([
-  ["history is off", { recording_enabled: false, problem: null }],
-  ["the history could not be opened", { recording_enabled: true, problem: "Keebye could not open your saved history." }],
-])("where %s, nothing is said about a month nobody counted", async (_, history) => {
-  replies.insights_stats = () => month([]);
+test.each<[string, object, number, string]>([
+  ["history is off", { recording_enabled: false, problem: null }, 0, "Time saved, days in use and your apps|You see them here once dictation history is on."],
+  ["history was switched off after a few", { recording_enabled: false, problem: null }, 3, "Time saved, days in use and your apps|You see them here once dictation history is on."],
+  ["the history could not be opened", { recording_enabled: true, problem: "The key is gone." }, 0,
+    "Keebye could not open your saved history|Nothing was deleted, but new dictations are not saved. The settings say what to do."],
+])("where %s, the month says what is missing and leads to the setting", async (_, history, count, line) => {
+  replies.insights_stats = () => month([count && 30], {}, count);
   replies.history_stats = () => history;
   const account = page();
+  el("panel-account").hidden = false;
   account.render(ada, true); account.opened(); await settle();
-  expect(el("account-month").hidden).toBe(true);
+  expect(el("account-month").hidden).toBe(false);
+  expect(`${text("month-start-count")}|${text("month-start-text")}`).toBe(line);
+  const ways = () => [...document.querySelectorAll<HTMLElement>('#panel-account [data-focus="history-enabled"]')].filter(way => !way.closest("[hidden]"));
+  // One way there is enough, and a practice box would not be counted.
+  expect(ways()).toEqual([el("month-history")]);
+  expect([el("month-history").textContent, el("month-history").dataset.navigate]).toEqual(["History settings", "settings"]);
+  expect(document.querySelector<HTMLElement>("#month-start [data-test-dictation]")!.hidden).toBe(true);
+  // Once there is something to count, the row about what is saved has the way again.
+  replies.insights_stats = () => month([400], {}, 12);
+  replies.history_stats = () => ({ recording_enabled: true, problem: null });
+  account.opened(); await settle();
+  expect(ways()).toEqual([el("account-kept").closest(".set-row")!.querySelector("button")]);
 });

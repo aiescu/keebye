@@ -2,6 +2,7 @@
 // that both pages always agree.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { HistoryState } from "./account";
 import { write } from "./activation";
 import { appLabel } from "./app-icons";
 import { appName } from "./app-name";
@@ -95,12 +96,20 @@ const only = (numbers: boolean) => {
   for (const id of ["month-stats", "month-insights", "month-apps", "month-note"]) show(id, numbers);
 };
 
-/** What the page says while there is little to count. */
-export function renderStart(stats: InsightsStats): void {
+/** Without a history nothing is counted, and only its settings can change that. */
+export const uncounted = (history: HistoryState | null) => !!history?.problem || history?.recording_enabled === false;
+
+/** What the page says while there is little or nothing to count. */
+export function renderStart(dictations: number, history: HistoryState | null): void {
   only(false);
-  const { dictations } = lastMonth(stats);
-  write(byId("month-start-count"), dictations ? `${plural(dictations, "dictation")} so far` : "No dictations yet");
-  write(byId("month-start-text"), `${dictations ? "With a few more" : "Once there are some"}, you see here how much time you save and which apps you talk into.`);
+  const [title, text] = history?.problem ? ["Keebye could not open your saved history", "Nothing was deleted, but new dictations are not saved. The settings say what to do."]
+    : uncounted(history) ? ["Time saved, days in use and your apps", "You see them here once dictation history is on."]
+    : [dictations ? `${plural(dictations, "dictation")} so far` : "No dictations yet",
+      `${dictations ? "With a few more" : "Once there are some"}, you see here how much time you save and which apps you talk into.`];
+  write(byId("month-start-count"), title);
+  write(byId("month-start-text"), text);
+  show("month-test", !uncounted(history));
+  show("month-history", uncounted(history));
 }
 
 /** What the page says about a month with enough dictations in it. */
