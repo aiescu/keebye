@@ -87,8 +87,25 @@ function appRow({ name, count }: AppCount, total: number): HTMLLIElement {
   return row;
 }
 
-/** What the page says about a month with dictations in it. */
+/** Fewer say nothing about anyone. */
+const ENOUGH = 10;
+export const enough = (stats: InsightsStats | null) => !!stats && stats.dictations_total >= ENOUGH;
+
+const show = (id: string, visible: boolean) => { byId(id).hidden = !visible; };
+const only = (numbers: boolean) => {
+  show("month-start", !numbers);
+  for (const id of ["month-stats", "month-insights", "month-apps", "month-note"]) show(id, numbers);
+};
+
+/** What the page says while there is little to count. */
+export function renderStart(dictations: number): void {
+  only(false);
+  write(byId("month-start-text"), `${dictations ? `${plural(dictations, "dictation")} so far. With a few more` : "No dictations yet. Once there are some"}, you see here how much time you save and which apps you talk into.`);
+}
+
+/** What the page says about a month with enough dictations in it. */
 export function renderMonth(stats: InsightsStats, apps: Apps | null): void {
+  only(true);
   const { dictations, saved, days, longest, best } = monthOf(stats);
   write(byId("month-dictations"), dictations.toLocaleString());
   write(byId("month-saved"), saved === null ? "" : formatSaved(saved));

@@ -4,7 +4,7 @@
 
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { countApps, renderMonth } from "./account-month";
+import { countApps, enough, renderMonth, renderStart } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, readStats, type InsightsStats } from "./insights";
 import { released } from "./press";
@@ -222,16 +222,18 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const count = async () => {
     const request = ++counts;
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
-    const history = stats?.dictations_total ? null
-      : await invoke<{ recording_enabled?: boolean } | null>("history_stats").catch(() => null);
-    const apps = stats?.dictations_total ? await countApps().catch(() => null) : null;
+    const history = enough(stats) ? null
+      : await invoke<{ recording_enabled?: boolean; problem?: string | null } | null>("history_stats").catch(() => null);
+    const apps = enough(stats) ? await countApps().catch(() => null) : null;
     await released();
     if (request !== counts || !auth?.authenticated) return;
     write(byId("account-words"), wordsText(stats, history?.recording_enabled !== false));
     const days = (stats?.days ?? []).slice(-HEAT_DAYS).map(entry => entry.words);
     drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
-    if (stats?.dictations_total) renderMonth(stats, apps);
-    show("account-month", !!stats?.dictations_total);
+    // Where nothing is saved there is nothing to look forward to.
+    const starts = history?.recording_enabled === true && !history.problem;
+    if (stats && enough(stats)) renderMonth(stats, apps); else if (stats) renderStart(stats.dictations_total);
+    show("account-month", enough(stats) || !!stats && starts);
   };
   /** For news while the page is on the screen. Opening it counts anyway. */
   const countShown = () => { if (auth?.authenticated && !byId("panel-account").hidden) void count(); };

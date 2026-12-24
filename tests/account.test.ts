@@ -267,7 +267,7 @@ test("below the card stands the month: what Insights counts, and the apps with t
 });
 
 test("without the list of dictations the numbers stand alone, and without a pace nothing is said to be saved", async () => {
-  replies.insights_stats = () => month([40, 60], { wpm: null, streak_longest: 1 });
+  replies.insights_stats = () => month([40, 60], { dictations_total: 12, wpm: null, streak_longest: 1 });
   const account = page();
   account.render(ada, true); account.opened(); await settle();
   expect(el("account-month").hidden).toBe(false);
@@ -277,17 +277,17 @@ test("without the list of dictations the numbers stand alone, and without a pace
 });
 
 test("a dictation made while the page is open is counted, and one made while it is closed waits", async () => {
-  replies.insights_stats = () => month([400]);
+  replies.insights_stats = () => month([400, 0, 0]);
   const account = page();
   account.render(ada, true); await settle();
   heard["history-updated"](); await settle();
   expect(calls("insights_stats")).toHaveLength(0);
   el("panel-account").hidden = false;
   account.opened(); await settle();
-  expect(text("month-dictations")).toBe("4");
-  replies.insights_stats = () => month([400, 643]);
+  expect(text("month-dictations")).toBe("12");
+  replies.insights_stats = () => month([400, 0, 0, 643]);
   heard["history-updated"](); await settle();
-  expect(text("month-dictations")).toBe("8");
+  expect(text("month-dictations")).toBe("16");
   // Whoever signs in on this page sees the month without opening it again.
   account.render({ authenticated: false, session_revision: 5, user: null }, false);
   account.render({ ...ada, session_revision: 6 }, true); await settle();
@@ -295,7 +295,7 @@ test("a dictation made while the page is open is counted, and one made while it 
 });
 
 test("the month is only there for someone who is signed in", async () => {
-  replies.insights_stats = () => month([400, 643]);
+  replies.insights_stats = () => month([400, 0, 643]);
   replies.history_list = () => into("com.apple.mail");
   const account = page();
   account.render(ada, true); account.opened(); await settle();
@@ -303,5 +303,38 @@ test("the month is only there for someone who is signed in", async () => {
   expect(el("account-month").hidden).toBe(true);
   account.render({ ...ada, session_revision: 6 }, true); account.opened(); await settle();
   account.fail("offline");
+  expect(el("account-month").hidden).toBe(true);
+});
+
+test.each<[string, Partial<InsightsStats>, string]>([
+  ["no dictation", { dictations_total: 0 }, "No dictations yet. Once there are some, you see here how much time you save and which apps you talk into."],
+  ["one", { dictations_total: 1 }, "1 dictation so far. With a few more, you see here how much time you save and which apps you talk into."],
+  ["nine", { dictations_total: 9 }, "9 dictations so far. With a few more, you see here how much time you save and which apps you talk into."],
+])("with %s the month is one kind line and the practice box, not a row of small numbers", async (_, more, line) => {
+  replies.insights_stats = () => month([3], more);
+  replies.history_stats = () => ({ recording_enabled: true, problem: null });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect(el("account-month").hidden).toBe(false);
+  expect(el("month-start").hidden).toBe(false);
+  expect(text("month-start-text")).toBe(line);
+  expect(document.querySelector("#month-start [data-test-dictation]")!.textContent).toBe("Test dictation");
+  for (const id of ["month-stats", "month-insights", "month-apps", "month-note"]) expect(el(id).hidden, id).toBe(true);
+  // Nobody needs the shares of so few, so the history stays unread.
+  expect(calls("history_list")).toHaveLength(0);
+  replies.insights_stats = () => month([400], { dictations_total: 10 });
+  account.opened(); await settle();
+  expect(el("month-start").hidden).toBe(true);
+  for (const id of ["month-stats", "month-insights", "month-note"]) expect(el(id).hidden, id).toBe(false);
+});
+
+test.each([
+  ["history is off", { recording_enabled: false, problem: null }],
+  ["the history could not be opened", { recording_enabled: true, problem: "Keebye could not open your saved history." }],
+])("where %s, nothing is said about a month nobody counted", async (_, history) => {
+  replies.insights_stats = () => month([], { dictations_total: 0 });
+  replies.history_stats = () => history;
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
   expect(el("account-month").hidden).toBe(true);
 });
