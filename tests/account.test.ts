@@ -331,11 +331,12 @@ test("below the rows stands what one can do, and nothing the card does already",
   ipc.openUrl.mockResolvedValue(undefined);
   const account = page();
   account.render(ada, true); await settle();
-  expect(foot()).toEqual(["Write to us", "Invite friends", "Sign out…"]);
+  expect(foot()).toEqual(["Write to us", "Sign out…"]);
   el("write-to-us").click(); await settle();
   expect(ipc.openUrl.mock.calls).toEqual([["mailto:hello@keebye.com"]]);
   expect(report).not.toHaveBeenCalled();
-  expect(document.querySelector<HTMLElement>(".account-foot [data-navigate]")!.dataset.navigate).toBe("invite");
+  // The sidebar always offers to invite friends.
+  expect(document.querySelector('#panel-account [data-navigate="invite"]')).toBeNull();
   ipc.openUrl.mockRejectedValue("no mail app");
   el("write-to-us").click(); await settle();
   // Without a mail app the address is still of use.
@@ -346,7 +347,7 @@ test("someone who pays finds the billing page while the card asks for something 
   replies.account_plan_now = () => plan({ status: "paused", action: "check_plan", check: "needed" });
   const account = page();
   account.render({ ...ada, premium_verification_required: true }, true); await settle();
-  expect(foot()).toEqual(["Write to us", "Invite friends", "Billing page", "Sign out…"]);
+  expect(foot()).toEqual(["Write to us", "Billing page", "Sign out…"]);
   el("account-billing").click(); await settle();
   expect(calls("auth_open_site")).toEqual([{ path: "/dashboard/billing" }]);
 });
