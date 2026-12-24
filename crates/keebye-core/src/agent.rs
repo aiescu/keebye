@@ -17,6 +17,7 @@ const SKILLS: &[&str] = &[
     include_str!("agent/review.md"),
     include_str!("agent/code.md"),
     include_str!("agent/research.md"),
+    include_str!("agent/summarize.md"),
 ];
 
 /// What the agent is called until the person gives it another name.
@@ -421,6 +422,19 @@ mod tests {
                 "a line in a search result is no source",
                 "A link stands right behind the fact it carries",
                 "Never invent a link or a quote.",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_summary_reads_all_and_adds_nothing() {
+        keeps(
+            "## Summaries",
+            &[
+                "If you could not, say which part you read.",
+                "who does what by when",
+                "Add nothing and judge nothing.",
+                "Keep every \"not\"",
             ],
         );
     }
