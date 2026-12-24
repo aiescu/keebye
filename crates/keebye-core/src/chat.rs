@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::excerpt::clip;
+use crate::excerpt::{clip, first_line, shorten};
 
 pub mod steps;
 
@@ -385,6 +385,46 @@ impl Log {
     }
 }
 
+/// Most characters of a title, also of one that the person writes.
+pub const MOST_TITLE: usize = 60;
+
+/// What a chat is called after its first message: the first words of it.
+pub fn title(message: &str) -> String {
+    let words = plain(first_line(message));
+    let mut title = String::new();
+    for word in words.split_whitespace() {
+        if title.chars().count() + 1 + word.chars().count() > MOST_TITLE - 1 {
+            if title.is_empty() {
+                title = shorten(word, MOST_TITLE);
+            } else {
+                title.push('…');
+            }
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    let title = title.trim_end_matches(['.', ',', ':', ';']);
+    let mut chars = title.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "New chat".into(),
+    }
+}
+
+/// One line without the marks of Markdown, for a place that shows plain text.
+fn plain(line: &str) -> String {
+    let line = line.trim_start_matches(['#', '>', '-', '*', ' ']);
+    let words: String = line
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,5 +649,22 @@ mod tests {
         let bytes: usize = log.items().iter().map(Item::bytes).sum();
         assert!(bytes <= MOST_BYTES && bytes > MOST_BYTES - 2 * MOST_ANSWER);
         assert_eq!(log.items().last().unwrap().seq(), 40);
+    }
+
+    #[test]
+    fn a_chat_is_called_after_its_first_words() {
+        for (message, called) in [
+            ("\n make the pill calmer.\nAnd more", "Make the pill calmer"),
+            ("## **Plan** for `main.rs`:", "Plan for main.rs"),
+            ("- ăsta e un plan", "Ăsta e un plan"),
+            (" \n", "New chat"),
+            ("What is this?", "What is this?"),
+        ] {
+            assert_eq!(title(message), called);
+        }
+        let long = title(&"word ".repeat(100));
+        assert!(long.ends_with("word…") && long.chars().count() <= MOST_TITLE);
+        let long = title(&format!("https://example.com/{}", "a".repeat(200)));
+        assert!(long.ends_with('…') && long.chars().count() == MOST_TITLE);
     }
 }
