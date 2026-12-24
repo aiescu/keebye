@@ -271,16 +271,15 @@ export function createAccount(report: (message: string) => void, reload: () => v
   /** Until it is known what stands below the card, nothing there is seen, so that nothing seen ever moves. */
   const wait = (waiting: boolean) => { byId("panel-account").toggleAttribute("data-waiting", waiting); };
   const count = async (opened: boolean) => {
-    const late = setTimeout(wait, 600, false);
-    await countUp(opened);
+    const request = ++counts, late = setTimeout(wait, 600, false);
+    await countUp(request, opened);
     clearTimeout(late);
-    wait(false);
+    if (request === counts) wait(false);
   };
   const taught = () => invoke<Settings>("get_settings").catch(() => null);
   const countApps = appCounter();
   let apps: Apps | null | undefined;
-  const countUp = async (opened: boolean) => {
-    const request = ++counts;
+  const countUp = async (request: number, opened: boolean) => {
     if (!auth?.authenticated) {
       const saved = await invoke<unknown[]>("history_list", { limit: 1, offset: 0 }).catch(() => null);
       const settings = await taught();

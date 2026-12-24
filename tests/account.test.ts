@@ -533,6 +533,26 @@ test("nothing below the card is seen before it has its place, and it never waits
   } finally { vi.useRealTimers(); }
 });
 
+test("a count that answers late never takes the place of a newer one", async () => {
+  const answers: Array<(value: unknown) => void> = [];
+  replies.insights_stats = () => new Promise(resolve => { answers.push(resolve); });
+  replies.history_list = () => into(...Array(12).fill("com.apple.mail"));
+  const account = page();
+  el("panel-account").hidden = false;
+  account.render(ada, true); account.opened(); await settle();
+  expect(answers).toHaveLength(2);
+  // The older one is done first. What it found is not drawn, and the page still waits for the newer one.
+  answers[0](month([99], {}, 12)); await settle();
+  expect([text("month-dictations"), "waiting" in el("panel-account").dataset]).toEqual(["", true]);
+  answers[1](month([400, 0, 643], {}, 6)); await settle();
+  expect([text("account-words"), "waiting" in el("panel-account").dataset]).toEqual(["1,043 words on this computer in the last 30 days", false]);
+  // The other way round: the newer one is there already.
+  account.opened(); account.opened(); await settle();
+  answers[3](month([700], {}, 12)); await settle();
+  answers[2](month([99], {}, 12)); await settle();
+  expect(text("account-words")).toBe("700 words on this computer in the last 30 days");
+});
+
 test("the month is only there for someone who is signed in", async () => {
   replies.insights_stats = () => month([400, 0, 643], {}, 6);
   replies.history_list = () => into("com.apple.mail");
