@@ -508,6 +508,7 @@ fn the_other_agent_can_take_over_a_chat_that_waits() {
     };
     let id = desk.send(message).unwrap().0.id;
     until("waits", || row(&desk, &id).retry_at.is_some());
+    assert_eq!(buttons(&desk, &id), [Action::KeepGoing, Action::OtherAgent]);
     let now = desk.retry(&id, Some(Works::Codex)).unwrap();
     assert_eq!((now.works, now.retry_at), (Works::Codex, None));
     assert_eq!(settled(&desk, &id).state, State::Ready);

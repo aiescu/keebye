@@ -163,7 +163,11 @@ impl Ticket {
 
     /// Says how the chat goes on after a limit, and when.
     fn at_limit(&self, limit: Limit, progress: bool) -> Result<Option<i64>, Over> {
-        let now = self.desk.around.now();
+        let around = &self.desk.around;
+        let now = around.now();
+        // Looking for the other program takes time, so nobody waits for it.
+        let works = self.with(|_, chat| chat.head.row.works)?;
+        let other = around.program(works.other()).is_some();
         let next = self.with(|name, chat| {
             if !chat.head.row.keep_going {
                 return None;
@@ -172,7 +176,7 @@ impl Ticket {
             let next = chat.next_try(&now, progress);
             if let Next::WaitUntil(_) = next {
                 // While it waits, the chat stays with its program.
-                chat.wait_or_stop(Some(next), name, false, &now);
+                chat.wait_or_stop(Some(next), name, other, &now);
                 if let Some(work) = &mut chat.work {
                     (work.waits, work.cancel) = (true, None);
                 }
