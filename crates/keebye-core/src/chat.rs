@@ -111,6 +111,15 @@ impl Item {
         }
     }
 
+    fn bytes(&self) -> usize {
+        match self {
+            Item::You { text, .. } | Item::Agent { text, .. } | Item::Note { text, .. } => {
+                text.len()
+            }
+            Item::Step { text, detail, .. } => text.len() + detail.as_ref().map_or(0, String::len),
+        }
+    }
+
     /// The step that only says that nothing else is to be seen yet.
     fn is_thinking(&self) -> bool {
         matches!(
@@ -136,6 +145,9 @@ pub struct Log {
 
 /// Most bytes of one answer that are kept.
 const MOST_ANSWER: usize = 64 * 1024;
+/// Most items of one chat, and most bytes of words in them. The oldest go.
+pub const MOST_ITEMS: usize = 400;
+pub const MOST_BYTES: usize = 1024 * 1024;
 
 impl Log {
     /// A chat as it was kept.
@@ -352,7 +364,24 @@ impl Log {
         };
         self.items.push(item(seq));
         self.changed.insert(seq);
+        self.drop_oldest();
         seq
+    }
+
+    fn drop_oldest(&mut self) {
+        let mut bytes = 0;
+        let kept = self
+            .items
+            .iter()
+            .rev()
+            .take(MOST_ITEMS)
+            .take_while(|item| {
+                bytes += item.bytes();
+                bytes <= MOST_BYTES
+            })
+            .count();
+        // What came last stays, however long it is.
+        self.items.drain(..self.items.len() - kept.max(1));
     }
 }
 
@@ -560,5 +589,25 @@ mod tests {
         log.stops();
         log.note(Tone::Info, "Stopped.", None);
         assert_eq!(log.items().len(), 4);
+    }
+
+    #[test]
+    fn a_long_chat_loses_its_oldest_items() {
+        let mut log = Log::default();
+        for _ in 0..MOST_ITEMS + 5 {
+            log.you("Next", AT);
+        }
+        assert_eq!(log.items().len(), MOST_ITEMS);
+        assert_eq!(log.items()[0].seq(), 6);
+
+        let mut log = Log::default();
+        let long = "a".repeat(MOST_ANSWER);
+        for _ in 0..20 {
+            log.you("Next", AT);
+            log.answer(&long, AT);
+        }
+        let bytes: usize = log.items().iter().map(Item::bytes).sum();
+        assert!(bytes <= MOST_BYTES && bytes > MOST_BYTES - 2 * MOST_ANSWER);
+        assert_eq!(log.items().last().unwrap().seq(), 40);
     }
 }
