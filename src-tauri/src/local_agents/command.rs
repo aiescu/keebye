@@ -207,6 +207,13 @@ impl Printed {
         hint(&self.text)
     }
 
+    /// All of it, for whoever knows the program better. It ends in a line of
+    /// its own when more came: the last one that is here was not the last.
+    pub fn all(&self) -> String {
+        let more = if self.cut { "\n(more)" } else { "" };
+        format!("{}{more}", self.text)
+    }
+
     /// It can name a usage limit.
     pub fn last_line(&self) -> &str {
         let mut lines = self.text.lines();
