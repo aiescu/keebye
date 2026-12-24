@@ -1,6 +1,6 @@
 //! No dialogs. Each test uses only the sandbox's synthetic local Git roots.
 use super::*;
-use crate::local_agents::picker;
+use crate::local_agents::picker::{self, Kind};
 
 fn extra(sandbox: &Sandbox, name: &str) -> PathBuf {
     let path = sandbox.root.join(name);
@@ -15,15 +15,17 @@ fn cancel_reentry_and_access_loss_do_not_authorize_a_folder() {
     let who = sandbox.scope;
     let lease = picker::Lease::acquire().unwrap();
     assert!(picker::Lease::acquire().is_err());
-    assert!(picker::finish(who, None, Ok(None), || Ok(()))
-        .unwrap()
-        .is_none());
+    assert!(
+        picker::finish(who, None, Kind::Checkout, Ok(None), || Ok(()))
+            .unwrap()
+            .is_none()
+    );
     drop(lease);
     let _next = picker::Lease::acquire().unwrap();
     let path = PathBuf::from(&sandbox.project.id);
     for denied_at in [1, 2] {
         let mut checks = 0;
-        let denied = picker::finish(who, None, Ok(Some(path.clone())), || {
+        let denied = picker::finish(who, None, Kind::Checkout, Ok(Some(path.clone())), || {
             checks += 1;
             if checks == denied_at {
                 return Err("access changed".into());
@@ -34,7 +36,7 @@ fn cancel_reentry_and_access_loss_do_not_authorize_a_folder() {
         assert!(picker::list(Some(who), vec![]).is_empty());
     }
     let mut checks = 0;
-    let stale = picker::finish(who, None, Ok(Some(path)), || {
+    let stale = picker::finish(who, None, Kind::Checkout, Ok(Some(path)), || {
         checks += 1;
         if checks == 3 {
             revoke();
@@ -186,7 +188,7 @@ fn a_terminal_opens_only_in_a_listed_folder_that_is_still_the_same() {
     let path = extra(&sandbox, "chosen");
     let chosen = picker::remember(who, None, picker::validate(&path).unwrap()).unwrap();
     let discovered = || vec![sandbox.project.clone()];
-    let folder = |wanted: &str| picker::folder_in(who, wanted, discovered());
+    let folder = |wanted: &str| picker::folder_in(Kind::Checkout, who, wanted, discovered());
     for (wanted, dir) in [
         (&chosen.project.id, &chosen.detail),
         (&chosen.detail, &chosen.detail),
@@ -367,4 +369,51 @@ fn a_chat_needs_no_git_program_for_a_repository() {
     let path = Path::new(&sandbox.project.id);
     assert!(picker::validate_any_with(path, None).is_ok());
     assert!(picker::validate_with(path, None).is_err());
+}
+
+#[test]
+fn a_folder_without_git_is_for_chats_only() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let papers = sandbox.root.join("My papers");
+    fs::create_dir(&papers).unwrap();
+    let choose = |kind| picker::finish(who, None, kind, Ok(Some(papers.clone())), || Ok(()));
+    assert_eq!(
+        choose(Kind::Checkout).err().as_deref(),
+        Some(picker::INVALID)
+    );
+    let chosen = choose(Kind::Any).unwrap().unwrap();
+    assert!(chosen.project.id.starts_with("chosen:"));
+    assert_eq!((&*chosen.project.name, chosen.git), ("My papers", false));
+    let discovered = || vec![sandbox.project.clone()];
+    let listed = |kind| -> Vec<_> {
+        let list = picker::list_of(kind, Some(who), discovered());
+        list.into_iter()
+            .map(|one| (one.project.id, one.git))
+            .collect()
+    };
+    let project = (sandbox.project.id.clone(), true);
+    assert_eq!(listed(Kind::Checkout), [project.clone()]);
+    assert_eq!(
+        listed(Kind::Any),
+        [(chosen.project.id.clone(), false), project]
+    );
+    let folder = |kind, wanted: &str| picker::folder_in(kind, who, wanted, discovered());
+    for wanted in [&chosen.project.id, &chosen.detail] {
+        assert_eq!(folder(Kind::Any, wanted).unwrap().dir(), papers);
+        assert!(folder(Kind::Checkout, wanted).is_err());
+    }
+    // Not even a page that knows its ID gets a task into it.
+    assert!(picker::snapshots(who, &[chosen.project.clone()]).is_empty());
+    let draft = sandbox.compose("Fix this", "auto", false);
+    let mut request = sandbox.request(&draft);
+    request.project_id = &chosen.project.id;
+    assert!(reserve(who, request).is_err());
+    // A path that nobody chose is none, and nor is another folder in its place.
+    let other = sandbox.root.join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(folder(Kind::Any, other.to_str().unwrap()).is_err());
+    fs::rename(&papers, sandbox.root.join("previous")).unwrap();
+    fs::rename(&other, &papers).unwrap();
+    assert!(folder(Kind::Any, &chosen.project.id).is_err());
 }

@@ -18,9 +18,18 @@ pub(crate) mod windows;
 
 const PREFIX: &str = "chosen:";
 const MAX_CHOICES: usize = 32;
-const INVALID: &str = "Choose the root of a local Git repository or linked worktree.";
+pub(super) const INVALID: &str = "Choose the root of a local Git repository or linked worktree.";
 pub const UNAVAILABLE: &str = "Could not open the project picker. Try again from Settings.";
 pub type Selection = Result<Option<std::path::PathBuf>, String>;
+
+/// Which folders can be chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// The root of a Git checkout, for coding tasks and terminals.
+    Checkout,
+    /// Any folder of the person, for chats.
+    Any,
+}
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -70,7 +79,7 @@ impl Checkout {
         ProjectOption {
             project: self.project(),
             detail: self.repo.dir.to_string_lossy().into_owned(),
-            git: true,
+            git: self.repo.git,
         }
     }
 }
@@ -136,15 +145,18 @@ pub(super) fn validate_any_with(path: &Path, git: Option<Binary>) -> Result<Pick
         return Err(reason.into());
     }
     let repo = Repository::look(path).ok_or(folders::BROKEN_GIT)?;
-    match repo.check_with(git) {
-        Err(reason) if reason == DISTRUSTED => Err(reason),
-        Err(reason) if reason != NO_GIT => Err(if repo.git {
-            folders::BROKEN_GIT.into()
-        } else {
-            folders::CHANGED.into()
-        }),
-        _ => Ok(Picked(repo)),
-    }
+    check_any(&repo, git)?;
+    Ok(Picked(repo))
+}
+
+fn check_any(repo: &Repository, git: Option<Binary>) -> Result<(), String> {
+    repo.check_with(git)
+        .or_else(|reason| match reason.as_str() {
+            NO_GIT => Ok(()),
+            DISTRUSTED => Err(reason),
+            _ if repo.git => Err(folders::BROKEN_GIT.into()),
+            _ => Err(folders::CHANGED.into()),
+        })
 }
 
 /// Used before opening a dialog and again at publication. A consumed or
@@ -171,6 +183,7 @@ pub fn ready(scope: Scope, draft: Option<&str>) -> Result<(), String> {
 pub fn finish(
     scope: Scope,
     draft: Option<&str>,
+    kind: Kind,
     selection: Selection,
     mut authorize: impl FnMut() -> Result<(), String>,
 ) -> Result<Option<ProjectOption>, String> {
@@ -179,7 +192,10 @@ pub fn finish(
     let Some(path) = selection? else {
         return Ok(None);
     };
-    let picked = validate(&path)?;
+    let picked = match kind {
+        Kind::Checkout => validate(&path)?,
+        Kind::Any => validate_any_with(&path, install::git())?,
+    };
     authorize()?;
     let option = remember(scope, draft, picked)?;
     authorize()?;
@@ -221,11 +237,20 @@ pub(crate) fn remember(
 /// Merge already discovered checkouts with explicit choices. Never use an
 /// explicit directory as a discovery root or scan its siblings.
 pub fn list(scope: Option<Scope>, discovered: Vec<Project>) -> Vec<ProjectOption> {
+    list_of(Kind::Checkout, scope, discovered)
+}
+
+pub(crate) fn list_of(
+    kind: Kind,
+    scope: Option<Scope>,
+    discovered: Vec<Project>,
+) -> Vec<ProjectOption> {
     let mut result: Vec<_> = scope.map_or_else(Vec::new, |scope| {
         store()
             .choices
             .for_scope(scope)
             .iter()
+            .filter(|chosen| kind == Kind::Any || chosen.repo.git)
             .map(Checkout::option)
             .collect()
     });
@@ -272,23 +297,35 @@ impl Folder {
 /// `wanted` is the ID or the path of a project in [`list`]. Any other path is
 /// refused, so a page cannot name a folder of its own.
 pub(crate) fn folder(scope: Scope, wanted: &str) -> Result<Folder, String> {
-    folder_in(scope, wanted, super::projects())
+    folder_in(Kind::Checkout, scope, wanted, super::projects())
+}
+
+/// The same for a chat, from all that is in [`list_of`].
+pub(crate) fn any_folder(scope: Scope, wanted: &str) -> Result<Folder, String> {
+    folder_in(Kind::Any, scope, wanted, super::projects())
 }
 
 pub(super) fn folder_in(
+    kind: Kind,
     scope: Scope,
     wanted: &str,
     discovered: Vec<Project>,
 ) -> Result<Folder, String> {
-    const GONE: &str = "This project is no longer in the list. Choose it again.";
-    let option = list(Some(scope), discovered)
+    let gone = match kind {
+        Kind::Checkout => "This project is no longer in the list. Choose it again.",
+        Kind::Any => "This folder is no longer in the list. Choose it again.",
+    };
+    let option = list_of(kind, Some(scope), discovered)
         .into_iter()
         .find(|option| option.project.id == wanted || option.detail == wanted)
-        .ok_or(GONE)?;
-    let checkout = snapshots(scope, &[option.project]).pop().ok_or(GONE)?;
-    let folder = Folder(checkout.repo);
-    folder.check()?;
-    Ok(folder)
+        .ok_or(gone)?;
+    let checkout = snapshots_of(kind, scope, &[option.project]);
+    let repo = checkout.into_iter().next().ok_or(gone)?.repo;
+    match kind {
+        Kind::Checkout => repo.check()?,
+        Kind::Any => check_any(&repo, install::git())?,
+    }
+    Ok(Folder(repo))
 }
 
 /// The folder of a run that was open when Keebye was closed. The path has to
@@ -305,18 +342,26 @@ pub(crate) fn reopen_any(path: &Path) -> Result<Folder, String> {
 /// The draft stores immutable identities, not a path looked up again at
 /// start. An explicit choice must still match its original snapshot.
 pub(super) fn snapshots(scope: Scope, projects: &[Project]) -> Vec<Checkout> {
+    snapshots_of(Kind::Checkout, scope, projects)
+}
+
+fn snapshots_of(kind: Kind, scope: Scope, projects: &[Project]) -> Vec<Checkout> {
+    let look = |path: &Path| match kind {
+        Kind::Checkout => Repository::snapshot(path),
+        Kind::Any => Repository::look(path),
+    };
     let choices = store().choices.for_scope(scope).to_vec();
     projects
         .iter()
         .filter_map(|project| {
             if project.id.starts_with(PREFIX) {
                 let picked = choices.iter().find(|c| c.id == project.id)?;
-                return (Repository::snapshot(&picked.repo.dir).as_ref() == Some(&picked.repo))
+                return (look(&picked.repo.dir).as_ref() == Some(&picked.repo))
                     .then(|| picked.clone());
             }
             Some(Checkout {
                 id: project.id.clone(),
-                repo: Repository::snapshot(Path::new(&project.id))?,
+                repo: look(Path::new(&project.id))?,
             })
         })
         .collect()

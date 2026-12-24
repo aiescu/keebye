@@ -299,6 +299,7 @@ pub fn run() {
             agent_chat::agent_setup,
             agent_chat::agent_save,
             agent_chat::agent_choose,
+            agent_chat::agent_folders,
             agent_chat::agent_chats,
             agent_chat::agent_chat,
             agent_chat::agent_send,

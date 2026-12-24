@@ -464,7 +464,8 @@ pub(crate) async fn choose_project(
     let (lease, result) = receiver.await.map_err(|_| picker::UNAVAILABLE)?;
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
-        picker::finish(scope, draft_id.as_deref(), result, || {
+        let kind = picker::Kind::Checkout;
+        picker::finish(scope, draft_id.as_deref(), kind, result, || {
             if gate(&app, &webview)? != scope {
                 return Err(SESSION_CHANGED.to_owned());
             }

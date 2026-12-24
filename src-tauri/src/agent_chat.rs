@@ -27,7 +27,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db::{Db, OwnAgent};
 use crate::factory_tasks::{permit_for, signed_in, work_scope};
-use crate::local_agents::{self, picker, Agent, Permit, Program};
+use crate::local_agents::picker::{self, Kind, ProjectOption};
+use crate::local_agents::{self, Agent, Permit, Program};
 use crate::windows::{SETTINGS, TERMINALS};
 use desk::{Around, Desk, Message, Place, Told, SIGNED_OUT};
 
@@ -391,6 +392,18 @@ pub async fn agent_choose(
     .await
 }
 
+/// The folders that a new chat can work in: the projects on this computer, and
+/// what the person chose since they signed in.
+#[tauri::command]
+pub async fn agent_folders(
+    app: AppHandle,
+    webview: tauri::Webview,
+) -> Result<Vec<ProjectOption>, String> {
+    admit(&webview)?;
+    let scope = work_scope(&app);
+    Ok(picker::list_of(Kind::Any, scope, local_agents::projects()))
+}
+
 #[tauri::command]
 pub async fn agent_chats(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Row>, String> {
     admit(&webview)?;
@@ -439,14 +452,14 @@ pub async fn agent_send(
             let first = *found.first().ok_or(NO_AGENT)?;
             message.works = works(desk.own()?.works, &found).unwrap_or(first);
             let project = project.filter(|project| !project.is_empty());
-            let folder = project.map(|project| picker::folder(scope, &project));
+            let folder = project.map(|project| picker::any_folder(scope, &project));
             message.project = folder.transpose()?.map(|folder| {
                 let path = folder.dir().to_string_lossy().into_owned();
                 Folder {
                     id: path.clone(),
                     name: folder.name(),
                     path,
-                    git: true,
+                    git: folder.git(),
                 }
             });
         }
