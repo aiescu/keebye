@@ -299,6 +299,29 @@ fn a_message_gets_its_answer_and_the_next_one_goes_on_from_there() {
 }
 
 #[test]
+fn new_instructions_reach_an_agent_that_keeps_to_the_first_ones() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let first = Message {
+        works: Works::Codex,
+        ..stage.message("Hello")
+    };
+    let id = desk.send(first).unwrap().0.id;
+    settled(&desk, &id);
+    desk.set_own(|own| own.note = "Answer in French.".into())
+        .unwrap();
+    desk.send(again(&id, &stage, "And now?")).unwrap();
+    settled(&desk, &id);
+    let told = stage.read("resume-stdin");
+    assert!(told.starts_with("Your instructions have changed."));
+    assert!(told.contains("Answer in French.") && told.ends_with("And now?"));
+    // Once is enough.
+    desk.send(again(&id, &stage, "Good")).unwrap();
+    settled(&desk, &id);
+    assert_eq!(stage.read("resume-stdin"), "Good");
+}
+
+#[test]
 fn a_conversation_that_its_program_lost_goes_on_from_the_chat() {
     let stage = Stage::new();
     let desk = stage.desk();

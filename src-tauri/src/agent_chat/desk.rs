@@ -37,6 +37,7 @@ const NOTHING_TO_REPEAT: &str = "There is no message in this chat to try again."
 const NO_THREAD: &str = "Keebye could not start the work. Try again in a moment.";
 const NOT_READ: &str = "This chat could not be opened. Try again in a moment.";
 const NOT_DELETED: &str = "This chat could not be deleted. Try again in a moment.";
+const NOT_KEPT: &str = "Keebye cannot open its saved data right now. Try again in a moment.";
 
 /// Most characters of one message.
 const MOST_MESSAGE: usize = 20_000;
@@ -742,6 +743,25 @@ impl Desk {
         }
         self.around.tell(Told::Chats);
         gone.map_err(|_| NOT_DELETED.into())
+    }
+
+    pub fn own(&self) -> Result<OwnAgent, String> {
+        self.open(|inner, _| Ok(inner.own.clone()))
+    }
+
+    /// Changes how the person wants Kee.
+    pub fn set_own(&self, change: impl FnOnce(&mut OwnAgent)) -> Result<OwnAgent, String> {
+        let db = self.around.db();
+        self.open(|inner, _| {
+            let mut own = inner.own.clone();
+            change(&mut own);
+            if let Some((db, owner)) = db.zip(inner.owner()) {
+                let kept = db.save_own_agent(owner.person(), &own);
+                kept.map_err(|_| NOT_KEPT)?;
+            }
+            inner.own = own.clone();
+            Ok(own)
+        })
     }
 
     /// Chats that work or wait, for whoever wants to end Keebye.

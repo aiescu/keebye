@@ -347,16 +347,24 @@ fn job(inner: &mut Inner, id: &str, start: &Start, now: &Moment) -> Option<Job> 
     let (works, access) = (row.works, row.access);
     let project = row.project.as_ref().map(|project| project.path.clone());
     let session = chat.head.session.clone();
+    let told = chat.head.told.clone();
     let items = chat.log().items();
     let last = items.iter().rev().find_map(|item| match item {
         Item::You { text, .. } => Some(text.as_str()),
         _ => None,
     })?;
-    let input = match (&session, start) {
+    let mut input = match (&session, start) {
         (Some(_), Start::Message) => last.to_owned(),
         (Some(_), _) => resume_prompt(last, true),
         (None, _) => recap(items)?,
     };
+    // It may keep to what it was told when the conversation began.
+    let changed = told.is_some_and(|told| told != mark(&instructions));
+    if works == Works::Codex && session.is_some() && changed {
+        input = format!(
+            "Your instructions have changed. These count from now on:\n\n{instructions}\n\nThe message:\n\n{input}"
+        );
+    }
     Some(Job {
         works,
         project,
