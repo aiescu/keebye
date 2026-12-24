@@ -156,7 +156,10 @@ pub(super) fn validate_with(path: &Path, git: Option<Binary>) -> Result<Picked, 
     if !can_be_shown(path) {
         return Err(INVALID.into());
     }
-    let repo = Repository::snapshot(path).ok_or(INVALID)?;
+    let repo = Repository::snapshot(path).ok_or_else(|| match validate_any_with(path, None) {
+        Ok(_) => NEEDS_GIT,
+        Err(_) => INVALID,
+    })?;
     repo.check_with(git)
         .map_err(|reason| match reason.as_str() {
             NO_GIT | DISTRUSTED => reason,

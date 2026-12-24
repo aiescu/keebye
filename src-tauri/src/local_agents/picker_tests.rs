@@ -378,10 +378,15 @@ fn a_folder_without_git_is_for_chats_only() {
     let papers = sandbox.root.join("My papers");
     fs::create_dir(&papers).unwrap();
     let choose = |kind| picker::finish(who, None, kind, Ok(Some(papers.clone())), || Ok(()));
+    // It says what is missing, and only of a folder that a chat could take.
     assert_eq!(
         choose(Kind::Checkout).err().as_deref(),
-        Some(picker::INVALID)
+        Some(picker::NEEDS_GIT)
     );
+    for path in [dirs::home_dir().unwrap(), sandbox.root.join("gone")] {
+        let refused = picker::validate(&path).err();
+        assert_eq!(refused.as_deref(), Some(picker::INVALID));
+    }
     let chosen = choose(Kind::Any).unwrap().unwrap();
     assert!(chosen.project.id.starts_with("chosen:"));
     assert_eq!((&*chosen.project.name, chosen.git), ("My papers", false));
