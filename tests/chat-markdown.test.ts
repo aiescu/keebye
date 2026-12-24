@@ -129,3 +129,16 @@ test("a very long line without an end takes no time", () => {
   for (const text of ["*".repeat(20_000), "[".repeat(20_000), "`".repeat(19_999) + "a", "_a ".repeat(8_000), "| ".repeat(10_000) + "\n" + "|-".repeat(10_000), "**a".repeat(6_000)]) draw(text);
   expect(performance.now() - from).toBeLessThan(2000);
 });
+
+test("words to copy, as a mail, are read as words and not as code", () => {
+  const box = draw("Here it is:\n\n```text\nHello Ada,\n\nit leaves **today**.\n```");
+  const node = box.querySelector<HTMLElement>(".md-words")!;
+  expect(node.querySelector("pre")).toBeNull();
+  // As they were written: whoever copies them gets what stands there.
+  expect(node.querySelector("p")!.textContent).toBe("Hello Ada,\n\nit leaves **today**.");
+  expect(node.querySelector("button")!.getAttribute("aria-label")).toBe("Copy this text");
+  node.querySelector("button")!.click();
+  expect(copied.mock.calls[0][0]).toBe("Hello Ada,\n\nit leaves **today**.");
+  // A drawing of folders keeps its columns.
+  expect(draw("```text\nsrc\n├── main.ts\n└── page.css\n```").querySelector("pre")).not.toBeNull();
+});

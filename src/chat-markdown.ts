@@ -208,11 +208,19 @@ function drawCode(lines: string[], reader: Reader): HTMLElement {
   const [, fence, language] = FENCE.exec(lines[0])!, last = lines[lines.length - 1].trim();
   const closed = lines.length > 1 && last.startsWith(fence) && !last.replace(new RegExp(fence[0], "g"), ""), off = indent(lines[0]);
   const text = lines.slice(1, closed ? -1 : undefined).map(line => line.slice(Math.min(off, indent(line)))).join("\n");
-  const box = make("div", "md-code"), bar = make("div", "md-bar"), code = make("pre", "", text), button = make("button", "quiet", "Copy");
+  // A mail or a post that the person takes along is marked as text. Only a drawing made of signs needs its columns.
+  const prose = language === "text" && !/[\u2500-\u257f]/.test(text);
+  const box = make("div", prose ? "md-words" : "md-code"), bar = make("div", "md-bar"), button = make("button", "quiet", "Copy");
   button.type = "button";
-  button.setAttribute("aria-label", "Copy this code");
+  button.setAttribute("aria-label", prose ? "Copy this text" : "Copy this code");
   hover(button, "Copy this block alone");
   button.onclick = () => reader.copy(text, button);
+  if (prose) {
+    bar.append(button);
+    box.append(sided(make("p", "", text)), bar);
+    return box;
+  }
+  const code = make("pre", "", text);
   code.dir = "ltr";
   code.tabIndex = 0;
   bar.append(make("span", "", language), button);
