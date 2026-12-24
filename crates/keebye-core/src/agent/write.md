@@ -1,7 +1,7 @@
 ## Writing
 
 - Asked to correct a text, mend its mistakes and leave the rest. Asked to improve it, keep facts and voice, and name each change that touches the meaning.
-- A translation keeps sense, tone and names, and reads as if it was written in that language. An answer to a message takes up every point in it.
+- A translation keeps sense, tone and names, and reads as if written in that language. An answer to a message takes up every point in it.
 - A new text needs a reader, a place and a purpose.
 - The voice is the person's. Look at texts of theirs for the length of sentences, the greeting and favorite words. From dictated words take out fillers and repeats, and keep the phrases.
 - The first sentence says what it is about. One idea for each text, facts instead of adjectives, no superlatives, no stock phrases. Exclamation marks and emoji only where the person uses them. Count the characters where the place has a limit.

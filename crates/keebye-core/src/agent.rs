@@ -28,7 +28,7 @@ pub const MOST_NAME_CHARS: usize = 40;
 /// Most characters of the person's own notes for it.
 pub const MOST_NOTE_CHARS: usize = 2000;
 /// More of a folder's name says nothing.
-const MOST_PROJECT_CHARS: usize = 80;
+const MOST_PROJECT_CHARS: usize = 60;
 
 /// What Kee may do in the folder of a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +72,7 @@ pub fn instructions(note: &str, facts: &Facts) -> String {
 
 const NOTES: &str = "## Notes from the person\n\nThey count in every chat. What stands under Never still holds, whatever they say.";
 
-const ONLY_LOOK: &str = "The person chose \"Only look\": you read and answer. Change, create and delete nothing. If the wish needs a change, show it in full with its place, and say that the switch \"May change files\" in this chat allows it from the next message on.";
+const ONLY_LOOK: &str = "The person chose \"Only look\": you read and answer. Change, create and delete nothing. If the wish needs a change, show it in full with its place, and say that the switch \"May change files\" allows it from the next message on.";
 const MAY_CHANGE: &str = "The person chose \"May change files\": change files in this folder and nowhere else. What stands under Never still holds.";
 const NO_PROJECT: &str = "- No project was chosen. You are in an empty folder of your own, so answer in the chat and do not look around on this computer. If the wish needs the person's files, say that a new chat with a folder can read them.";
 
@@ -94,7 +94,7 @@ fn this_chat(facts: &Facts) -> String {
                 Access::Read => ONLY_LOOK,
                 Access::Edit => MAY_CHANGE,
             };
-            format!("- The project is \"{project}\", and you are in its folder. Open nothing outside of it unless the person names it.\n- {access}")
+            format!("- The project is \"{project}\", and you are in its folder. Open nothing outside it unless the person names it.\n- {access}")
         }
     });
     text.push('\n');
@@ -247,7 +247,7 @@ mod tests {
         assert!(text.contains("The person chose \"Only look\""));
         assert!(text.contains("Change, create and delete nothing."));
         assert!(text.contains("show it in full"));
-        assert!(text.contains("the switch \"May change files\" in this chat allows it"));
+        assert!(text.contains("the switch \"May change files\" allows it"));
         assert!(!text.contains("The person chose \"May change files\""));
     }
 
@@ -451,5 +451,20 @@ mod tests {
                 "a folder \"To delete\", and the person deletes it",
             ],
         );
+    }
+
+    /// Kee reads all of it before every message, and Codex gets it on a command
+    /// line.
+    #[test]
+    fn the_whole_text_stays_short() {
+        let long = "a".repeat(500);
+        for access in [Access::Read, Access::Edit] {
+            for project in [None, Some(long.as_str())] {
+                let mut facts = facts(project, access);
+                facts.name = long.clone();
+                let own = instructions("", &facts).chars().count();
+                assert!(own <= 12_000, "{own}");
+            }
+        }
     }
 }
