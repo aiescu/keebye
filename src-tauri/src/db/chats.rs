@@ -30,6 +30,22 @@ pub(super) const TABLES: &str = "
         works   TEXT
     );";
 
+/// Version 3 had five helpers, each with a name and notes of the person. Kee
+/// goes on as the first of them, the Lookout. The words for the other four go.
+pub(super) fn take_over_from_the_crew(conn: &rusqlite::Connection) -> Result<()> {
+    let crew = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'factory_crew'";
+    if !conn.prepare(crew)?.exists([])? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO agent_setup (account, name, note)
+             SELECT account, name, note FROM factory_crew WHERE crew = 'lookout';
+         DROP TABLE factory_crew;",
+    )?;
+    super::rebuild(conn);
+    Ok(())
+}
+
 /// How a person wants Kee. Empty where they changed nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnAgent {
@@ -325,6 +341,55 @@ mod tests {
             drop(db);
             let db = Db::open_keyed(&path, key).unwrap();
             assert_eq!(db.chat_items("me", "c-1").unwrap(), items("Hello"));
+        }
+    }
+
+    #[test]
+    fn kee_takes_over_what_the_person_told_the_lookout() {
+        for key in [None, Some(KEY)] {
+            let locked = key.is_some();
+            let path = tmp_db(if locked { "crew_locked" } else { "crew" });
+            {
+                let conn = Connection::open(&path).unwrap();
+                if let Some(key) = key {
+                    apply_key(&conn, key).unwrap();
+                }
+                super::super::migrate(&conn).unwrap();
+                conn.execute_batch(
+                    "DROP TABLE agent_chats; DROP TABLE agent_setup;
+                     CREATE TABLE factory_crew (
+                         account TEXT NOT NULL,
+                         crew    TEXT NOT NULL,
+                         name    TEXT NOT NULL,
+                         note    TEXT NOT NULL,
+                         PRIMARY KEY (account, crew)
+                     );
+                     PRAGMA user_version = 3;",
+                )
+                .unwrap();
+                for (account, crew, name, note) in [
+                    ("me", "lookout", "Owl", "Be short."),
+                    ("me", "reader", "Hawk", MARKER),
+                    ("other", "writer", "", MARKER),
+                ] {
+                    conn.execute(
+                        "INSERT INTO factory_crew VALUES (?1, ?2, ?3, ?4)",
+                        [&owner(account), crew, name, note],
+                    )
+                    .unwrap();
+                }
+            }
+            let db = Db::open_keyed(&path, key).unwrap();
+            let own = OwnAgent {
+                name: "Owl".into(),
+                note: "Be short.".into(),
+                works: None,
+            };
+            assert_eq!(db.own_agent("me").unwrap(), own);
+            assert_eq!(db.own_agent("other").unwrap(), OwnAgent::default());
+            assert_eq!(readable_copies(&path), 0);
+            let left = db.lock().prepare("SELECT * FROM factory_crew").is_ok();
+            assert!(!left);
         }
     }
 

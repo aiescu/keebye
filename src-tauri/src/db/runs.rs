@@ -20,14 +20,7 @@ pub(super) const TABLES: &str = "
         record  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_factory_runs_account
-        ON factory_runs(account, last_at DESC);
-    CREATE TABLE IF NOT EXISTS factory_crew (
-        account TEXT NOT NULL,
-        crew    TEXT NOT NULL,
-        name    TEXT NOT NULL,
-        note    TEXT NOT NULL,
-        PRIMARY KEY (account, crew)
-    );";
+        ON factory_runs(account, last_at DESC);";
 
 /// Whose a row is. An account is known by its email address, which has no place
 /// in a file that the person may leave without encryption.
