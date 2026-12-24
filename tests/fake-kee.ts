@@ -73,9 +73,8 @@ export class FakeKee {
   }
 
   private begin(chat: Chat): ChatRow {
-    for (const item of chat.items) if (item.kind === "note") item.action = null;
-    this.put(chat, [{ kind: "step", icon: "think", text: "Thinking", detail: null, state: "running" }]);
-    Object.assign(chat, { state: "working", line: "Thinking", updatedAt: this.at() } satisfies Partial<ChatRow>);
+    const retired = chat.items.filter(item => item.kind === "note" && item.action).map(item => ({ ...item, action: null }) as ChatItem);
+    this.does(chat.id, [...retired, { kind: "step", icon: "think", text: "Thinking", detail: null, state: "running" }], { state: "working", line: "Thinking" });
     this.emit("agent-chats-changed");
     return this.row(chat);
   }

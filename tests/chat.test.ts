@@ -342,12 +342,40 @@ test("steps and words arrive while it works, and Stop takes the place of Send", 
   // Only the end is read aloud, not each part of the way there.
   app.kee.does(chat.id, [{ seq: 3, kind: "agent", text: "It is the picture.", done: true }]);
   expect($("#term-announce").textContent).toBe("");
-  app.kee.does(chat.id, [{ seq: 4, kind: "agent", text: "It is the picture.", done: true }], { state: "ready", line: "It is the picture." });
+  app.kee.does(chat.id, [], { state: "ready", line: "It is the picture." });
   await settle();
   expect($(".answer").textContent).toBe("It is the picture.");
   expect($(".work-name").textContent).toMatch(/^Worked for /);
   expect([$("#kee-send").hidden, $("#kee-stop").hidden]).toEqual([false, true]);
   expect($("#term-announce").textContent).toBe("Kee: It is the picture.");
+});
+
+// In front of the person the app lets a chat rest at once.
+for (const state of ["ready", "needs", "resting"] as const) test(`a screen reader hears the answer once when the turn ends as "${state}"`, async () => {
+  const chat = await working(), heard: string[] = [];
+  new MutationObserver(() => heard.push($("#term-announce").textContent!)).observe($("#term-announce"), { childList: true });
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "I look at the page first.", done: true }, { seq: 3, kind: "step", icon: "read", text: "Read home.css", detail: null, state: "done" }]);
+  app.kee.does(chat.id, [{ seq: 4, kind: "agent", text: "Which **page** do you mean?", done: true }]);
+  await settle(50);
+  expect(heard).toEqual([]);
+  app.kee.does(chat.id, [], { state, line: "Which page do you mean?" });
+  await settle(50);
+  app.kee.does(chat.id, [], { state: "resting" });
+  await settle(10_000);
+  expect(heard).toEqual(["Kee: Which page do you mean?"]);
+});
+
+test("a screen reader hears what went wrong, and hears it again when it goes wrong again", async () => {
+  const chat = await working(), heard: string[] = [], said = "The agent stopped before it finished.";
+  new MutationObserver(() => heard.push($("#term-announce").textContent!)).observe($("#term-announce"), { childList: true });
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "I look at the page first.", done: true }]);
+  app.kee.does(chat.id, [{ seq: 3, kind: "note", tone: "problem", text: said, action: "retry" }], { state: "needs", line: "Did not finish" });
+  await settle(50);
+  expect(heard).toEqual([said]);
+  await click(named("Try again"));
+  app.kee.does(chat.id, [{ seq: 4, kind: "note", tone: "problem", text: said, action: "retry" }], { state: "needs", line: "Did not finish" });
+  await settle(50);
+  expect(heard).toEqual([said, said]);
 });
 
 test("Return while it works keeps the words, and Stop ends the work", async () => {

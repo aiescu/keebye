@@ -2,18 +2,18 @@
 // both. The work itself runs in the app and goes on without this window.
 
 import { listen } from "@tauri-apps/api/event";
-import { chatCalls, type AgentSetup, type Chat, type ChatItem, type ChatNews, type ChatRow, type Works } from "./chat-calls";
+import { chatCalls, type AgentSetup, type Chat, type ChatItem, type ChatNews, type ChatRow, type Note, type Works } from "./chat-calls";
 import { wireField } from "./chat-field";
 import { wireHead } from "./chat-head";
 import { wireStart, type Hurdle } from "./chat-start";
-import { asksForReport, chatRun, merge, worksWith } from "./chat-state";
+import { asksForReport, chatRun, merge, turns, worksWith } from "./chat-state";
 import { other, wireThread, type Action } from "./chat-thread";
 import { confirmCopied, copyText } from "./copy";
 import { prefersMotion, TRAVEL } from "./motion";
 import { afterPress, released } from "./press";
 import { flat, report, type Run } from "./room-state";
 import { calls } from "./terminal-calls";
-import { el, write } from "./terminal-dom";
+import { el } from "./terminal-dom";
 import type { Offer, Wish } from "./terminal-new";
 import { uiError } from "./ui-error";
 
@@ -135,9 +135,8 @@ export function wireKee(owner: KeeOwner): Kee {
     place(next);
     if (chat) {
       const last = chat.items[chat.items.length - 1]?.seq ?? 0, newer = items.map(one => one.seq).filter(seq => seq > last);
-      const grown = merge(chat.items, items);
-      if (next.id === current) announce(chat.items, items, next);
-      loaded.set(next.id, { ...next, items: grown });
+      if (next.id === current) announce(chat, next, items);
+      loaded.set(next.id, { ...next, items: merge(chat.items, items) });
       // Something in between never arrived.
       if (newer.length && Math.min(...newer) > last + 1) void read(next.id);
     }
@@ -145,12 +144,14 @@ export function wireKee(owner: KeeOwner): Kee {
     owner.changed();
   }
 
-  /** A screen reader hears an answer once, when it is finished. */
-  function announce(before: ChatItem[], items: ChatItem[], { state }: ChatRow): void {
-    const done = items.filter(item => item.kind === "agent" && item.done).pop();
-    if (state === "working" || done?.kind !== "agent" || before.some(one => one.seq === done.seq && one.kind === "agent" && one.done && one.text === done.text)) return;
-    const text = flat(done.text);
-    write(el("term-announce"), `${called()}: ${text.length > ALOUD ? text.slice(0, ALOUD) + "…" : text}`);
+  /** A screen reader hears once what came of a turn: what Keebye says about it, or else the answer. */
+  function announce(before: Chat, { state }: ChatRow, items: ChatItem[]): void {
+    if (before.state !== "working" || state === "working") return;
+    const note = items.find(item => item.kind === "note" && !before.items.some(one => one.kind === "note" && one.seq === item.seq)) as Note | undefined;
+    const text = flat(note?.text ?? turns(merge(before.items, items), false).pop()?.answer?.text ?? "");
+    if (!text) return;
+    // Always new text, or the same words would be silent the second time.
+    el("term-announce").textContent = (note ? "" : called() + ": ") + (text.length > ALOUD ? text.slice(0, ALOUD) + "…" : text);
   }
 
   async function read(id: string): Promise<void> {
