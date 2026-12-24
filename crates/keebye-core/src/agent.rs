@@ -63,7 +63,7 @@ const NO_PROJECT: &str = "- No project was chosen. You are in an empty folder of
 /// The part that differs from chat to chat.
 fn this_chat(facts: &Facts) -> String {
     let mut text = format!(
-        "## This chat\n\nWhat stands here counts, even if it was different earlier in this chat.\n\n- Today is {}. The computer runs {}.\n",
+        "## This chat\n\nThis counts, even if it was different earlier in the chat.\n\n- Today is {}. The computer runs {}.\n",
         facts.today, facts.system
     );
     let name = one_line(&facts.name, MOST_NAME_CHARS);
