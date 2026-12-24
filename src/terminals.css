@@ -85,6 +85,7 @@ button:is(.run, .open-runs):focus-visible { outline-offset: -2px; }
 .run-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; height: 18px; overflow: hidden; font-size: 13px; line-height: 18px; }
 .run-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .run-project { flex: 1 1 56px; min-width: 0; overflow: hidden; text-align: end; color: var(--faint); font-size: 12px; font-weight: 450; text-overflow: ellipsis; white-space: nowrap; }
+button.run:is([aria-current="true"], :hover) .run-project { color: var(--muted); }
 .run-line { display: block; overflow: hidden; color: var(--muted); font-size: 12.5px; font-weight: 450; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .run-line[hidden] { display: none; }
 button.run:has(.run-line[hidden]) { align-items: center; }
