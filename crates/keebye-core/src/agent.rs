@@ -16,6 +16,7 @@ const SKILLS: &[&str] = &[
     include_str!("agent/plan.md"),
     include_str!("agent/review.md"),
     include_str!("agent/code.md"),
+    include_str!("agent/research.md"),
 ];
 
 /// What the agent is called until the person gives it another name.
@@ -407,6 +408,19 @@ mod tests {
                 "Make the smallest change that does it.",
                 "If you cannot, name the commands.",
                 "Never change a test only so that it passes",
+            ],
+        );
+    }
+
+    #[test]
+    fn research_goes_to_the_origin_and_links_each_fact() {
+        keeps(
+            "## Research",
+            &[
+                "measure it against today's date",
+                "a line in a search result is no source",
+                "A link stands right behind the fact it carries",
+                "Never invent a link or a quote.",
             ],
         );
     }
