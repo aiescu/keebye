@@ -134,12 +134,12 @@ export function wireKee(owner: KeeOwner): Kee {
     const chat = loaded.get(next.id);
     place(next);
     if (chat) {
-      const last = chat.items[chat.items.length - 1]?.seq ?? 0, first = Math.min(...items.map(one => one.seq));
+      const last = chat.items[chat.items.length - 1]?.seq ?? 0, newer = items.map(one => one.seq).filter(seq => seq > last);
       const grown = merge(chat.items, items);
       if (next.id === current) announce(chat.items, items, next);
       loaded.set(next.id, { ...next, items: grown });
       // Something in between never arrived.
-      if (first > last + 1) void read(next.id);
+      if (newer.length && Math.min(...newer) > last + 1) void read(next.id);
     }
     if (next.id === current) { draw(); seen(); }
     owner.changed();

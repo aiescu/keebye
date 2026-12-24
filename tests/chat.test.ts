@@ -375,6 +375,41 @@ test("news that was missed is read again", async () => {
   expect($(".answer").textContent).toBe("One.");
 });
 
+test("an old note that comes again does not hide that something was missed", async () => {
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "It did not work.", action: "retry" }], { state: "needs" });
+  await settle(50);
+  const before = calls("agent_chat").length;
+  // The step with the number 3 never arrived.
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "It did not work.", action: null }, { seq: 4, kind: "step", icon: "read", text: "Read a", detail: null, state: "done" }], { state: "working" });
+  await settle(50);
+  expect(calls("agent_chat")).toHaveLength(before + 1);
+});
+
+// The app tells the last words first, and then in a row of its own that the turn is over.
+for (const state of ["ready", "needs"] as const) test(`a turn that ends as "${state}" behind another window is not taken for seen`, async () => {
+  const chat = await working(), focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "It is the picture.", done: true }]);
+  await settle(50);
+  const before = calls("agent_chat").length;
+  app.kee.does(chat.id, [], { state, line: "It is the picture." });
+  await settle(10_000);
+  expect(calls("agent_chat")).toHaveLength(before);
+  focus.mockRestore();
+});
+
+test("a turn that ends in a chat that is not in front is not taken for seen", async () => {
+  const chat = await working();
+  await click("#chat-new");
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "It is the picture.", done: true }]);
+  await settle(50);
+  const before = calls("agent_chat").length;
+  app.kee.does(chat.id, [], { state: "ready", line: "It is the picture." });
+  await settle(10_000);
+  expect(calls("agent_chat")).toHaveLength(before);
+});
+
 test("the answer has been seen after a moment, but not behind another window", async () => {
   const chat = await working();
   const count = calls("agent_chat").length, front = vi.spyOn(document, "hasFocus").mockReturnValue(false);
