@@ -291,6 +291,19 @@ test("the stage is a picture: no control, no name for a reader and no id that co
   }
 });
 
+test("the pill is put together like the real one: microphone, bars, what it is for, the last words", () => {
+  const real = new DOMParser().parseFromString(readFileSync("pill.html", "utf8"), "text/html");
+  expect([...real.querySelectorAll("#pill > :is(.mic, .bars, .label, .preview)")].map(part => part.className)).toEqual(["mic", "bars", "label", "preview"]);
+  features.renderFeatures(saved);
+  features.wireFeatures(report);
+  const pill = (id: string) => { el(id).click(); return [...stage().querySelector(".fs-pill")!.children].map(part => part.className); };
+  expect(pill("feature-agents")).toEqual(["fs-mic", "fs-bars", "fs-label", "fs-heard"]);
+  expect(stage().querySelector(".fs-label")!.textContent).toBe("Listening");
+  expect(pill("feature-draft")).toEqual(["fs-mic", "fs-bars", "fs-label"]);
+  expect(stage().querySelector(".fs-label")!.textContent).toBe("Claude draft");
+  expect(stage().querySelector(".fs-label")!.firstElementChild!.className).toBe("app-icon");
+});
+
 test("every picture of an app on the stage is one that ships with Keebye", () => {
   for (const change of [{}, { factory_destination: "chatgpt" }, { factory_destination: "tasks", task_agent: "codex" }]) {
     features.renderFeatures({ ...saved, ...change } as Settings);

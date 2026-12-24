@@ -64,8 +64,8 @@ interface Scene { beats: number[]; draw(): string; poses?: FigureState[] }
 
 const app = (name: string) => `<img class="app-icon" src="/icons/apps/${name}.png" alt="" draggable="false">`;
 /** The pill, there between two beats while somebody speaks. `words` are the last ones it heard. */
-const pill = (from: number, to: number, words = "", caption = "") =>
-  `<div class="fs-pill" data-from="${from}" data-to="${to}">${caption && `<b>${caption}</b>`}<i class="fs-mic"></i><span class="fs-bars">${"<i></i>".repeat(10)}</span>${words && `<span class="fs-heard">${words}</span>`}</div>`;
+const pill = (from: number, to: number, words = "", caption = "Listening") =>
+  `<div class="fs-pill" data-from="${from}" data-to="${to}"><i class="fs-mic"></i><span class="fs-bars">${"<i></i>".repeat(10)}</span><b class="fs-label">${caption}</b>${words && `<span class="fs-heard">${words}</span>`}</div>`;
 /** A key that is down between two beats. What stands on it is filled in afterwards, as text. */
 const key = (which: "dictate" | "first" | "second", from: number, to: number) => `<kbd class="fs-key" data-key="${which}" data-from="${from}" data-to="${to}"></kbd>`;
 /** On the left what one does, with the pill below it and then `after` in its place. On the right the app where it lands. */
