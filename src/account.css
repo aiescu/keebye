@@ -101,6 +101,8 @@ body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
   .pass-main { padding: 18px 20px 16px; }
   .pass-stub { flex-direction: row; align-items: center; justify-content: space-between; padding: 12px 20px; border-left: 0; border-top: 1.5px dashed #ffffff59; }
   .pass-stub > button { margin: 0; flex: none; }
+  /* The answer of a check is shorter than the line it replaces, and the rows below stay where they are. */
+  .set-row:has(#pro-check:not([hidden])) #account-checked { min-height: 3em; }
   .account-notice, #sign-out-answer { flex-wrap: wrap; }
   #sign-out-answer .hint { flex-basis: 100%; }
 }
