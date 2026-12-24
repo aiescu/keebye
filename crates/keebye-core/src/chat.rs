@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::excerpt::{clip, first_line, shorten};
 
 pub mod steps;
+pub mod turn;
 
 /// The program on this computer that does the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
