@@ -421,6 +421,21 @@ fn a_chat_at_its_limit_waits_only_when_the_person_wants_it() {
 }
 
 #[test]
+fn whoever_turns_the_wait_on_again_and_again_still_waits() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("limit-once");
+    let id = desk.send(stage.message("Read all of it")).unwrap().0.id;
+    settled(&desk, &id);
+    // Nobody has tried anything in between, so none of these is a failed try.
+    for _ in 0..5 {
+        let on = desk.options(&id, Access::Read, true, Ok(())).unwrap();
+        assert!(on.retry_at.is_some());
+        desk.options(&id, Access::Read, false, Ok(())).unwrap();
+    }
+}
+
+#[test]
 fn without_pro_a_chat_may_still_be_held_back() {
     let stage = Stage::new();
     let desk = stage.desk();

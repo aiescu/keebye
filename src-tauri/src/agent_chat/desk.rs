@@ -811,6 +811,8 @@ impl Desk {
                 chat.wait_or_stop(None, &name, other, now);
             }
             if turned && keep_going && chat.work.is_none() && chat.head.row.state == State::Limit {
+                // The person has a hand in it, so earlier tries do not count.
+                chat.tries = Tries::default();
                 let next = chat.next_try(now, false);
                 chat.wait_or_stop(Some(next), &name, other, now);
                 if let Next::WaitUntil(at) = next {
