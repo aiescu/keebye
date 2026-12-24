@@ -98,7 +98,8 @@ const owner: PaneOwner = {
   keyboard(pane, on) {
     typing = on ? pane : null;
     voice.refresh();
-    tellFocus(on ? pane.terminal?.id ?? null : null);
+    // The keyboard may leave for a chat that the app has just been told about.
+    tellFocus(on ? pane.terminal?.id ?? null : toldChat);
   },
   enlarge: pane => enlarge(pane),
   openPlan: pane => togglePlan(pane),

@@ -729,6 +729,24 @@ test("Open on a notice leads to the chat", async () => {
   expect([view(), $("#chat-title").textContent]).toEqual(["chat", "Hello"]);
 });
 
+test("after Open on a notice the app knows the chat in front, even when a terminal had the keyboard", async () => {
+  app.add();
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello", state: "ready" });
+  await start();
+  await press("1", { metaKey: true, code: "Digit1" });
+  expect(document.activeElement).toBe(made[0].area);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  await settle(50);
+  focus.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  app.target = "c-1";
+  bridge.listeners.get("notice-open")!({ payload: null });
+  await settle(500);
+  expect(document.activeElement).toBe(field());
+  expect(calls("terminals_focus").pop()).toEqual({ id: "c-1" });
+});
+
 test("F6 goes between the field and the bar", async () => {
   await start();
   await press("F6");
