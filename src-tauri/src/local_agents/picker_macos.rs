@@ -1,5 +1,5 @@
 //! A single directory sheet attached to the invoking settings window.
-use super::{Kind, Selection, INVALID, UNAVAILABLE};
+use super::{Kind, Selection, UNAVAILABLE};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSWindow};
@@ -54,7 +54,7 @@ pub(crate) unsafe fn begin(
                 })
             })
             .and_then(|url| url.to_file_path());
-        finish(selected.map(Some).ok_or_else(|| INVALID.into()));
+        finish(selected.map(Some).ok_or_else(|| kind.unusable().into()));
     });
     panel.beginSheetModalForWindow_completionHandler(window, &handler);
 }

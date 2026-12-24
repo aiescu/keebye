@@ -48,6 +48,15 @@ impl Kind {
             Self::Any => "Choose the folder to work in.",
         }
     }
+
+    /// The answer to a place that is no folder on this computer.
+    #[cfg(target_os = "macos")]
+    fn unusable(self) -> &'static str {
+        match self {
+            Self::Checkout => INVALID,
+            Self::Any => folders::NOT_HERE,
+        }
+    }
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
