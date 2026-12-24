@@ -155,6 +155,11 @@ test("a text to copy ends right over its button", () => {
   // The space under every paragraph of an answer has two names. One name alone would lose against it.
   expect(rule(read("chat.css"), ":is(.answer, .aside) .md-words > p {")).toContain("margin: 0;");
 });
+test("a word of the window stands over the page and not over the list beside it", () => {
+  const html = readFileSync("terminals.html", "utf8");
+  expect(html.slice(html.indexOf('class="room-main"'), html.indexOf("</main>"))).toContain('id="term-notice"');
+  expect(rule(read("terminals.css"), ".room-main {")).toContain("position: relative");
+});
 
 test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
   const css = read("settings.css"), correction = read("correction.css");

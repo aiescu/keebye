@@ -115,7 +115,7 @@ button.kee-send:disabled { opacity: 1; background: var(--hover); color: var(--fa
 button.chat-newest { position: absolute; bottom: calc(100% + 10px); left: 50%; z-index: 2; box-shadow: var(--shadow-pop); transform: translateX(-50%); }
 
 /* The field is at the bottom here, so a word of the window comes from the top. */
-body:has(.kee:not([hidden])) .term-notice { top: 54px; bottom: auto; }
+body:has(.kee:not([hidden])) .term-notice { top: 8px; bottom: auto; }
 
 /* What an agent writes (chat-markdown.ts). */
 :is(.answer, .aside) { overflow-wrap: anywhere; }
