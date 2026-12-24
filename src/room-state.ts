@@ -139,6 +139,7 @@ export function calm(shown: Shown | undefined, next: Run, now: number): Shown {
 
 /** `says` goes on where `who` stops. Without a run it is a sentence of its own. */
 export interface Line { state: RunState; who: string; says: string; /** The run it leads to. */ key: string | null }
+/** So many at least. Whatever needs the person has a line of its own, however many there are. */
 const LINES = 3;
 
 /** The app works on it as far as it knows, but has heard nothing for minutes. */
@@ -159,12 +160,12 @@ function tells(run: Run): string {
 /** What came of each run, and what needs the person first. */
 export function report(runs: Run[]): Line[] {
   const plain = (says: string): Line => ({ state: "resting", who: "", says, key: null });
-  const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), rest = all.slice(LINES);
+  const all = sections(runs).filter(({ state }) => state !== "resting").flatMap(part => part.runs), most = Math.max(LINES, needing(all)), rest = all.slice(most);
   if (!all.length) return [plain("Nothing needs you right now.")];
   const called = ({ name, project }: Run) => name.replace(/\.$/, "") + (project && all.filter(run => run.name === name).length > 1 ? ` in ${project}` : "");
-  const lines = all.slice(0, LINES).map((run): Line => ({ state: silence(run) || failure(run) ? "resting" : run.state, who: called(run), says: tells(run), key: run.key }));
+  const lines = all.slice(0, most).map((run): Line => ({ state: silence(run) || failure(run) ? "resting" : run.state, who: called(run), says: tells(run), key: run.key }));
   if (!rest.length) return lines;
   const count = (one: string, many: string, ...states: RunState[]) => { const n = rest.filter(run => states.includes(run.state)).length; return n ? `${n} ${n === 1 ? one : many}` : ""; };
-  const more = [count("needs you", "need you", "needs_you"), count("is ready", "are ready", "ready"), count("has not finished yet", "have not finished yet", "working", "waiting")];
+  const more = [count("is ready", "are ready", "ready"), count("has not finished yet", "have not finished yet", "working", "waiting")];
   return [...lines, plain(more.filter(Boolean).join(", ").replace(" ", " more ") + ".")];
 }

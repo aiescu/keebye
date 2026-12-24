@@ -166,9 +166,14 @@ test("the report has three lines and says how many more there are", () => {
   const [ask, done, busy] = (["needs_you", "ready", "working"] as const).map(state => (name: string) => run(name, state));
   expect(told(busy("a"), ask("b"), done("c"), ask("d"), busy("e"), done("f"), run("g", "waiting"), run("h", "resting")))
     .toEqual(["b needs you", "d needs you", "c is ready", "1 more is ready, 3 have not finished yet."]);
-  expect(told(ask("a"), ask("b"), ask("c"), ask("d"), ask("e"), done("f"), done("g"), busy("h")).pop()).toBe("2 more need you, 2 are ready, 1 has not finished yet.");
+  expect(told(ask("a"), ask("b"), ask("c"), ask("d"), ask("e"), done("f"), done("g"), busy("h")).pop()).toBe("2 more are ready, 1 has not finished yet.");
   expect(told(done("a"), done("b"), done("c"))).toHaveLength(3);
-  expect(report([ask("a"), ask("b"), ask("c"), ask("d")]).pop()).toEqual({ state: "resting", who: "", says: "1 more needs you.", key: null });
+  expect(report([done("a"), done("b"), done("c"), done("d")]).pop()).toEqual({ state: "resting", who: "", says: "1 more is ready.", key: null });
+});
+
+test("the report leaves out nothing that needs the person", () => {
+  const names = ["a", "b", "c", "d", "e"], asks = names.map(name => run(name, "needs_you"));
+  expect(told(run("z", "ready"), ...asks)).toEqual([...names.map(name => name + " needs you"), "1 more is ready."]);
 });
 
 test("with nothing to tell, the report says that in one line", () => {
