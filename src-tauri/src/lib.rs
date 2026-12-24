@@ -3,7 +3,7 @@
 // Windows arm behind `#[cfg]`, exposing the same public API so the orchestration
 // modules (`app_state`, `injector`) need no platform branches. See
 // `docs/WINDOWS.md` for what is implemented vs stubbed on Windows.
-mod agent_chat;
+pub mod agent_chat;
 pub mod app_state;
 pub mod ask;
 mod assistant;
@@ -298,6 +298,17 @@ pub fn run() {
             factory_terminals::terminals_projects,
             factory_terminals::terminals_choose_project,
             factory_terminals::terminals_agents,
+            agent_chat::agent_setup,
+            agent_chat::agent_save,
+            agent_chat::agent_choose,
+            agent_chat::agent_chats,
+            agent_chat::agent_chat,
+            agent_chat::agent_send,
+            agent_chat::agent_stop,
+            agent_chat::agent_retry,
+            agent_chat::agent_options,
+            agent_chat::agent_rename,
+            agent_chat::agent_delete,
             factory_terminals::quit::terminals_quit_question,
             factory_terminals::quit::terminals_quit,
             terminal::supported_targets,

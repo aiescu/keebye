@@ -765,6 +765,7 @@ impl Desk {
     }
 
     /// Chats that work or wait, for whoever wants to end Keebye.
+    #[allow(dead_code)]
     pub fn at_work(&self) -> usize {
         let inner = self.inner();
         let busy = |chat: &&Chat| chat.work.is_some();

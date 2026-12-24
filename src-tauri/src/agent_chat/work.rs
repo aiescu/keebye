@@ -257,15 +257,16 @@ impl Ticket {
             session: job.session.as_deref(),
             instructions: &job.instructions,
         });
-        let mut ready = match ready {
-            Ok(ready) => ready,
+        // The program reads the paper at a moment of its own choice.
+        let (mut command, _paper) = match ready {
+            Ok(ready) => (ready.command, ready.paper),
             Err(why) => return quietly(End::NotStarted(why)),
         };
         // Looking for the program took a moment.
         if around.permit(&self.owner) != Permit::Open {
             return self.turn(start);
         }
-        let Ok(process) = Process::spawn(&mut ready.command) else {
+        let Ok(process) = Process::spawn(&mut command) else {
             let agent = job.works.label();
             let why = format!("{agent} did not start. Check that it still works in a terminal.");
             return quietly(End::NotStarted(why));

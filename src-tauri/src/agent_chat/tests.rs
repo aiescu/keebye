@@ -628,3 +628,57 @@ fn without_a_folder_there_is_nothing_to_change() {
     assert_eq!(read("start-stdin"), "What is a mutex?");
     assert!(read("start-args").contains("dontAsk"));
 }
+
+#[test]
+fn the_only_agent_is_used_and_two_are_a_question() {
+    use super::works;
+    use Works::{Claude, Codex};
+    for (chosen, found, expected) in [
+        (None, &[Claude][..], Some(Claude)),
+        (None, &[Codex], Some(Codex)),
+        // The chosen one was removed since.
+        (Some(Claude), &[Codex], Some(Codex)),
+        (None, &[Claude, Codex], None),
+        (Some(Codex), &[Claude, Codex], Some(Codex)),
+        (Some(Codex), &[], None),
+    ] {
+        assert_eq!(works(chosen, found), expected);
+    }
+}
+
+#[test]
+fn own_words_have_a_size_and_an_empty_name_is_kee() {
+    use super::{own_words, LONG_NAME, LONG_NOTE};
+    let words = |name: &str, note: &str| Ok((name.to_owned(), note.to_owned()));
+    assert_eq!(own_words(" Kee ", " \n"), words("", ""));
+    assert_eq!(own_words("Bo\nB", "a\r\nb\u{7}"), words("Bo B", "a\nb"));
+    let long = |count: usize| "ă".repeat(count);
+    assert!(own_words(&long(40), &long(2000)).is_ok());
+    assert_eq!(own_words(&long(41), ""), Err(LONG_NAME.into()));
+    assert_eq!(own_words("", &long(2001)), Err(LONG_NOTE.into()));
+}
+
+#[test]
+fn the_page_gets_a_chat_in_one_piece() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &id);
+    let (row, items) = desk.chat(&id).unwrap();
+    let chat = serde_json::to_value(super::Chat { row, items }).unwrap();
+    assert_eq!(chat["id"], id);
+    assert_eq!(chat["state"], "resting");
+    assert_eq!(chat["keepGoing"], false);
+    assert_eq!(chat["retryAt"], serde_json::Value::Null);
+    assert_eq!(chat["project"]["name"], "site");
+    assert_eq!(chat["items"][0]["kind"], "you");
+    let setup = serde_json::to_value(super::AgentSetup {
+        name: "Kee".into(),
+        note: String::new(),
+        works: None,
+        found: vec![Works::Codex],
+        blocked: None,
+    });
+    let expected = r#"{"blocked":null,"found":["codex"],"name":"Kee","note":"","works":null}"#;
+    assert_eq!(setup.unwrap().to_string(), expected);
+}
