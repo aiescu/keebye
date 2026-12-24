@@ -53,7 +53,9 @@ const GET: [name: string, url: string][] = [["Get Claude Code", "https://claude.
 
 /** Sentences that show what one can ask. Without a folder nothing is about files. */
 const EXAMPLES = ["Write a kind reply to a customer whose order is late", "Compare three tools for booking meetings, for a team of five", "Plan a quiet weekend in Lisbon with two children"];
-const IN_FOLDER = ["Tell me in plain words what is in this folder", "Say what changed here in the last week", "Find one thing worth fixing and explain it"];
+const IN_FOLDER = ["Tell me in plain words what is in this folder", "Find one thing worth fixing and explain it"];
+/** Only Git keeps what changed when. */
+const WITH_GIT = [IN_FOLDER[0], "Say what changed here in the last week", IN_FOLDER[1]];
 
 export function wireStart(owner: StartOwner): Start {
   const hare = figure("resting", "large"), examples = el("kee-examples"), answer = el("kee-report"), solve = el("kee-solve");
@@ -66,7 +68,7 @@ export function wireStart(owner: StartOwner): Start {
   ask.onclick = () => { if (answer.hidden) report(); else close(); };
 
   function drawExamples(): void {
-    const texts = owner.folder() ? IN_FOLDER : EXAMPLES, now = texts.join();
+    const folder = owner.folder(), texts = !folder ? EXAMPLES : folder.git ? WITH_GIT : IN_FOLDER, now = texts.join();
     if (examples.dataset.drawn === now) return;
     examples.dataset.drawn = now;
     examples.replaceChildren(...[ask, ...texts.map(text => {

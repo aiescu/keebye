@@ -272,6 +272,16 @@ test("What needs me? is answered at once by the page, from what goes on, and no 
   expect($("#chat-title").textContent).toBe("The summer menu");
 });
 
+test("an example about earlier changes needs a folder that keeps them", async () => {
+  app.kee.folders = [{ id: "/Users/ada/recipes", name: "recipes", detail: "/Users/ada/recipes", git: false }];
+  await start();
+  const examples = () => all("#kee-examples .kee-example").slice(1).map(one => one.textContent), changed = "Say what changed here in the last week";
+  await type("#kee-folder", "p1");
+  expect(examples()).toEqual(["Tell me in plain words what is in this folder", changed, "Find one thing worth fixing and explain it"]);
+  await type("#kee-folder", "/Users/ada/recipes");
+  expect(examples()).toEqual(["Tell me in plain words what is in this folder", "Find one thing worth fixing and explain it"]);
+});
+
 test("a terminal is one click away, in the folder that is chosen, and asks before it changes a file", async () => {
   store.set("keebye.terminals.last", JSON.stringify({ agent: "codex", folder: "/Users/ada/work/website", access: "auto", keepGoing: true, repeats: 3 }));
   await start();
