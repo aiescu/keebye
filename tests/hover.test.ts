@@ -102,6 +102,14 @@ test("the keyboard shows it, a click with its focus does not", () => {
   expect(text()).toBe("About the choice");
   expect(el("choice").getAttribute("aria-describedby")).toBe("hover-text");
 });
+test("the keyboard leaves the list on Home without it, because it would cover the scene that begins", () => {
+  document.body.insertAdjacentHTML("beforeend", `<div class="feature-list"><button id="line" data-hover="Plays a scene">Line</button></div>`);
+  key("Tab"); el("a").focus();
+  key("ArrowDown"); el("line").focus();
+  expect(text()).toBeNull();
+  point("line");
+  expect(text()).toBe("Plays a scene");
+});
 test("screen readers get it as a description, next to what was there and not twice", () => {
   point("hinted");
   expect(tip()!.getAttribute("role")).toBe("tooltip");

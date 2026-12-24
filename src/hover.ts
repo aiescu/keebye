@@ -197,7 +197,8 @@ export function wireHover(): void {
     const node = event.target as HTMLElement;
     if (!byKeyboard || !node.matches(":focus-visible")) return;
     const marked = node.matches(MARKED) ? node : node.closest<HTMLElement>("label:is(" + MARKED + ")");
-    if (marked) show(marked); else hide();
+    // A line on Home begins its scene when the keyboard reaches it. The text would lie over it, and the sentence there says more.
+    if (marked && !marked.closest(".feature-list")) show(marked); else hide();
   });
   on("focusout", () => { if (byKeyboard) hide(); });
   document.documentElement.addEventListener("pointerleave", hide);
