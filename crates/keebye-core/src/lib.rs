@@ -5,7 +5,6 @@ pub mod ask;
 pub mod autonomy;
 pub mod chat;
 pub mod cleanup;
-pub mod crew;
 pub mod custom_hotkey;
 pub mod delivery;
 pub mod devtext;
