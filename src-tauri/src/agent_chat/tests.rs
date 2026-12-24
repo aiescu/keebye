@@ -313,6 +313,25 @@ fn a_conversation_that_its_program_lost_goes_on_from_the_chat() {
 }
 
 #[test]
+fn the_other_agent_hears_what_was_said_so_far() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let id = desk.send(stage.message("My dog is Bo")).unwrap().0.id;
+    settled(&desk, &id);
+    stage.plays("limit-once");
+    desk.send(again(&id, &stage, "Who is my dog?")).unwrap();
+    assert_eq!(settled(&desk, &id).state, State::Limit);
+    let now = desk.retry(&id, Some(Works::Codex)).unwrap();
+    assert_eq!((now.works, now.state), (Works::Codex, State::Working));
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    let told = stage.read("start-stdin");
+    assert!(told.contains("My dog is Bo") && told.contains("Who is my dog?"));
+    assert!(stage.read("start-args").starts_with("exec"));
+    // The message stands there once.
+    assert_eq!(words(&desk, &id).len(), 4);
+}
+
+#[test]
 fn stop_ends_the_program_and_nothing_comes_after_it() {
     let stage = Stage::new();
     let desk = stage.desk();
@@ -326,6 +345,10 @@ fn stop_ends_the_program_and_nothing_comes_after_it() {
     until("is let go", || Arc::strong_count(&desk) == 1);
     assert_eq!(row(&desk, &id).state, State::Resting);
     assert_eq!(desk.stop(&id).unwrap().state, State::Resting);
+    stage.plays("answer");
+    desk.retry(&id, None).unwrap();
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    assert_eq!(words(&desk, &id), ["Wait", "Finished the request."]);
 }
 
 #[test]
@@ -458,6 +481,11 @@ fn every_way_to_fail_leaves_a_way_on() {
     let id = desk.send(stage.message("Hello")).unwrap().0.id;
     assert_eq!(settled(&desk, &id).state, State::Needs);
     assert_eq!(buttons(&desk, &id), [Action::SignIn, Action::Retry]);
+    stage.installed.lock().unwrap().clear();
+    desk.retry(&id, None).unwrap();
+    let left = settled(&desk, &id);
+    assert_eq!((left.state, &*left.line), (State::Needs, "Could not start"));
+    assert_eq!(buttons(&desk, &id), [Action::Retry]);
     let shown = serde_json::to_string(&items(&desk, &id)).unwrap();
     assert!(!shown.contains("example-private-address"));
 }

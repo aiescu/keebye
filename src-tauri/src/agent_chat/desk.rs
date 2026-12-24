@@ -33,6 +33,7 @@ const EMPTY: &str = "Write or say something first.";
 const LONG: &str = "This message is too long. Use up to 20,000 characters.";
 const BUSY: &str = "Kee is still working in this chat. Stop it first, or wait for its answer.";
 const TOO_MANY: &str = "Three chats are working already. Stop one, or wait until one is done.";
+const NOTHING_TO_REPEAT: &str = "There is no message in this chat to try again.";
 const NO_THREAD: &str = "Keebye could not start the work. Try again in a moment.";
 const NOT_READ: &str = "This chat could not be opened. Try again in a moment.";
 
@@ -613,6 +614,34 @@ impl Desk {
             self.publish_and_save(id);
         }
         Ok(row)
+    }
+
+    /// The last message again, with the other program when `works` names it.
+    pub fn retry(self: &Arc<Self>, id: &str, works: Option<Works>) -> Result<Row, String> {
+        let (other, at_limit) = self.open_chat(id, |chat, _| {
+            let asked = |item: &Item| matches!(item, Item::You { .. });
+            if !chat.log().items().iter().any(asked) {
+                return Err(NOTHING_TO_REPEAT.into());
+            }
+            let other = works.filter(|works| *works != chat.head.row.works);
+            Ok((other, chat.limit.is_some()))
+        })?;
+        let start = match other {
+            // Its own conversation has the message already.
+            None if at_limit => Start::GoOn,
+            _ => Start::Message,
+        };
+        self.begin(id, start, |inner, _| {
+            let chat = inner.find(id).ok_or(GONE)?;
+            if let Some(works) = other {
+                chat.head.row.works = works;
+                // The other program knows nothing of this conversation.
+                (chat.head.session, chat.head.told) = (None, None);
+            }
+            // The person has a hand in it again.
+            (chat.tries, chat.limit) = (Tries::default(), None);
+            Ok(())
+        })
     }
 
     /// Chats that work or wait, for whoever wants to end Keebye.
