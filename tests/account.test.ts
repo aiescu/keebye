@@ -349,9 +349,9 @@ test("the month is only there for someone who is signed in", async () => {
 });
 
 test.each<[string, Partial<InsightsStats>, string]>([
-  ["no dictation", { dictations_total: 0 }, "No dictations yet. Once there are some, you see here how much time you save and which apps you talk into."],
-  ["one", { dictations_total: 1 }, "1 dictation so far. With a few more, you see here how much time you save and which apps you talk into."],
-  ["nine", { dictations_total: 9 }, "9 dictations so far. With a few more, you see here how much time you save and which apps you talk into."],
+  ["no dictation", { dictations_total: 0 }, "No dictations yet|Once there are some, you see here how much time you save and which apps you talk into."],
+  ["one", { dictations_total: 1 }, "1 dictation so far|With a few more, you see here how much time you save and which apps you talk into."],
+  ["nine", { dictations_total: 9 }, "9 dictations so far|With a few more, you see here how much time you save and which apps you talk into."],
 ])("with %s the month is one kind line and the practice box, not a row of small numbers", async (_, more, line) => {
   replies.insights_stats = () => month([3], more);
   replies.history_stats = () => ({ recording_enabled: true, problem: null });
@@ -359,7 +359,7 @@ test.each<[string, Partial<InsightsStats>, string]>([
   account.render(ada, true); account.opened(); await settle();
   expect(el("account-month").hidden).toBe(false);
   expect(el("month-start").hidden).toBe(false);
-  expect(text("month-start-text")).toBe(line);
+  expect(`${text("month-start-count")}|${text("month-start-text")}`).toBe(line);
   expect(document.querySelector("#month-start [data-test-dictation]")!.textContent).toBe("Test dictation");
   for (const id of ["month-stats", "month-insights", "month-apps", "month-note"]) expect(el(id).hidden, id).toBe(true);
   // Nobody needs the shares of so few, so the history stays unread.

@@ -100,7 +100,8 @@ const only = (numbers: boolean) => {
 /** What the page says while there is little to count. */
 export function renderStart(dictations: number): void {
   only(false);
-  write(byId("month-start-text"), `${dictations ? `${plural(dictations, "dictation")} so far. With a few more` : "No dictations yet. Once there are some"}, you see here how much time you save and which apps you talk into.`);
+  write(byId("month-start-count"), dictations ? `${plural(dictations, "dictation")} so far` : "No dictations yet");
+  write(byId("month-start-text"), `${dictations ? "With a few more" : "Once there are some"}, you see here how much time you save and which apps you talk into.`);
 }
 
 /** What the page says about a month with enough dictations in it. */
