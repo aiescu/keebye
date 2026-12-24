@@ -31,7 +31,6 @@ import { wireAccount } from "./room-account";
 import { TaskPane } from "./task-pane";
 import { createTasks, DRAFT, type Job } from "./tasks";
 import { enter, leave as goBack, stay } from "./stage";
-import { readTalk } from "./talk-key";
 import { wireVoiceLine } from "./voice-line";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
@@ -74,7 +73,7 @@ let offer: Offer | null = null;
 let plan: { pane: Pane; panel: PlanPanel } | null = null;
 let closeMenu: (() => void) | null = null;
 const nobody: Agents = { claude: false, codex: false, blocked: null };
-const offered = (): Offer => offer ?? { agents: nobody, projects: [], talk: null };
+const offered = (): Offer => offer ?? { agents: nobody, projects: [] };
 /** A phone-sized window shows one terminal whatever was chosen. */
 const room = () => roomFor(window.innerWidth - besides(window.innerWidth), window.innerHeight);
 const atOnce = () => Math.min(shown || MOST, room());
@@ -204,7 +203,7 @@ function show(pane: Tile): void {
 /** The keyboard was on the last row, and nothing is left in the list. */
 const list = wireList(el("runs-list"), { open: run => { showList(false); openRun(run); }, lost: () => barStart().focus() });
 
-/** How the app says each run stands, by the key of its row. The notices beside the pill say the same. */
+/** How the app says each run stands, by the key of its row. The notices at the bottom of the screen say the same. */
 const news = new Map<string, News>();
 
 function hear(one: News): void {
@@ -610,12 +609,11 @@ function take(list: Terminal[]): void {
 function restoreLooks(): void { [shown = 0, before = 0] = lastLooks.map(n => Number(n) < tiles().length ? Number(n) : 0); }
 
 async function loadOffer(): Promise<void> {
-  const [agents, projects, talk] = await Promise.all([
+  const [agents, projects] = await Promise.all([
     calls.agents().catch(error => ({ ...nobody, blocked: uiError(error) })),
     calls.projects().catch(() => offered().projects),
-    readTalk(),
   ]);
-  offer = { agents, projects, talk };
+  offer = { agents, projects };
   await kee.load();
   drawBar();
   sheet.refresh();

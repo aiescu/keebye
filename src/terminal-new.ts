@@ -2,7 +2,6 @@
 // background, what, and how long it may go on. It remembers the last choices.
 
 import { deliberateReturn, preventHeldActivation } from "./activation";
-import type { Talk } from "./talk-key";
 import { calls, type Agents, type Project } from "./terminal-calls";
 import { el, showDialog, wireDialog, write } from "./terminal-dom";
 import { MOST } from "./terminal-layout";
@@ -36,11 +35,11 @@ function saveLast(last: Last): void {
   try { localStorage.setItem(LAST, JSON.stringify(last)); } catch { /* The next sheet starts plain. */ }
 }
 
-/** Remember what was picked on the start screen. What an agent may do is only chosen in the sheet. */
-export const remember = (picked: Partial<Pick<Last, "agent" | "folder">>): void => saveLast({ ...readLast(), ...picked });
+/** Remember what was opened from the first page. What an agent may do is only chosen in the sheet. */
+export const remember = (picked: Pick<Last, "agent">): void => saveLast({ ...readLast(), ...picked });
 
-/** What this computer has: agents, projects, the key to speak with, and why nothing may open. */
-export interface Offer { agents: Agents; projects: Project[]; talk: Talk | null }
+/** What this computer has: agents, projects, and why nothing may open. */
+export interface Offer { agents: Agents; projects: Project[] }
 
 export const installed = (offer: Offer, agent: Agent): boolean => agent === "shell" || offer.agents[agent];
 
