@@ -232,6 +232,18 @@ test("the scene of the agents stands still where one of them needs you and you a
   expect(stage().querySelector(".fs-pill[data-on] .fs-heard")!.textContent).toBeTruthy();
 });
 
+test("the picture of a draft that stays shows what was said beside where it landed", () => {
+  features.wireFeatures(report);
+  features.renderFeaturePlan(pro);
+  for (const factory_destination of ["chatgpt", "claude", "tasks"]) {
+    features.renderFeatures({ ...saved, factory_destination } as Settings);
+    el("feature-draft").click();
+    vi.advanceTimersByTime(LONGEST);
+    const said = stage().querySelector(".fs-below q[data-on]")!.textContent!;
+    expect(stage().querySelector(".fs-field p[data-on]")!.textContent, factory_destination).toBe(said + ".");
+  }
+});
+
 test("the bars of the pill move only while a scene plays", () => {
   const css = readFileSync("src/features.css", "utf8");
   for (const line of css.split("\n").filter(line => /animation/.test(line))) expect(line).toContain(".feature-stage[data-playing] ");

@@ -82,14 +82,14 @@ function draft(): string {
   const dest = settings?.factory_destination, keys = `${key("first", 1, 3)}<span>then</span>${key("second", 2, 3)}`;
   if (dest === "tasks" && !draftProblem()) {
     const codex = settings?.task_agent === "codex";
-    return beside(keys, pill(during(2, 3), "", CAPTIONS.task.title), `<span data-from="4">You press Start</span>`,
+    return beside(keys, pill(during(2, 3), "", CAPTIONS.task.title), `<q data-from="3">Sort the list by date</q>`,
       `<div class="fs-window-head">${app(codex ? "codex" : "claude-code")}<b>${codex ? "Codex" : "Claude Code"}</b></div>
-      <div class="fs-field"><p data-from="3">Return early when the cart is empty.</p></div><span class="fs-start" data-from="3">Start task</span>`);
+      <div class="fs-field"><p data-from="3">Sort the list by date.</p></div><span class="fs-start" data-from="3">Start task</span>`);
   }
   const claude = dest === "claude";
-  return beside(keys, pill(during(2, 3), "", app(claude ? "claude" : "chatgpt") + (claude ? CAPTIONS.claude : CAPTIONS.chatgpt).title), `<span data-from="4">You press Send</span>`,
+  return beside(keys, pill(during(2, 3), "", app(claude ? "claude" : "chatgpt") + (claude ? CAPTIONS.claude : CAPTIONS.chatgpt).title), `<q data-from="3">Plan three days in Lisbon</q>`,
     `<div class="fs-window-head">${app(claude ? "claude" : "chatgpt")}<b>${claude ? "Claude" : "ChatGPT"}</b></div>
-    <div class="fs-field"><p data-from="3">Turn my notes into a short update.</p><span class="fs-send" data-from="3"><i class="glyph g-arrow-forward"></i></span></div>`);
+    <div class="fs-field"><p data-from="3">Plan three days in Lisbon.</p><span class="fs-send" data-from="3"><i class="glyph g-arrow-forward"></i></span></div>`);
 }
 
 const scenes: Record<string, Scene> = {
@@ -112,7 +112,7 @@ const scenes: Record<string, Scene> = {
       ${pane("claude-code", "field-notes", chip("ready", "Finished"), "<b>> Check the links</b>\n<i>●</i> Two dead links in\n  setup.md")}
       </div>${pill(during(3), "Yes, rebuild it now")}`,
   },
-  "feature-draft": { beats: [500, 1000, 2700, 3300], draw: draft },
+  "feature-draft": { beats: [500, 1000, 2900], draw: draft },
   "feature-name": {
     beats: [700, 1500, 2500, 3900],
     draw: () => beside(`<b class="fs-word" data-from="1">Shivon</b><i class="glyph g-arrow-forward" data-from="1"></i><b class="fs-word" data-from="2">Siobhan</b>`,
