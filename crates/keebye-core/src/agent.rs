@@ -18,6 +18,7 @@ const SKILLS: &[&str] = &[
     include_str!("agent/code.md"),
     include_str!("agent/research.md"),
     include_str!("agent/summarize.md"),
+    include_str!("agent/organize.md"),
 ];
 
 /// What the agent is called until the person gives it another name.
@@ -435,6 +436,19 @@ mod tests {
                 "who does what by when",
                 "Add nothing and judge nothing.",
                 "Keep every \"not\"",
+            ],
+        );
+    }
+
+    #[test]
+    fn sorting_files_asks_first_and_loses_nothing() {
+        keeps(
+            "## Files and lists",
+            &[
+                "and ask for a yes",
+                "If you have no tool that moves files, say so first",
+                "call it moved",
+                "a folder \"To delete\", and the person deletes it",
             ],
         );
     }
