@@ -55,6 +55,7 @@
 .pass[data-tone="empty"] :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: var(--faint); }
 .account-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: -8px 2px 18px; }
 .account-foot .hint { margin: 0; }
+#account-checked { order: 1; flex-basis: 100%; }
 #account-offline[data-tone="warn"] { color: var(--amber); }
 #sign-out-ask { margin-left: auto; }
 #sign-out-answer { display: flex; align-items: flex-start; gap: 8px; margin: -8px 2px 18px; }

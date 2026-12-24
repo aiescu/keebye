@@ -106,7 +106,7 @@ export function passWords(plan: AccountPlan): PassWords {
   // A check that is due soon is more urgent, and `offlineWords` asks for it.
   const note = plan.answered !== false || plan.check === "soon" ? ""
     : plan.details_from_ms === null ? "Price and next date appear once Keebye reaches its server."
-    : `Keebye cannot reach its server. Price and date are from ${day(plan.details_from_ms)}.`;
+    : `Price and date are from ${day(plan.details_from_ms)}.`;
   if (plan.status === "ends") return say(date ? "Ends on" : "", date || "Ending soon", "Then you are on Free. Dictation stays.", note);
   if (plan.status === "trial") return say(date ? "First payment on" : "", date || "Trial", price, note);
   if (plan.plan === "lifetime") return say("", "No end date", price || "Paid once.", note);
