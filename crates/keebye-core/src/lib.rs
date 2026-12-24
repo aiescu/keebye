@@ -10,6 +10,7 @@ pub mod custom_hotkey;
 pub mod delivery;
 pub mod devtext;
 pub mod dictionary;
+pub mod excerpt;
 pub mod fidelity;
 pub mod gain;
 pub mod gesture;

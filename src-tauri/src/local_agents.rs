@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::LimitKind;
+use keebye_core::excerpt::{clip, first_line, shorten, shown_path};
 use keebye_core::questions::asks_for_input;
 use keebye_core::run_state::{self, Report, RunKind};
 use keebye_core::task_limit::{self, Limit, Tries};
@@ -175,15 +176,6 @@ pub enum Event {
         error: bool,
     },
     Nothing,
-}
-
-fn shorten(text: &str, max: usize) -> String {
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= max {
-        one_line
-    } else {
-        one_line.chars().take(max - 1).collect::<String>() + "…"
-    }
 }
 
 fn file_name(path: &str) -> &str {
@@ -414,19 +406,6 @@ impl Activity {
     }
 }
 
-/// `text` cut to at most `max` bytes on a character boundary, with "…" when
-/// it was cut. Line breaks are kept.
-fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut end = max.saturating_sub('…'.len_utf8());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
-}
-
 /// [`clip`] for a text that matters most at its end: the start is cut.
 fn clip_start(text: &str, max: usize) -> String {
     if text.len() <= max {
@@ -437,16 +416,6 @@ fn clip_start(text: &str, max: usize) -> String {
         start += 1;
     }
     format!("…{}", &text[start..])
-}
-
-/// A path as shown: relative to the job's folder when inside it.
-fn shown_path(path: &str, dir: &Path) -> String {
-    Path::new(path)
-        .strip_prefix(dir)
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| path.to_string())
 }
 
 /// `- old` / `+ new` lines for one replacement.
@@ -476,14 +445,6 @@ fn result_text(content: Option<&serde_json::Value>) -> String {
             .join("\n"),
         _ => String::new(),
     }
-}
-
-/// The first line with something on it, for a title.
-fn first_line(text: &str) -> &str {
-    text.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
 }
 
 /// A long text's detail: the whole text when the title could not hold it.
@@ -2192,9 +2153,6 @@ mod tests {
         let detail = lines[0].detail.as_deref().unwrap();
         assert!(detail.len() <= MAX_DETAIL);
         assert!(detail.ends_with('…'));
-        // A cut never splits a character.
-        assert_eq!(clip("ééé", 5), "é…");
-        assert_eq!(clip("abc", 5), "abc");
     }
 
     #[test]
