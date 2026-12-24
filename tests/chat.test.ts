@@ -813,7 +813,7 @@ test("at the limit the chat goes on after the reset only when somebody says so, 
   expect(chat.keepGoing).toBe(false);
   await click(named("Keep going after the reset"));
   expect(calls("agent_options")).toEqual([{ id: chat.id, access: "read", keepGoing: true }]);
-  expect(all(".note").pop()!.textContent).toBe("Claude Code reached its usage limit. Kee goes on at 12:01.Do not go on");
+  expect(all(".note").map(one => one.textContent)).toEqual(["Claude Code reached its usage limit. Kee goes on at 12:01.Do not go on", "Codex can go on with this chat on its own account.Continue with Codex"]);
   expect([$("#kee-send").hidden, $(".run[data-kind=chat]").dataset.state]).toEqual([false, "waiting"]);
   await click(named("Do not go on"));
   expect(calls("agent_options").pop()).toEqual({ id: chat.id, access: "read", keepGoing: false });
@@ -1146,10 +1146,10 @@ test("course: at the limit one lets the chat wait, and then not", async () => {
   expect(chatRow().dataset.state).toBe("resting");
   await click(named("Keep going after the reset"));
   const waits = "Claude Code reached its usage limit. Kee goes on at 17:47.";
-  expect([chatRow().dataset.state, told()]).toEqual(["waiting", [[text, ""], [other[0], ""], [waits, "Do not go on"]]]);
-  // The same words do not stand there twice.
+  expect([chatRow().dataset.state, told()]).toEqual(["waiting", [[waits, "Do not go on"], other]]);
+  // Nothing says any more that it goes on.
   await click(named("Do not go on"));
-  expect([chatRow().dataset.state, told()]).toEqual(["resting", [[waits, ""], [text, "Keep going after the reset"], other]]);
+  expect([chatRow().dataset.state, told()]).toEqual(["resting", [[text, "Keep going after the reset"], other]]);
   expect(course.over).toBe(true);
 });
 

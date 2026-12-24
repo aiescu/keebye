@@ -76,6 +76,10 @@ pub struct Who<'a> {
 /// The turn is over. `next` says what happens at a limit, where the person
 /// wants to wait for its reset.
 pub fn after(log: &mut Log, end: &End, next: Option<Next>, who: Who, now: &Moment) -> Standing {
+    if matches!(end, End::Limit(_)) {
+        // One began to wait, or called it off.
+        log.take_back_limit();
+    }
     log.stops();
     let agent = who.works.label();
     let mut problem = |text: &str, action| log.note(Tone::Problem, text, action);
@@ -154,31 +158,33 @@ fn at_limit(log: &mut Log, limit: &Limit, next: Option<Next>, who: Who, now: &Mo
         _ => None,
     };
     let mut text = explain(limit, reason, agent);
-    if let Some(Next::WaitUntil(until)) = next {
+    let line = if let Some(Next::WaitUntil(until)) = next {
         let on = format!(" {} goes on {}.", who.name, at(until));
         text.push_str(&on);
         // The way to call it off.
         log.note(Tone::Info, &text, Some(Action::KeepGoing));
-        return Standing::new(State::Limit, &format!("Goes on {}", at(until)));
-    }
-    if let Some(reset) = limit.resets_at {
-        text.push_str(&format!(" It resets {}.", at(reset)));
-    }
-    // Only where waiting would lead somewhere.
-    let helps = || {
-        matches!(
-            Tries::default().next(limit, now.unix, false),
-            Next::WaitUntil(_)
-        )
+        format!("Goes on {}", at(until))
+    } else {
+        if let Some(reset) = limit.resets_at {
+            text.push_str(&format!(" It resets {}.", at(reset)));
+        }
+        // Only where waiting would lead somewhere.
+        let helps = || {
+            matches!(
+                Tries::default().next(limit, now.unix, false),
+                Next::WaitUntil(_)
+            )
+        };
+        let wait = (next.is_none() && helps()).then_some(Action::KeepGoing);
+        log.note(Tone::Problem, &text, wait);
+        format!("{agent} is at its usage limit")
     };
-    let wait = (next.is_none() && helps()).then_some(Action::KeepGoing);
-    log.note(Tone::Problem, &text, wait);
     if who.other {
         let other = who.works.other().label();
         let text = format!("{other} can go on with this chat on its own account.");
         log.note(Tone::Info, &text, Some(Action::OtherAgent));
     }
-    Standing::new(State::Limit, &format!("{agent} is at its usage limit"))
+    Standing::new(State::Limit, &line)
 }
 
 /// The person pressed Stop.
@@ -323,7 +329,12 @@ mod tests {
         let stands = after(&mut log, &End::Limit(limit.clone()), next, WHO, &now());
         assert_eq!(stands, standing(State::Limit, "Goes on at 12:01"));
         let text = "Claude Code reached its usage limit. Kee goes on at 12:01.";
-        assert_eq!(notes(&log), [(text, Some(Action::KeepGoing))]);
+        let other = "Codex can go on with this chat on its own account.";
+        let waits = [
+            (text, Some(Action::KeepGoing)),
+            (other, Some(Action::OtherAgent)),
+        ];
+        assert_eq!(notes(&log), waits);
         // That can be called off for as long as it waits.
         for ends in [
             |log: &mut Log| stopped(log, "Kee"),
@@ -350,6 +361,37 @@ mod tests {
             let text = "Claude Code reached its spending limit. Waiting does not help.";
             assert_eq!(notes(&log), [(text, None)]);
         }
+    }
+
+    #[test]
+    fn what_is_said_of_a_limit_takes_the_place_of_what_was_said_before() {
+        let limit = End::Limit(Limit {
+            kind: LimitKind::Account,
+            resets_at: Some(now().unix + 3_600),
+        });
+        let waits = Some(Next::WaitUntil(now().unix + 3_660));
+        let mut log = asked();
+        after(&mut log, &limit, None, WHO, &now());
+        let at_first = log.items().to_vec();
+        after(&mut log, &limit, waits, WHO, &now());
+        let said = notes(&log);
+        assert!(said[0].0.ends_with("Kee goes on at 12:01."));
+        assert_eq!(said.len(), 2);
+        // Called off, nothing says any more that it goes on.
+        log.take_changed();
+        after(&mut log, &limit, None, WHO, &now());
+        assert_eq!(log.items(), at_first);
+        // The page replaces what has the same number.
+        assert_eq!(log.take_changed(), at_first[1..]);
+
+        // Once it went on, the wait is a part of what happened.
+        after(&mut log, &limit, waits, WHO, &now());
+        log.retire_actions();
+        log.think();
+        after(&mut log, &limit, None, WHO, &now());
+        let said: Vec<_> = notes(&log).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(said.len(), 4);
+        assert!(said[0].ends_with("Kee goes on at 12:01."));
     }
 
     #[test]

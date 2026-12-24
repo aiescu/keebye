@@ -678,24 +678,17 @@
       "payload": {
         "items": [
           {
-            "action": null,
+            "action": "keepGoing",
             "kind": "note",
             "seq": 2,
-            "text": "Claude Code reached its usage limit. It resets at 17:46.",
-            "tone": "problem"
-          },
-          {
-            "action": null,
-            "kind": "note",
-            "seq": 3,
-            "text": "Codex can go on with this chat on its own account.",
+            "text": "Claude Code reached its usage limit. Kee goes on at 17:47.",
             "tone": "info"
           },
           {
-            "action": "keepGoing",
+            "action": "otherAgent",
             "kind": "note",
-            "seq": 4,
-            "text": "Claude Code reached its usage limit. Kee goes on at 17:47.",
+            "seq": 3,
+            "text": "Codex can go on with this chat on its own account.",
             "tone": "info"
           }
         ],
@@ -760,24 +753,17 @@
             "text": "Read all of it"
           },
           {
-            "action": null,
+            "action": "keepGoing",
             "kind": "note",
             "seq": 2,
-            "text": "Claude Code reached its usage limit. It resets at 17:46.",
-            "tone": "problem"
-          },
-          {
-            "action": null,
-            "kind": "note",
-            "seq": 3,
-            "text": "Codex can go on with this chat on its own account.",
+            "text": "Claude Code reached its usage limit. Kee goes on at 17:47.",
             "tone": "info"
           },
           {
-            "action": "keepGoing",
+            "action": "otherAgent",
             "kind": "note",
-            "seq": 4,
-            "text": "Claude Code reached its usage limit. Kee goes on at 17:47.",
+            "seq": 3,
+            "text": "Codex can go on with this chat on its own account.",
             "tone": "info"
           }
         ],
@@ -807,23 +793,16 @@
       "payload": {
         "items": [
           {
-            "action": null,
-            "kind": "note",
-            "seq": 4,
-            "text": "Claude Code reached its usage limit. Kee goes on at 17:47.",
-            "tone": "info"
-          },
-          {
             "action": "keepGoing",
             "kind": "note",
-            "seq": 5,
+            "seq": 2,
             "text": "Claude Code reached its usage limit. It resets at 17:46.",
             "tone": "problem"
           },
           {
             "action": "otherAgent",
             "kind": "note",
-            "seq": 6,
+            "seq": 3,
             "text": "Codex can go on with this chat on its own account.",
             "tone": "info"
           }
@@ -889,37 +868,16 @@
             "text": "Read all of it"
           },
           {
-            "action": null,
+            "action": "keepGoing",
             "kind": "note",
             "seq": 2,
             "text": "Claude Code reached its usage limit. It resets at 17:46.",
             "tone": "problem"
           },
           {
-            "action": null,
-            "kind": "note",
-            "seq": 3,
-            "text": "Codex can go on with this chat on its own account.",
-            "tone": "info"
-          },
-          {
-            "action": null,
-            "kind": "note",
-            "seq": 4,
-            "text": "Claude Code reached its usage limit. Kee goes on at 17:47.",
-            "tone": "info"
-          },
-          {
-            "action": "keepGoing",
-            "kind": "note",
-            "seq": 5,
-            "text": "Claude Code reached its usage limit. It resets at 17:46.",
-            "tone": "problem"
-          },
-          {
             "action": "otherAgent",
             "kind": "note",
-            "seq": 6,
+            "seq": 3,
             "text": "Codex can go on with this chat on its own account.",
             "tone": "info"
           }

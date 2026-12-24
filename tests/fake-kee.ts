@@ -2,7 +2,7 @@
 // is told with `does`. For tests and for pictures of the page. It says what the
 // app says: `fake-kee.test.ts` compares it with the courses of the app itself.
 
-import type { AgentSetup, Chat, ChatItem, ChatRow, Message } from "../src/chat-calls";
+import type { AgentSetup, Chat, ChatItem, ChatRow, Message, Note } from "../src/chat-calls";
 import type { Project } from "../src/terminal-calls";
 
 type NewItem = ChatItem extends infer One ? One extends ChatItem ? Omit<One, "seq" | "at"> & { seq?: number; at?: string } : never : never;
@@ -91,10 +91,13 @@ export class FakeKee {
     const chat = this.get(id), names = { claude: "Claude Code", codex: "Codex" }, other = chat.works === "claude" ? "codex" : "claude";
     const until = new Date(this.now() + 3 * 3600_000), later = new Date(until.getTime() + 60_000), text = `${names[chat.works]} reached its usage limit. `;
     const clock = (at: Date) => `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+    // What was said of the limit before makes room, like `take_back_limit`.
+    while (["keepGoing", "otherAgent"].includes((chat.items.at(-1) as Partial<Note> | undefined)?.action ?? "")) chat.items.pop();
     this.retire(chat);
-    if (chat.keepGoing) return this.does(id, [{ kind: "note", tone: "info", text: `${text}${this.setup.name} goes on at ${clock(later)}.`, action: "keepGoing" }], { state: "limit", line: "Goes on at " + clock(later), retryAt: later.toISOString() });
-    this.does(id, [{ kind: "note", tone: "problem", text: `${text}It resets at ${clock(until)}.`, action: "keepGoing" },
-      ...(this.setup.found.includes(other) ? [{ kind: "note", tone: "info", text: `${names[other]} can go on with this chat on its own account.`, action: "otherAgent" } as const] : [])], { state: "limit", line: names[chat.works] + " is at its usage limit", retryAt: null });
+    const waits = chat.keepGoing;
+    this.does(id, [waits ? { kind: "note", tone: "info", text: `${text}${this.setup.name} goes on at ${clock(later)}.`, action: "keepGoing" } : { kind: "note", tone: "problem", text: `${text}It resets at ${clock(until)}.`, action: "keepGoing" },
+      ...(this.setup.found.includes(other) ? [{ kind: "note", tone: "info", text: `${names[other]} can go on with this chat on its own account.`, action: "otherAgent" } as const] : [])],
+    waits ? { state: "limit", line: "Goes on at " + clock(later), retryAt: later.toISOString() } : { state: "limit", line: names[chat.works] + " is at its usage limit", retryAt: null });
   }
 
   /** The buttons of earlier notes go away, their words stay. */

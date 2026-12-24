@@ -367,6 +367,23 @@ impl Log {
         }
     }
 
+    /// Makes room at the end for what is to be said of a usage limit now. It
+    /// gets the numbers of what was said before, so the page replaces that.
+    pub fn take_back_limit(&mut self) {
+        let of_limit = |item: &Item| {
+            matches!(
+                item,
+                Item::Note {
+                    action: Some(Action::KeepGoing | Action::OtherAgent),
+                    ..
+                }
+            )
+        };
+        while self.items.last().is_some_and(of_limit) {
+            self.items.pop();
+        }
+    }
+
     /// Adds what `item` makes of its number, which it returns.
     fn add(&mut self, item: impl FnOnce(u32) -> Item) -> u32 {
         self.answer_ends();

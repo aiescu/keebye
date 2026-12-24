@@ -115,9 +115,9 @@ test("at the limit one says once that it may go on, sees when, and can take it b
   expect($(".note button").textContent).toBe("Keep going after the reset");
   $(".note button").click();
   expect(act.mock.calls).toEqual([["keepGoing"]]);
-  const waits = [you(1), note(2, "Claude Code is at its limit until 3:00 PM.", null), note(3, "Claude Code is at its limit. Kee goes on at 3:01 PM.", "keepGoing")];
+  const waits = [you(1), note(2, "Claude Code is at its limit. Kee goes on at 3:01 PM.", "keepGoing")];
   thread.draw(chat(waits, { state: "limit", keepGoing: true, retryAt: new Date(START + 3_600_000).toISOString() }), "Kee");
-  expect(all(".note").map(one => one.textContent)).toEqual(["Claude Code is at its limit until 3:00 PM.", "Claude Code is at its limit. Kee goes on at 3:01 PM.Do not go on"]);
+  expect(all(".note").map(one => one.textContent)).toEqual(["Claude Code is at its limit. Kee goes on at 3:01 PM.Do not go on"]);
 });
 
 test("the time of the work counts while it lasts", () => {

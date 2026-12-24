@@ -406,7 +406,7 @@ fn a_chat_at_its_limit_waits_only_when_the_person_wants_it() {
         .retry_at
         .is_some_and(|at| at.starts_with("2030-03-17")));
     assert_eq!(desk.at_work(), 1);
-    assert_eq!(buttons(&desk, &id), [Action::KeepGoing]);
+    assert_eq!(buttons(&desk, &id), [Action::KeepGoing, Action::OtherAgent]);
     // It can be called off, and wanted again.
     let off = desk.options(&id, Access::Read, false, Ok(())).unwrap();
     assert_eq!((off.retry_at, desk.at_work()), (None, 0));
@@ -480,6 +480,26 @@ fn a_message_during_the_wait_is_sent_right_away() {
         .unwrap();
     assert_eq!(settled(&desk, &id).state, State::Ready);
     assert_eq!(stage.read("resume-stdin"), "Only the first page");
+}
+
+#[test]
+fn the_other_agent_can_take_over_a_chat_that_waits() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    stage.plays("limit-once");
+    let message = Message {
+        keep_going: true,
+        ..stage.message("Read all of it")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    let now = desk.retry(&id, Some(Works::Codex)).unwrap();
+    assert_eq!((now.works, now.retry_at), (Works::Codex, None));
+    assert_eq!(settled(&desk, &id).state, State::Ready);
+    // The wait is over, too.
+    stage.time_passes();
+    assert_eq!(desk.at_work(), 0);
+    assert_eq!(stage.read("visits").lines().count(), 2);
 }
 
 #[test]
