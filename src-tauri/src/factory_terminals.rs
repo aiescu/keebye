@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use keebye_core::autonomy::{Agent, Phase, Plan, Verdict, CONTINUE};
 use keebye_core::chat::Works;
-use keebye_core::crew::CrewId;
 use keebye_core::delivery;
 use keebye_core::owner::Account;
 use keebye_core::run_limits::{Limits, Work};
@@ -81,9 +80,6 @@ pub struct Draft {
 pub struct Terminal {
     pub id: String,
     pub agent: Agent,
-    /// Whose part of the crew the agent plays, and what the person calls it.
-    pub crew: Option<CrewId>,
-    pub name: Option<String>,
     /// The program's own title, or "".
     pub title: String,
     /// The folder's path.
@@ -135,7 +131,6 @@ pub struct OpenRequest {
     /// only a shell may open.
     pub project: String,
     pub access: Access,
-    pub crew: Option<CrewId>,
     pub plan: Option<Plan>,
     pub limits: Option<Limits>,
     pub prompt: Option<String>,
@@ -693,24 +688,18 @@ pub async fn terminals_open(
     if request.prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT) {
         return Err(TOO_LONG.into());
     }
-    let access = match request.crew {
-        Some(id) => factory_runs::access(id, request.agent, request.access)?,
-        None => request.access,
-    };
     let plan = checked(request.agent, request.plan.unwrap_or_default())?;
     let terminals = terminals(&app).clone();
     away(move || {
         let launch = Launch {
             agent: request.agent,
-            access,
+            access: request.access,
             place: place(scope, request.agent, &request.project)?,
-            crew: member(&app, request.crew),
             resume: Mutex::default(),
         };
         let about = About {
             agent: request.agent,
-            access,
-            crew: request.crew,
+            access: request.access,
             project: launch.place.dir().to_string_lossy().into_owned(),
             project_name: launch.place.name(),
         };
@@ -752,13 +741,11 @@ pub async fn agent_sign_in(
             },
             access: Access::Read,
             place: Place::Own(crate::agent_chat::own_folder()?),
-            crew: None,
             resume: Mutex::default(),
         };
         let about = About {
             agent: launch.agent,
             access: launch.access,
-            crew: None,
             project: String::new(),
             project_name: launch.place.name(),
         };
@@ -768,15 +755,10 @@ pub async fn agent_sign_in(
     .await
 }
 
-fn member(app: &AppHandle, id: Option<CrewId>) -> Option<launch::FindMember> {
-    let app = app.clone();
-    id.map(|id| Box::new(move || factory_runs::own_member(&app, id)) as launch::FindMember)
-}
-
 /// Opens a run of an earlier Keebye again, the way [`Record::next`] says.
 pub(crate) async fn go_on(
     app: AppHandle,
-    mut run: Record,
+    run: Record,
     cols: u16,
     rows: u16,
     owner: Account,
@@ -788,15 +770,11 @@ pub(crate) async fn go_on(
             Next::Fresh(_) => None,
             Next::Blocked(why) => return Err(why),
         };
-        if let Some(id) = run.crew {
-            run.access = factory_runs::access(id, run.agent, run.access)?;
-        }
         let same = conversation.is_some();
         let launch = Launch {
             agent: run.agent,
             access: run.access,
             place: Place::Project(picker::reopen(Path::new(&run.project))?),
-            crew: member(&app, run.crew),
             resume: Mutex::new(conversation),
         };
         let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));

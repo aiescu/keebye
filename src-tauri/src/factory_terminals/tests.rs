@@ -1,7 +1,6 @@
 //! The list of terminals with real programs in it: small shell scripts that
 //! stand in for shells and agents.
 use super::*;
-use crate::factory_runs::instructions::Paper;
 use keebye_core::autonomy::{Repeat, Stop, CONTINUE};
 use keebye_core::delivery::Delivery;
 use keebye_core::owner::Account;
@@ -131,9 +130,7 @@ fn script(code: &str) -> Prepare {
         command.cwd(std::env::temp_dir());
         Ok(launch::Ready {
             command,
-            name: None,
             paste: prompt.map(keys::prompt),
-            paper: None,
             conversation: Some(CONVERSATION.into()),
         })
     })
@@ -143,7 +140,6 @@ fn about(agent: Agent) -> About {
     About {
         agent,
         access: Access::Ask,
-        crew: None,
         project: "/somewhere".into(),
         project_name: "somewhere".into(),
     }
@@ -404,40 +400,6 @@ fn a_restart_keeps_the_terminal_and_goes_on_counting() {
     assert!(attached.seq > before);
     // Nothing of the old program is drawn again.
     assert_eq!(attached.data, "hello\r\n");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn instructions_lie_on_the_disk_only_while_the_agent_runs() {
-    let desk = Desk::new();
-    let paths = Arc::new(Mutex::new(Vec::new()));
-    let given = paths.clone();
-    let prepare: Prepare = Box::new(move |_| {
-        let paper = Paper::write("Look closely.").unwrap();
-        given.lock().unwrap().push(paper.path().to_owned());
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.args(["-c", "cat \"$0\"; read line"]);
-        command.arg(paper.path());
-        Ok(launch::Ready {
-            command,
-            name: None,
-            paste: None,
-            paper: Some(paper),
-            conversation: None,
-        })
-    });
-    let id = desk.open_with(Agent::Claude, prepare, None).unwrap();
-    let path = |start: usize| paths.lock().unwrap()[start].clone();
-    desk.until_text(&id, "Look closely.");
-    assert!(path(0).exists());
-    desk.live(&id).input("\r".into()).unwrap();
-    desk.until_ended(&id);
-    assert!(!path(0).exists());
-    // A new start gets its own.
-    desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
-    assert!(path(1).exists());
-    desk.terminals.close(&id).unwrap();
-    desk.until("removal", &id, |_| !path(1).exists());
 }
 
 #[test]
@@ -1536,7 +1498,7 @@ fn limits_from_the_page_are_checked() {
 
 /// The page of today leaves out what it does not know.
 #[test]
-fn a_request_to_open_can_name_a_member_a_plan_and_limits() {
+fn a_request_to_open_can_name_a_plan_and_limits() {
     let read = |more: serde_json::Value| {
         let mut request = serde_json::json!({
             "agent": "claude", "project": "p", "access": "ask", "cols": 80, "rows": 24
@@ -1546,13 +1508,11 @@ fn a_request_to_open_can_name_a_member_a_plan_and_limits() {
         serde_json::from_value::<OpenRequest>(request).unwrap()
     };
     let plain = read(serde_json::json!({}));
-    assert!(plain.crew.is_none() && plain.plan.is_none() && plain.limits.is_none());
+    assert!(plain.plan.is_none() && plain.limits.is_none());
     let full = read(serde_json::json!({
-        "crew": "reader",
         "plan": { "keepGoing": true, "repeat": null },
         "limits": { "hours": 4, "check": "npm test", "tellAgent": true }
     }));
-    assert_eq!(full.crew, Some(CrewId::Reader));
     assert_eq!(full.plan, Some(keep_going()));
     let limits = full.limits.unwrap();
     assert_eq!((limits.hours, limits.rounds), (Some(4), None));
@@ -1575,8 +1535,6 @@ fn the_page_reads_the_names_of_the_contract() {
     let mut expected = [
         "id",
         "agent",
-        "crew",
-        "name",
         "title",
         "project",
         "projectName",
@@ -2695,28 +2653,6 @@ fn a_terminal_tells_its_own_person_how_the_agent_stands() {
     assert_eq!(stood(&desk), asks);
     desk.terminals.close(&id).unwrap();
     assert_eq!(stood(&desk), None);
-}
-
-#[test]
-fn a_crew_member_stands_there_under_its_own_name() {
-    let desk = Desk::new();
-    let about = About {
-        crew: Some(CrewId::Reader),
-        ..about(Agent::Claude)
-    };
-    let prepare: Prepare = Box::new(|prompt| {
-        Ok(launch::Ready {
-            name: Some("Checks my work".into()),
-            ..script(ECHO)(prompt)?
-        })
-    });
-    let size = pty::size(80, 24);
-    let opened = desk.terminals.open(about, prepare, None, size, ana());
-    assert_eq!(opened.unwrap().name.as_deref(), Some("Checks my work"));
-    desk.look(Duration::ZERO);
-    let stood = desk.notes.stood.lock().unwrap();
-    let report = serde_json::to_value(stood.last().unwrap()).unwrap();
-    assert_eq!(report["name"], "Checks my work");
 }
 
 #[test]

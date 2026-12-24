@@ -72,9 +72,6 @@ impl CrewMember {
 #[serde(rename_all = "camelCase")]
 pub struct OpenRun {
     pub id: String,
-    pub crew: Option<CrewId>,
-    /// Of the crew member, the person's own name first.
-    pub name: Option<String>,
     pub agent: Agent,
     pub access: Access,
     pub project: String,
@@ -96,7 +93,7 @@ pub struct OpenRun {
 }
 
 impl OpenRun {
-    fn new(record: Record, name: Option<String>, here: Here) -> Self {
+    fn new(record: Record, here: Here) -> Self {
         let (next, why) = match record.next(here) {
             Next::Resume(_) => ("resume", None),
             Next::Fresh(why) => ("fresh", Some(why)),
@@ -105,8 +102,6 @@ impl OpenRun {
         Self {
             goes_on: next == "resume" && record.goes_on(),
             id: record.id,
-            crew: record.crew,
-            name,
             agent: record.agent,
             access: record.access,
             project: record.project,
@@ -170,41 +165,6 @@ fn own(app: &AppHandle, id: CrewId) -> OwnCrew {
     let found = account(app).zip(db(app));
     let own = found.and_then(|(account, db)| db.own_crew(&account, id).ok());
     own.unwrap_or_default()
-}
-
-/// A crew member as the person wants it.
-pub(crate) struct OwnMember {
-    pub name: String,
-    /// Everything its agent is told, with the person's notes.
-    pub text: String,
-}
-
-/// The member for the account that is signed in.
-pub(crate) fn own_member(app: &AppHandle, id: CrewId) -> OwnMember {
-    let (own, member) = (own(app, id), crew::member(id));
-    let name = Some(own.name).filter(|name| !name.is_empty());
-    OwnMember {
-        name: name.unwrap_or_else(|| member.name.into()),
-        text: member.text(&own.note),
-    }
-}
-
-/// What a member's agent may do, or why this one cannot do its work.
-pub(crate) fn access(id: CrewId, agent: Agent, wanted: Access) -> Result<Access, String> {
-    let member = crew::member(id);
-    if member.agents.is_empty() {
-        return Err(format!(
-            "The {} is a part of Keebye. It needs no terminal.",
-            member.name
-        ));
-    }
-    if !member.agents.contains(&agent) {
-        return Err(format!(
-            "The {} does not work with this agent.",
-            member.name
-        ));
-    }
-    Ok(member.access(wanted))
 }
 
 /// The person's words as they are kept, or what is wrong with them.
@@ -298,9 +258,8 @@ pub async fn runs_open(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Op
     let look = move || {
         let runs = closed(runs, &crate::factory_terminals::open_ids());
         let view = |run: Record| {
-            let name = run.crew.map(|id| own_member(&app, id).name);
             let here = here(&run);
-            OpenRun::new(run, name, here)
+            OpenRun::new(run, here)
         };
         runs.into_iter().map(view).collect()
     };
@@ -423,43 +382,26 @@ mod tests {
     }
 
     #[test]
-    fn whoever_only_reads_never_gets_more_access() {
-        for agent in [Agent::Claude, Agent::Codex] {
-            let reads = access(CrewId::Reader, agent, Access::Auto);
-            assert_eq!(reads, Ok(Access::Read));
-            for wanted in [Access::Ask, Access::Auto] {
-                assert_eq!(access(CrewId::Writer, agent, wanted), Ok(wanted));
-            }
-        }
-        assert!(access(CrewId::Reader, Agent::Shell, Access::Ask).is_err());
-        let lookout = access(CrewId::Lookout, Agent::Claude, Access::Ask);
-        assert_eq!(
-            lookout,
-            Err("The Lookout is a part of Keebye. It needs no terminal.".into())
-        );
-    }
-
-    #[test]
     fn an_open_run_says_what_continue_will_do() {
         let ready = Here {
             folder: true,
             program: true,
         };
-        let run = OpenRun::new(record("a"), None, ready);
+        let run = OpenRun::new(record("a"), ready);
         assert_eq!((run.next, run.why, run.goes_on), ("resume", None, true));
         // A new conversation has nothing to go on with.
         let unknown = Record {
             conversation: None,
             ..record("a")
         };
-        let run = OpenRun::new(unknown, Some("Owl".into()), ready);
+        let run = OpenRun::new(unknown, ready);
         assert_eq!((run.next, run.goes_on), ("fresh", false));
         assert!(run.why.is_some());
         let gone = Here {
             folder: false,
             ..ready
         };
-        let run = OpenRun::new(record("a"), None, gone);
+        let run = OpenRun::new(record("a"), gone);
         assert_eq!((run.next, run.goes_on), ("blocked", false));
         let json = serde_json::to_value(&run).unwrap();
         for field in ["projectName", "openedAt", "lastAt", "goesOn", "log"] {

@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::{Act, Agent, Autonomy, Phase, Plan, Seen, Stop, Verdict, CONTINUE};
-use keebye_core::crew::CrewId;
 use keebye_core::delivery::{Delivery, Outcome};
 use keebye_core::owner::{may_read, Account, Standing};
 use keebye_core::run_limits::{self, Work};
@@ -27,7 +26,6 @@ use super::pty::{Message, Pty, Watch, ENDED};
 use super::run::{self, Run};
 use super::{Access, Attached, Draft, Event, LogEntry, Terminal};
 use crate::factory_runs::check::{self, Ticket};
-use crate::factory_runs::instructions::Paper;
 
 /// Between two looks at a screen.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -92,7 +90,6 @@ pub(super) type Prepare = Box<dyn Fn(Option<&str>) -> Result<Ready, String> + Se
 pub(super) struct About {
     pub agent: Agent,
     pub access: Access,
-    pub crew: Option<CrewId>,
     pub project: String,
     pub project_name: String,
 }
@@ -113,10 +110,6 @@ struct State {
     pty: Option<Arc<Pty>>,
     /// The last output event before the latest start.
     seq_before: u64,
-    /// What the person who started it calls this member of the crew.
-    name: Option<String>,
-    /// The instructions that the program reads.
-    paper: Option<Paper>,
     /// Counts the starts, so that late news of an earlier program is ignored.
     run: u32,
     running: bool,
@@ -208,8 +201,6 @@ impl State {
         Self {
             pty: None,
             seq_before: 0,
-            name: None,
-            paper: None,
             run: 0,
             running: false,
             closed: false,
@@ -493,7 +484,7 @@ impl State {
         let run = &self.kept;
         let record = Record {
             id: live.id.clone(),
-            crew: about.crew,
+            crew: None,
             agent: about.agent,
             access: about.access,
             project: about.project.clone(),
@@ -938,7 +929,6 @@ impl Live {
         let about = About {
             agent: run.agent,
             access: run.access,
-            crew: run.crew,
             project: run.project,
             project_name: run.project_name,
         };
@@ -982,8 +972,6 @@ impl Live {
                 return Err(STILL_RUNNING.into());
             }
             let old = state.begin(self.about.agent, size, ready.paste, owner.clone());
-            state.name = ready.name;
-            state.paper = ready.paper;
             state.kept.begin(ready.conversation);
             // "Continue" is nothing another agent could go on with.
             let own = |text: &String| !text.is_empty() && text != CONTINUE;
@@ -1010,7 +998,6 @@ impl Live {
             Ok(pty) => pty,
             Err(problem) => {
                 state.running = false;
-                state.paper = None;
                 state.give_up();
                 state.autonomy.closed();
                 return Err(problem);
@@ -1182,8 +1169,6 @@ impl Live {
         Terminal {
             id: self.id.clone(),
             agent: self.about.agent,
-            crew: self.about.crew,
-            name: state.name.clone(),
             title: state.title.clone(),
             project: self.about.project.clone(),
             project_name: self.about.project_name.clone(),
@@ -1429,10 +1414,7 @@ impl Live {
         let report = Report {
             id: self.id.clone(),
             kind: RunKind::Terminal,
-            name: state
-                .name
-                .clone()
-                .unwrap_or_else(|| name(about.agent).into()),
+            name: name(about.agent).into(),
             project: about.project_name.clone(),
             state: standing.state,
             line: run_state::line(&standing, &look, &state.title),
@@ -1576,7 +1558,6 @@ impl Live {
             return;
         }
         state.running = false;
-        state.paper = None;
         state.exit_code = code;
         state.give_up();
         state.stop_check();
