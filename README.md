@@ -192,7 +192,7 @@ The default model runs on the CPU and needs about 671 MB of disk. See [model dow
 <details>
 <summary><b>Why do I need to sign in?</b></summary>
 
-The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager together with your plan, its price and its next date. No dictation text or audio is sent with it. **Account** shows what you have and until when, and **Manage plan** opens your billing page on the website.
+The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager together with your plan, its price and its next date. No dictation text or audio is sent with it. **Account** shows what you have and until when, what you dictated in the last 30 days and what is saved on this computer. **Manage plan** opens your billing page on the website.
 </details>
 
 ## Build from source
