@@ -26,7 +26,7 @@ button.kee-link:hover:not(:disabled) { border: 0; background: none; text-decorat
 
 /* While Kee cannot work yet, or somebody has to choose first. */
 .kee:is([data-view="none"], [data-view="blocked"]) .kee-foot { padding: 0; }
-.kee-solve { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; max-width: var(--column); margin-top: 26px; }
+.kee-solve { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 button.kee-key { min-height: 38px; padding: 4px 18px; border: 0; border-radius: 10px; background: var(--sky-key); color: var(--sky-key-ink); font-size: 13.5px; font-weight: 600; }
 button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
 .kee-solve button.quiet { color: var(--sky-text); font-size: 13px; }
