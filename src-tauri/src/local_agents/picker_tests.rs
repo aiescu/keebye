@@ -458,6 +458,16 @@ fn a_folder_of_an_earlier_chat_needs_no_second_choice() {
     assert_eq!(folder(&papers, &earlier), Ok((papers.clone(), false)));
     assert_eq!(folder(&gone, &earlier), Err(MISSING.into()));
     assert_eq!(folder(&home, &earlier), Err(HOME.into()));
+    // A terminal opens there too, where it has Git.
+    let site = sandbox.root.join("site");
+    init(&site);
+    let terminal = |wanted: &str| {
+        let earlier = [papers.clone(), text(&site)];
+        picker::folder_in(Kind::Checkout, who, wanted, discovered(), &earlier)
+    };
+    assert_eq!(terminal(&text(&site)).unwrap().dir(), site);
+    let refused = terminal(&papers).err();
+    assert_eq!(refused.as_deref(), Some(picker::NEEDS_GIT));
     // Without such a chat it is a path that a page made up.
     assert!(folder(&papers, &[]).is_err());
     // Chosen again, it is still one folder, also for a page with the old list.

@@ -238,6 +238,11 @@ fn desk(app: &AppHandle) -> Arc<Desk> {
     DESK.get_or_init(|| Desk::new(App(app.clone()))).clone()
 }
 
+/// Where the chats of the person work, for a terminal beside them.
+pub(crate) fn folders(app: &AppHandle) -> Vec<String> {
+    desk(app).folders().unwrap_or_default()
+}
+
 /// Called on sign-out and whenever the session is another one. The chats stay in
 /// the database for the next time.
 pub(crate) fn leave() {
@@ -468,7 +473,8 @@ pub async fn agent_send(
             message.works = works(desk.own()?.works, &found).unwrap_or(first);
             let project = project.filter(|project| !project.is_empty());
             let earlier = desk.folders()?;
-            let folder = project.map(|project| picker::any_folder(scope, &project, &earlier));
+            let folder =
+                project.map(|project| picker::folder(Kind::Any, scope, &project, &earlier));
             message.project = folder.transpose()?.map(|folder| {
                 let path = folder.dir().to_string_lossy().into_owned();
                 Folder {

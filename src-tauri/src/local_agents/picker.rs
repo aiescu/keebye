@@ -366,15 +366,15 @@ impl Folder {
     }
 }
 
-/// `wanted` is the ID or the path of a project in [`list`]. Any other path is
-/// refused, so a page cannot name a folder of its own.
-pub(crate) fn folder(scope: Scope, wanted: &str) -> Result<Folder, String> {
-    folder_in(Kind::Checkout, scope, wanted, super::projects(), &[])
-}
-
-/// The same for a chat, from all that is in [`for_chats`].
-pub(crate) fn any_folder(scope: Scope, wanted: &str, earlier: &[String]) -> Result<Folder, String> {
-    folder_in(Kind::Any, scope, wanted, super::projects(), earlier)
+/// `wanted` is the ID or the path of something in [`for_chats`]. Any other path
+/// is refused, so a page cannot name a folder of its own.
+pub(crate) fn folder(
+    kind: Kind,
+    scope: Scope,
+    wanted: &str,
+    earlier: &[String],
+) -> Result<Folder, String> {
+    folder_in(kind, scope, wanted, super::projects(), earlier)
 }
 
 pub(super) fn folder_in(
@@ -393,7 +393,10 @@ pub(super) fn folder_in(
         .find(|option| option.project.id == wanted || option.detail == wanted);
     let Some(option) = listed else {
         let path = earlier.iter().find(|path| *path == wanted).ok_or(gone)?;
-        return reopen_any(Path::new(path));
+        return match kind {
+            Kind::Checkout => reopen(Path::new(path)),
+            Kind::Any => reopen_any(Path::new(path)),
+        };
     };
     if kind == Kind::Checkout && !option.git {
         return Err(NEEDS_GIT.into());

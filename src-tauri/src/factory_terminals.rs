@@ -620,11 +620,15 @@ fn blocked(app: &AppHandle) -> &'static str {
     }
 }
 
-fn place(scope: Scope, agent: Agent, project: &str) -> Result<Place, String> {
+fn place(app: &AppHandle, scope: Scope, agent: Agent, project: &str) -> Result<Place, String> {
     match project {
         "" if agent == Agent::Shell => Place::home(),
         "" => Err(NO_PROJECT.into()),
-        project => picker::folder(scope, project).map(Place::Project),
+        project => {
+            let earlier = crate::agent_chat::folders(app);
+            let kind = picker::Kind::Checkout;
+            picker::folder(kind, scope, project, &earlier).map(Place::Project)
+        }
     }
 }
 
@@ -694,7 +698,7 @@ pub async fn terminals_open(
         let launch = Launch {
             agent: request.agent,
             access: request.access,
-            place: place(scope, request.agent, &request.project)?,
+            place: place(&app, scope, request.agent, &request.project)?,
             resume: Mutex::default(),
         };
         let about = About {
