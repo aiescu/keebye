@@ -110,7 +110,7 @@ function renderFactory(): void {
   const parts = [open && (open === 1 ? "1 terminal is open" : `${open} terminals are open`),
     tasks && (tasks === 1 ? "1 task is in the background" : `${tasks} tasks are in the background`),
     needs && need, waiting && (waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`)].filter(Boolean);
-  const text = parts.length ? parts.join(", ") + "." : "Opens your agents, in terminals and in the background";
+  const text = parts.length ? parts.join(", ") + "." : "Opens Kee, your terminals and tasks";
   setHover("open-factory", document.body.dataset.collapsed === "true" ? `Factory. ${text}` : text);
 }
 

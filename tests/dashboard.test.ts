@@ -82,7 +82,7 @@ test('the entry for the Factory says what is open and how many need the person',
   expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
   await tell('terminals-overview', { open: 0, waiting: 0 });
   await tell('factory-needs-you', 0);
-  expect(says()).toEqual(['', 'Opens your agents, in terminals and in the background']);
+  expect(says()).toEqual(['', 'Opens Kee, your terminals and tasks']);
 });
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   await boot();el('sidebar-toggle').click();
@@ -108,7 +108,7 @@ test('without the names in the sidebar the hover text says which page it is', as
   expect(el('sidebar-toggle').dataset.hover).toBe('Show only icons in the sidebar');
   el('sidebar-toggle').click();
   expect(el('tab-insights').dataset.hover).toBe('Insights. Your words, pace and streak from the last 30 days');
-  expect(el('open-factory').dataset.hover).toBe('Factory. Opens your agents, in terminals and in the background');
+  expect(el('open-factory').dataset.hover).toBe('Factory. Opens Kee, your terminals and tasks');
   expect(el('tab-invite').dataset.hover).toBe('Invite friends. A message about Keebye that you send yourself');
   expect(el('sidebar-toggle').dataset.hover).toBe('Show the page names');
   el('sidebar-toggle').click();
