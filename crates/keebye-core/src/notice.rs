@@ -1,6 +1,6 @@
 //! Which notice stands beside the pill, and when.
 //!
-//! One small card speaks for all terminals and tasks together. What needs the
+//! One small card speaks for all terminals, tasks and chats together. What needs the
 //! person comes before what is ready, and several of a kind share the card.
 //! The card names who and which project. What an agent wrote stays off it
 //! unless the person allowed its questions there.
@@ -23,7 +23,7 @@ use crate::ask::{Ending, Limiter, Refusal};
 use crate::crew::CrewId;
 use crate::run_state::{Report, RunKind, RunState, Why};
 
-/// Most terminals and tasks that a card names. The others are a number.
+/// Most terminals, tasks and chats that a card names. The others are a number.
 const NAMED: usize = 3;
 /// After a dictation the pill still says what became of the words.
 const AFTER_HOLD: u64 = 1_000;
@@ -56,12 +56,13 @@ pub enum Kind {
     Quiet,
 }
 
-/// A terminal or task on the card.
+/// A terminal, task or chat on the card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Named {
     pub id: String,
     pub name: String,
     pub project: String,
+    pub kind: RunKind,
     pub crew: Option<CrewId>,
 }
 
@@ -86,7 +87,7 @@ pub struct Card {
 pub struct Around<'a> {
     /// Keebye records or writes, or a question by voice is open.
     pub held: bool,
-    /// The terminal or task that has the keyboard.
+    /// The terminal, task or chat that has the keyboard.
     pub focused: Option<&'a str>,
     /// The pointer is over the card.
     pub pointed: bool,
@@ -432,10 +433,13 @@ impl Queue {
         let all: Vec<&Report> = news
             .filter(|news| kind(news.state) == Some(open.kind))
             .collect();
+        // One agent works in all the chats.
+        let chats = all.iter().all(|news| news.kind == RunKind::Chat);
+        let who = if chats { "chats" } else { "agents" };
         let title = match (&all[..], open.kind) {
             ([one], _) => format!("{} {}", one.name, says(one)),
-            (_, Kind::Ready) => format!("{} agents are ready", all.len()),
-            _ => format!("{} agents need you", all.len()),
+            (_, Kind::Ready) => format!("{} {who} are ready", all.len()),
+            _ => format!("{} {who} need you", all.len()),
         };
         let question = match &all[..] {
             [one] if self.questions && one.why == Some(Why::Question) => one.line.clone(),
@@ -445,6 +449,7 @@ impl Queue {
             id: news.id.clone(),
             name: news.name.clone(),
             project: news.project.clone(),
+            kind: news.kind,
             crew: news.crew,
         };
         Some(Card {
@@ -611,6 +616,28 @@ mod tests {
         assert_eq!(desk.shown(), card(Kind::NeedsYou, &["a", "b", "c"]));
         desk.news(ready("a"));
         assert_eq!(desk.shown(), card(Kind::NeedsYou, &["b", "c", "d"]));
+    }
+
+    #[test]
+    fn a_chat_is_named_after_its_agent_and_several_are_chats() {
+        let chat = |id: &str| Report {
+            kind: RunKind::Chat,
+            name: "Kee".into(),
+            ..asks(id)
+        };
+        let mut desk = Desk::default();
+        desk.news(chat("a"));
+        let one = desk.after(0).unwrap();
+        assert_eq!(one.title, "Kee needs an answer");
+        let named = serde_json::to_value(&one.runs[0]).unwrap();
+        assert_eq!(
+            (&named["kind"], &named["name"]),
+            (&"chat".into(), &"Kee".into())
+        );
+        desk.news(chat("b"));
+        assert_eq!(desk.after(0).unwrap().title, "2 chats need you");
+        desk.news(asks("c"));
+        assert_eq!(desk.after(0).unwrap().title, "3 agents need you");
     }
 
     #[test]
