@@ -8,6 +8,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { countApps, enough, renderMonth, renderStart } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, readStats, type InsightsStats } from "./insights";
+import { prefersMotion } from "./motion";
 import { released } from "./press";
 import { drawRibbon } from "./ribbon";
 import { uiError } from "./ui-error";
@@ -378,7 +379,11 @@ export function createAccount(report: (message: string) => void, reload: () => v
       });
       byId("pro-check").addEventListener("click", () => void check(byId("pro-check")));
       byId("account-retry").addEventListener("click", () => { if (known) void check(byId("account-retry")); else reload(); });
-      byId("sign-out-ask").addEventListener("click", () => { askToLeave(true); byId("sign-out-stay").focus(); });
+      byId("sign-out-ask").addEventListener("click", () => {
+        askToLeave(true);
+        byId("sign-out-stay").focus({ preventScroll: true });
+        byId("sign-out-answer").scrollIntoView?.({ block: "end", behavior: prefersMotion() ? "smooth" : "auto" });
+      });
       byId("sign-out-stay").addEventListener("click", () => { askToLeave(false); byId("sign-out-ask").focus(); });
       byId("sign-out").addEventListener("click", () => void leave(byId("sign-out")));
       byId("storage-sign-out").addEventListener("click", () => void leave(byId("storage-sign-out")));

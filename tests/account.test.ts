@@ -322,7 +322,10 @@ test("signed out the page leads to what is still here and to help, and to nothin
 test("signing out says what is lost and asks once", async () => {
   page().render(ada, true); await settle();
   expect(el("sign-out-answer").hidden).toBe(true);
+  const seen = vi.fn(); el("sign-out-answer").scrollIntoView = seen;
   el("sign-out-ask").click();
+  // All of it can be read at once, not only its buttons.
+  expect(seen).toHaveBeenCalledTimes(1);
   // The question takes the place of the line it was asked from, and says what is lost.
   expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
   expect(el("sign-out-answer").hidden).toBe(false);
