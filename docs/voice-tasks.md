@@ -37,7 +37,7 @@ Keebye keeps up to eight unsent drafts in memory for 15 minutes. Turning the sec
 ## Start a coding task
 
 1. Sign in to your existing Claude Code or Codex CLI. Its provider, usage limits and charges still apply.
-2. Open the **Factory** from the sidebar or the tray. Which agent works is set under **Settings → Run tasks on**. **Automatic** prefers Claude Code when both are available. You can choose a specific agent or address one by name at the start of the task. If you ask for a missing agent, Keebye asks you to resolve that choice.
+2. Open the **Factory** from the sidebar or the tray. Choose **New terminal**, then **Background**. Which agent works is set under **Settings → Run tasks on**. **Automatic** prefers Claude Code when both are available. You can choose a specific agent or address one by name at the start of the task. If you ask for a missing agent, Keebye asks you to resolve that choice.
 3. Dictate a task or type it and select **Draft task**. For a first run, try “Review the changes to the sign-in form and tell me which cases need tests.” You have room for 4,000 characters.
 4. Check the project **path**. Choose **Browse…** to select a local Git checkout or linked worktree. A folder selected this way is available for this session. If the folder or its Git metadata is replaced, choose it again. If you use the second shortcut in a Keebye terminal, its folder is the suggested project when it is a Git checkout.
 5. Check the access level before you start. Keebye guesses it from your words and is sometimes wrong. “Can you fix the login test?” is **Edits files** and permits local changes. “Can you explain the login test?” is **Only reads** and asks the agent to inspect the project. So does any other task that does not clearly ask for a change in English, or that rules changes out. Clear **Limit to reading** to allow local changes, or select it to narrow a proposed edit to a review. Some changes need a second confirmation. Keebye does not offer a permission to publish, push or create a pull request.
@@ -97,5 +97,5 @@ An agent's completion message is not proof of a passing test. Check the activity
 - Keebye starts the CLI in the reviewed project and passes the prompt through standard input. It stops on reported file writes outside the approved scope. CLI permissions and operating system protections still matter.
 - Signing out stops active tasks and clears pending work. Turning the second shortcut off leaves tasks alone. The CLI may keep its own logs or sessions.
 - To work with an agent yourself, or with several side by side, open them as [terminals in the Factory](terminals.md).
-- To go back and forth with one agent in a chat, [write to Kee](agent.md).
+- To go back and forth with one agent in a chat, [write to Kee](kee.md).
 - To dictate into a terminal you already have open, focus it and use the ordinary dictation key. In a Keebye terminal, stay in the same pane until the words appear. See [terminal support](compatibility.md). [Ask by voice](ask-by-voice.md) is a separate, optional tool that lets an agent ask you a question.

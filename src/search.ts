@@ -14,7 +14,7 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, 
 function entries(): Entry[] {
   const list: Entry[] = [];
   // The Factory has a window of its own. Its entry stands in the sidebar of this one.
-  list.push({ title: "Factory", alias: "coding tasks agents review", text: "terminals claude code codex", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
+  list.push({ title: "Factory", alias: "kee chat coding tasks agents review", text: "terminals claude code codex", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
   // Only public destination names. Never index a draft, job or project.
   for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
     const radio = label.querySelector("input");

@@ -1,18 +1,18 @@
 # Run several terminals at once
 
-The Factory is Keebye's window for agents. Open up to nine terminals side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro. If you would rather write to one agent in a chat, without a terminal, see [Write to Kee](agent.md).
+The Factory is Keebye's window for agents. It opens on [Kee](kee.md), the agent you write to like in a chat. This page is about the terminals beside it. Open up to nine of them side by side, each in a project folder you pick: Claude Code, Codex or a plain shell. The agents are the ones you already installed, with your own sign-in, usage limits and charges. Opening a terminal needs Pro.
 
 Choose **Factory** in the sidebar or in the menu of the tray icon. The Keebye window grows into it. The arrow at the top left, or ⌘[ (Ctrl+Shift+B on Windows), takes you back to the main window. Going back or closing the window keeps the terminals running. Open them again and they are as you left them. If one is still running when you choose **Quit Keebye** in the menu, a coding task is still open or a chat is not finished, it asks you first. On a Mac, a shell that waits for your next command does not count, even if it still has a command in the background. Quitting ends them, with every command they started in the background. Logging out and shutting down end them without a question.
 
-The list at the left has your [chats with Kee](agent.md), and every terminal and every [task in the background](voice-tasks.md#start-a-coding-task), sorted by what it needs: **Needs you**, **Ready**, **Working**, **Waiting for a limit** and **Resting**. Choose a line to go there. A task opens as a pane beside the terminals. In a narrow window the list shrinks to its icons, then to a button at the top.
+The list at the left has your [chats with Kee](kee.md#your-chats). Below them stand every terminal and every [task in the background](voice-tasks.md#start-a-coding-task), sorted by what it needs: **Needs you**, **Ready**, **Working**, **Waiting for a limit** and **Resting**. Choose a line to go there. A task opens as a pane beside the terminals. In a narrow window the list shrinks to its icons, then to a button at the top.
 
 When you open Keebye again, it knows which agents were open. Nothing starts by itself: each one waits for **Continue** or **Remove**. Continue opens the agent again in the same folder and, if Keebye knows its conversation, in the same conversation. An agent that was working or waiting for its limit is then told to go on. Your press on **Continue** sends that one prompt even if the hours or prompts you allowed are used up. Nothing else follows by itself then. One that had finished or had asked you something only opens. Codex names its conversation only when you leave it yourself, so after quitting Keebye it usually begins a new one in the same folder, and Keebye says so beforehand. Shells are not in this list.
 
 ## Open a terminal
 
-With nothing open, one click on Claude Code, Codex or a shell starts it in the project folder shown there. For every other choice:
+Under the field for Kee, one click on **Claude Code**, **Codex** or **Shell** opens a terminal in the folder that is chosen in the field. Without a folder, Keebye asks for one. A shell then opens in your home folder. For every other choice:
 
-1. Choose **New**, then the agent and the project folder. **Terminal** opens it here, **Background** drafts a [coding task](voice-tasks.md#start-a-coding-task) instead.
+1. Choose **New terminal**, then the agent and the project folder. **Terminal** opens it here, **Background** drafts a [coding task](voice-tasks.md#start-a-coding-task) instead.
 2. Choose the access. **Asks first** makes the agent ask before it changes a file or runs a command, also when your own settings for that agent say otherwise. **Works on its own** lets it continue without asking, inside the agent's own safety rules. Keebye has no switch that turns those rules off.
 3. Add a first prompt if you like, and open it.
 
@@ -68,7 +68,7 @@ A waiting terminal offers **Continue with Codex** or **Continue with Claude Code
 
 ## When an agent needs you
 
-A small card at the bottom of the screen says when an agent in a terminal, a coding task or a chat with Kee needs an answer, has stopped at its usage limit or is ready. It names only the agent and the project. **Open** takes you there, and **Later** puts the card away. It never takes the keyboard. It waits while you dictate, and it does not appear for the terminal or chat you are working in.
+A small card at the bottom of the screen says when Kee, an agent in a terminal or a coding task needs an answer, has stopped at its usage limit or is ready. It names only the agent and the project. **Open** takes you there, and **Later** puts the card away. It never takes the keyboard. It waits while you dictate, and it does not appear for the terminal or chat you are working in.
 
 If you set a check under **Work until**, the agent counts as ready only once the check has passed. The card also says when the agent has stopped because the check failed three times or could not run.
 
