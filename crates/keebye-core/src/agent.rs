@@ -15,6 +15,7 @@ const SKILLS: &[&str] = &[
     include_str!("agent/design.md"),
     include_str!("agent/plan.md"),
     include_str!("agent/review.md"),
+    include_str!("agent/code.md"),
 ];
 
 /// What the agent is called until the person gives it another name.
@@ -393,6 +394,19 @@ mod tests {
                 "whether you saw it or only read it",
                 "Always say what you did not check.",
                 "Never call the work safe, approved or free of mistakes.",
+            ],
+        );
+    }
+
+    #[test]
+    fn code_finds_the_cause_and_leaves_the_tests_honest() {
+        keeps(
+            "## Code",
+            &[
+                "find the cause first",
+                "Make the smallest change that does it.",
+                "If you cannot, name the commands.",
+                "Never change a test only so that it passes",
             ],
         );
     }
