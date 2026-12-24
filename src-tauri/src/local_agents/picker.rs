@@ -105,6 +105,16 @@ impl Checkout {
         }
     }
 
+    /// The chosen folder as it is now, unless another one took its place. For a
+    /// chat it stays the same when Git comes to it or goes.
+    fn now(&self) -> Option<Self> {
+        let repo = Repository::look(&self.repo.dir)?;
+        repo.same_folder(&self.repo).then(|| Self {
+            id: self.id.clone(),
+            repo,
+        })
+    }
+
     fn option(&self) -> ProjectOption {
         ProjectOption {
             project: self.project(),
@@ -279,12 +289,14 @@ pub(super) fn list_of(
     discovered: Vec<Project>,
 ) -> Vec<ProjectOption> {
     let mut result: Vec<_> = scope.map_or_else(Vec::new, |scope| {
-        store()
-            .choices
-            .for_scope(scope)
+        let choices = store().choices.for_scope(scope).to_vec();
+        choices
             .iter()
             .filter(|chosen| kind == Kind::Any || chosen.repo.git)
-            .map(Checkout::option)
+            .map(|chosen| match kind {
+                Kind::Checkout => chosen.option(),
+                Kind::Any => chosen.now().as_ref().unwrap_or(chosen).option(),
+            })
             .collect()
     });
     let mut seen: HashSet<_> = result
@@ -387,7 +399,8 @@ pub(super) fn folder_in(
         return Err(NEEDS_GIT.into());
     }
     let checkout = snapshots_of(kind, scope, &[option.project]);
-    let repo = checkout.into_iter().next().ok_or(gone)?.repo;
+    let repo = checkout.into_iter().next();
+    let repo = repo.ok_or(folders::CHANGED)?.repo;
     match kind {
         Kind::Checkout => repo.check()?,
         Kind::Any => check_any(&repo, install::git())?,
@@ -423,8 +436,10 @@ fn snapshots_of(kind: Kind, scope: Scope, projects: &[Project]) -> Vec<Checkout>
         .filter_map(|project| {
             if project.id.starts_with(PREFIX) {
                 let picked = choices.iter().find(|c| c.id == project.id)?;
-                return (look(&picked.repo.dir).as_ref() == Some(&picked.repo))
-                    .then(|| picked.clone());
+                let now = picked.now()?;
+                // A terminal or a task gets the very checkout that was chosen.
+                return (kind == Kind::Any || now.repo == picked.repo && now.repo.git)
+                    .then_some(now);
             }
             Some(Checkout {
                 id: project.id.clone(),

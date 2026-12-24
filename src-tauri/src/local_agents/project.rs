@@ -57,6 +57,15 @@ impl Repository {
         self.dir == other.dir || self.canonical == other.canonical
     }
 
+    /// The very folder, whether or not it has the same Git, or any.
+    pub fn same_folder(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        let same = self.identity[0] == other.identity[0];
+        #[cfg(windows)]
+        let same = self.created[0] == other.created[0];
+        same && self.dir == other.dir && self.canonical == other.canonical
+    }
+
     #[cfg(test)]
     pub fn fixture(dir: PathBuf) -> Self {
         Self {

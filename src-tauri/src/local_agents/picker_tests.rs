@@ -472,3 +472,39 @@ fn a_folder_of_an_earlier_chat_needs_no_second_choice() {
     assert_eq!(listed.len(), 22);
     assert_eq!((&listed[1].0, &listed[20].0), (&many[0], &many[19]));
 }
+
+#[test]
+fn a_chosen_folder_stays_the_same_when_git_comes_or_goes() {
+    let sandbox = Sandbox::new();
+    let who = sandbox.scope;
+    let papers = sandbox.root.join("My papers");
+    fs::create_dir(&papers).unwrap();
+    let choose = |kind| {
+        let chosen = picker::finish(who, None, kind, Ok(Some(papers.clone())), || Ok(()));
+        chosen.unwrap().unwrap().project.id
+    };
+    let folder = |kind, wanted: &str| picker::folder_in(kind, who, wanted, Vec::new(), &[]);
+    let listed = |kind| -> Vec<_> {
+        let list = picker::list_of(kind, Some(who), Vec::new());
+        list.into_iter()
+            .map(|one| (one.project.id, one.git))
+            .collect()
+    };
+    let id = choose(Kind::Any);
+    let other = sandbox.root.join("other");
+    init(&other);
+    fs::rename(other.join(".git"), papers.join(".git")).unwrap();
+    assert_eq!(listed(Kind::Any), [(id.clone(), true)]);
+    assert!(folder(Kind::Any, &id).unwrap().git());
+    // A terminal gets only the checkout that was chosen, and says so.
+    assert!(listed(Kind::Checkout).is_empty());
+    let refused = folder(Kind::Checkout, &id).err();
+    assert_eq!(refused.as_deref(), Some(folders::CHANGED));
+    let id = choose(Kind::Checkout);
+    assert!(folder(Kind::Checkout, &id).is_ok());
+    fs::remove_dir_all(papers.join(".git")).unwrap();
+    assert_eq!(listed(Kind::Any), [(id.clone(), false)]);
+    assert!(!folder(Kind::Any, &id).unwrap().git());
+    let refused = folder(Kind::Checkout, &id).err();
+    assert_eq!(refused.as_deref(), Some(picker::NEEDS_GIT));
+}
