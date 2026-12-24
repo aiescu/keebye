@@ -55,6 +55,8 @@ A walkthrough of setup, the dashboard, local AI polish and starting an agent by 
 
 ## One agent to talk to
 
+![A chat with Kee: a question about two sign-in flows, the answer with a table, and the field for the next message](docs/readme/kee.png)
+
 **Kee** answers in a chat, not in a terminal. Say or write what should get done: a question, a letter, a comparison, or work on the files of a folder. Kee only looks until you allow it to change files. It works through the Claude Code or Codex you already have, with your own account. The [guide to Kee](docs/kee.md) has the details.
 
 ## Several agents in one window
