@@ -100,8 +100,9 @@ test("the Factory shows a piece of its own sky, and its name and number can be r
   const factory = "#open-factory", image = value(factory, "background-image");
   expect(image).toBe("var(--sky-wide)");
   // It grows and shrinks with the field, so the last light stays in its right corner.
-  expect(value(factory, "background-size")).toMatch(/^100% /);
-  expect(value(factory, "background-position")).toBe("0 100%");
+  // One pixel more on both sides: WebKit rounds the picture, and its other end would show as a line along the edge.
+  expect(value(factory, "background-size")).toMatch(/^calc\(100% \+ 1px\) /);
+  expect(value(factory, "background-position")).toBe("0 calc(100% + 1px)");
   expect(value(factory, "color")).toBe("#fff");
   expect(value("#open-factory .glyph", "color")).toBe("#fff");
   expect(value("#open-factory:hover:not(:disabled)", "background-image")).toContain(image);
