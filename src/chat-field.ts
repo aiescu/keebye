@@ -46,7 +46,7 @@ const remember = (path: string): void => { try { localStorage.setItem(FOLDER, pa
 export function wireField(owner: FieldOwner): Field {
   const input = el<HTMLTextAreaElement>("kee-input"), send = el<HTMLButtonElement>("kee-send"), stop = el<HTMLButtonElement>("kee-stop");
   const folder = el<HTMLSelectElement>("kee-folder"), access = el<HTMLSelectElement>("kee-access"), browse = el<HTMLButtonElement>("kee-browse");
-  let listed = "", waits = false, open: ChatRow | null = null, called = "Kee";
+  let listed = "", waits = false, open: ChatRow | null = null, called = "Kee", agent: Works | null = null;
 
   const chosen = (): Project | undefined => owner.projects().find(one => one.id === folder.value);
 
@@ -71,21 +71,26 @@ export function wireField(owner: FieldOwner): Field {
     folder.value = (first ? projects.find(one => one.detail === recall())?.id : projects.find(one => one.id === before)?.id) ?? "";
   }
 
+  /** Says only what the app makes sure of: no agent changes more than it may, but Codex can read files anywhere. */
   function drawLine(): void {
-    const where = chosen(), place = open?.project;
+    const where = chosen(), place = open?.project, everywhere = agent === "codex";
+    const inside = (path: string) => everywhere ? `${path}. Codex can also read files outside it.` : path;
+    const without = (text: string) => everywhere ? `${called} gets no folder. Codex can still read other files on this computer.` : `${called} sees no files${text}`;
     write(el("kee-place"), place?.name ?? "No folder");
-    hover(el("kee-place"), place ? place.path : `${called} sees no files in this chat`);
+    hover(el("kee-place"), place ? inside(place.path) : without(" in this chat"));
     el("kee-place").hidden = !open;
     el("kee-folder-pick").hidden = !!open || !owner.projects().length;
     browse.hidden = !!open;
     write(browse, owner.projects().length ? "Browse…" : "Choose a folder…");
     write(el("kee-folder-name"), where?.name ?? "No folder");
-    hover(folder, where ? where.detail : `${called} sees no files. Choose a folder to let it look at your work.`);
+    hover(folder, where ? inside(where.detail) : without(". Choose a folder to let it look at your work."));
     // Without a folder there is nothing that it could change.
     el("kee-access-pick").hidden = open ? !place : !where;
     write(el("kee-access-name"), access.selectedOptions[0].textContent);
     access.setAttribute("aria-label", `What ${called} may do in ${(place ?? where)?.name ?? "the folder"}`);
-    hover(access, access.value === "edit" ? "It changes files there. It never sends or publishes anything." : "It reads what is there and changes nothing");
+    const edits = access.value === "edit";
+    hover(access, everywhere ? `It ${edits ? "can change files there" : "changes nothing"}. Codex can also read files outside this folder.`
+      : edits ? "It changes files there. It never sends or publishes anything." : "It reads what is there and changes nothing");
   }
 
   function pick(project: Project | undefined): void {
@@ -131,10 +136,10 @@ export function wireField(owner: FieldOwner): Field {
       if (open?.id !== chat?.id) access.value = "read";
       open = chat;
       called = name;
+      agent = chat?.works ?? works;
       drawFolders();
       if (chat) access.value = chat.access;
       drawLine();
-      const agent = chat?.works ?? works;
       write(el("kee-with"), agent ? "with " + AGENTS[agent] : "");
       if (agent) describe(el("kee-with"), `${name} works with ${AGENTS[agent]}. Name and notes`, `Give ${name} a name and notes, or let another agent do the work`);
       input.placeholder = chat ? `Message to ${name}` : "Ask a question or describe the work";

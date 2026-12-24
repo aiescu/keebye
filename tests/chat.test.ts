@@ -142,6 +142,34 @@ test("without a folder Kee only looks, and with one the person says whether it m
   expect(calls("agent_options")).toEqual([{ id: "c-1", access: "read", keepGoing: false }]);
 });
 
+test("the page says of each agent only what the app makes sure of", async () => {
+  const says = (selector: string) => $(selector).dataset.hover!;
+  await start();
+  // Without a folder one of them has no way to read a file, and the other one is only asked not to.
+  expect(says("#kee-folder")).toBe("Kee sees no files. Choose a folder to let it look at your work.");
+  await type("#kee-folder", "p2");
+  expect(says("#kee-access")).toBe("It reads what is there and changes nothing");
+  await type("#kee-access", "edit");
+  expect(says("#kee-access")).toBe("It changes files there. It never sends or publishes anything.");
+  app.kee.setup.works = "codex";
+  window.dispatchEvent(new Event("focus"));
+  await settle(50);
+  expect(says("#kee-folder")).toBe("/Users/ada/work/website. Codex can also read files outside it.");
+  expect(says("#kee-access")).toBe("It can change files there. Codex can also read files outside this folder.");
+  await type("#kee-access", "read");
+  expect(says("#kee-access")).toBe("It changes nothing. Codex can also read files outside this folder.");
+  await type("#kee-folder", "");
+  expect(says("#kee-folder")).toBe("Kee gets no folder. Codex can still read other files on this computer.");
+  // In an open chat the agent of that chat counts.
+  for (const works of ["claude", "codex"] as const) app.kee.add([{ kind: "you", text: works }], { title: works, works });
+  bridge.listeners.get("agent-chats-changed")!({ payload: null });
+  await settle(50);
+  await click(all(".run")[0]);
+  expect(says("#kee-place")).toBe("Kee gets no folder. Codex can still read other files on this computer.");
+  await click(all(".run")[1]);
+  expect(says("#kee-place")).toBe("Kee sees no files in this chat");
+});
+
 test("the next chat has the last folder again, but may only look until somebody says more", async () => {
   await start();
   await type("#kee-folder", "p2");
