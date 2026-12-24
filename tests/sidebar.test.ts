@@ -117,3 +117,8 @@ test("the Factory shows a piece of its own sky, and its name and number can be r
   expect([amber, ink]).toEqual([token(night, "amber"), token(night, "amber-ink")]);
   expect(contrast(rgb(amber), rgb(ink))).toBeGreaterThanOrEqual(4.5);
 });
+test("a Windows contrast theme draws both fields and the number with a frame, and the keyboard and the open page keep theirs", () => {
+  const forced = css.split("@media (forced-colors: active) {").slice(1).join("");
+  expect(forced).toContain('#tab-home:not([aria-selected="true"], :focus-visible), #open-factory:not(:focus-visible) { outline: 1px solid; outline-offset: -1px; }');
+  expect(forced).toContain(".nav-badge { border: 1px solid; }");
+});
