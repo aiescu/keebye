@@ -30,6 +30,13 @@
   --surface: #d0e2f808;
   --hover: #d0e2f812;
   --hairline: #d0e2f816;
+  --nav-home: #4a9cf024;
+  --nav-home-open: #4a9cf038;
+  --nav-home-edge: #4a9cf030;
+  /* The Factory's button. The evening inside it is the blue of the open Home, so the button shows the hour before. */
+  --nav-sky: radial-gradient(ellipse 34% 44% at 100% 110%, #f6bd94 0%, #e59aa2a6 38%, transparent 88%),
+             radial-gradient(ellipse 60% 100% at 92% 108%, #6a5bbd 0%, transparent 88%),
+             linear-gradient(120deg, #142a63, #2a4099 66%, #4a4fb2);
   --track: #70829a;
   --switch-on: var(--accent);
   --switch-knob: var(--accent-ink);
@@ -58,11 +65,13 @@
   --state-needs: var(--amber);
   --state-done: var(--success);
   --state-failed: var(--error);
-  /* Motion. Touch: hover color, press, menus. Appear: page, dialog, toast, switch. Travel: sidebar, rows
-     making room. What comes in moves, what goes is gone at once, and nothing waits for a movement. */
-  --t-1: 100ms; --t-2: 160ms; --t-3: 220ms;
+  /* Motion. Touch: hover color, press, menus. Appear: page, dialog, toast, switch. Travel: rows making room.
+     Fold: the sidebar with the page beside it. What comes in moves, what goes is gone at once, and nothing
+     waits for a movement. */
+  --t-1: 100ms; --t-2: 160ms; --t-3: 220ms; --t-4: 300ms;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --ease-move: cubic-bezier(.25, .46, .2, 1);
+  --ease-fold: cubic-bezier(.4, 0, .3, 1);
   --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
   --font-display: var(--font-text);
   --font-text: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -103,6 +112,10 @@
     --surface: #31559708;
     --hover: #31559712;
     --hairline: #31497523;
+    --nav-home: #2f74e01f;
+    --nav-home-open: #2f74e038;
+    --nav-home-edge: #2f74e030;
+    --nav-sky: var(--sky-wide);
     --track: #8d9cb6;
     --switch-on: #3478e5;
     --switch-knob: #fff;
@@ -181,8 +194,8 @@ button.danger { color: var(--error); }
 @media (prefers-reduced-motion: no-preference) { details[open] > :not(summary) { animation: rise var(--t-2) var(--ease-out) backwards; } }
 /* One entrance for every dialog. An older WebKit gives a backdrop no variables, so its time is written out. */
 @media (prefers-reduced-motion: no-preference) {
-  :is(.correction, #dictation-check, #translated-reply)[open], .modal-card { animation: dialog-in var(--t-2) var(--ease-out) backwards; }
-  :is(.correction, #dictation-check, #translated-reply)::backdrop, .correction-backdrop, .modal-backdrop { animation: shade 160ms linear backwards; }
+  :is(.correction, #dictation-check, #translated-reply)[open] { animation: dialog-in var(--t-2) var(--ease-out) backwards; }
+  :is(.correction, #dictation-check, #translated-reply)::backdrop, .correction-backdrop { animation: shade 160ms linear backwards; }
 }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(6px) scale(.985); } }
 @keyframes shade { from { opacity: 0; } }

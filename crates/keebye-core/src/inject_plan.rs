@@ -138,7 +138,7 @@ impl Stop {
         match self {
             Stop::Changed if saved => "The app or clipboard changed. Your words are in History.",
             Stop::Changed => {
-                "Insertion stopped because dictation, the target app, or the clipboard changed."
+                "The app or clipboard changed. Click where the text belongs and dictate again."
             }
             Stop::SecureInput => "Secure input is on. Leave the password field and try again.",
         }
@@ -282,12 +282,12 @@ pub fn plan_injection(target: &FocusInfo, text: &str) -> InjectPlan {
 
     if target.secure_input_active || target.secure_field_focused || target.focus_unknown {
         let reason = match &target.culprit {
-            Some(app) => format!("Secure input is active ({app}) — dictation is blocked"),
+            Some(app) => format!("Secure input is active ({app}). Dictation is blocked."),
             None if target.focus_unknown => {
                 "Keebye couldn't tell which field has the cursor. Click into it and dictate again."
                     .to_string()
             }
-            None => "A password field is focused — dictation is blocked".to_string(),
+            None => "A password field is focused. Dictation is blocked.".to_string(),
         };
         return InjectPlan::Refuse { reason };
     }
@@ -613,6 +613,14 @@ mod tests {
     }
 
     #[test]
+    fn words_that_were_not_saved_get_a_way_to_say_them_again() {
+        assert_eq!(
+            Stop::Changed.message(false),
+            "The app or clipboard changed. Click where the text belongs and dictate again."
+        );
+    }
+
+    #[test]
     fn a_failed_insertion_says_where_the_words_are_or_what_to_check() {
         assert_eq!(
             not_inserted(true),
@@ -656,9 +664,9 @@ mod tests {
             culprit: Some("Terminal".to_string()),
         };
         match plan_injection(&target, "hello") {
-            InjectPlan::Refuse { reason } => assert!(
-                reason.contains("Terminal"),
-                "reason should name culprit, got: {reason}"
+            InjectPlan::Refuse { reason } => assert_eq!(
+                reason,
+                "Secure input is active (Terminal). Dictation is blocked."
             ),
             other => panic!("expected Refuse, got {other:?}"),
         }
@@ -675,7 +683,7 @@ mod tests {
         };
         match plan_injection(&target, "hunter2") {
             InjectPlan::Refuse { reason } => {
-                assert!(reason.contains("password field"), "got: {reason}")
+                assert_eq!(reason, "A password field is focused. Dictation is blocked.")
             }
             other => panic!("expected Refuse, got {other:?}"),
         }

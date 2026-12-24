@@ -96,6 +96,15 @@ export interface Settings {
   /** Say out loud when a task finishes or fails, and "Task in X needs you"
    * when it waits (never the question), with the system voice. Default on. Optional: older settings files predate it. */
   task_voice_alerts?: boolean;
+  /** Which cards at the bottom of the screen say how the agents stand. Default
+   * `"everything"`. Optional: older settings files predate it. */
+  notices?: "everything" | "needs_me" | "off";
+  /** A notice comes with the figure or the mark of its agent. Default on. Optional: older settings files predate it. */
+  notice_figures?: boolean;
+  /** A notice shows the agent's question itself. Default off. Optional: older settings files predate it. */
+  notice_question?: boolean;
+  /** A soft tone comes with a notice that needs you. Default off. Optional: older settings files predate it. */
+  notice_sound?: boolean;
   /** Preselect a single follow-up review in new coding drafts, off by default. */
   task_review_by_default?: boolean;
   /** Preselect waiting for the reset at the usage limit in new coding drafts,

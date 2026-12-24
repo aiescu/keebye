@@ -8,22 +8,28 @@ import { isWindows } from "./custom-hotkey";
 
 interface Entry { title: string; alias?: string; text: string; page: string; pageLabel: string; target: HTMLElement; category?: string }
 
-const PAGES: Record<string, string> = { "panel-settings": "settings", "panel-integrations": "integrations", "panel-account": "account", "panel-dictionary": "dictionary" };
+const PAGES: Record<string, string> = { "panel-settings": "settings", "panel-integrations": "integrations", "panel-dictionary": "dictionary" };
 const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 function entries(): Entry[] {
   const list: Entry[] = [];
+  // The Factory has a window of its own. Its entry stands in the sidebar of this one.
+  list.push({ title: "Factory", alias: "kee chat coding tasks agents review", text: "terminals claude code codex", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
   // Only public destination names. Never index a draft, job or project.
   for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
     const radio = label.querySelector("input");
     const name = label.querySelector("strong")?.textContent;
-    if (!radio || !name) continue;
+    if (!radio || !name || label.hidden) continue;
     label.id ||= `search-destination-${radio.value}`;
-    const title = radio.value === "tasks" ? "Review a coding task" : name + " desktop draft";
-    list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Factory", target: label });
+    const title = name + " desktop draft";
+    list.push({ title, text: fold(title + " assistant"), page: "factory", pageLabel: "Drafts", target: label });
   }
   const keys = isWindows() ? "right shift right ctrl" : "right option right command";
-  list.push({ title: "Factory shortcut", text: keys, page: "factory", pageLabel: "Factory", target: document.getElementById("draft-quick")! });
+  list.push({ title: "Draft shortcut", alias: "factory shortcut", text: keys, page: "factory", pageLabel: "Drafts", target: document.getElementById("draft-quick")! });
+  list.push({ title: "Your plan", text: "account billing payment price upgrade pro free offline", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
+  const leave = document.getElementById("sign-out-ask")!;
+  if (!leave.hidden) list.push({ title: "Sign out", alias: "log out", text: "", page: "account", pageLabel: "Account", target: leave });
+  list.push({ title: "Invite friends", text: "share recommend link message mail", page: "invite", pageLabel: "Invite friends", target: document.getElementById("invite-text")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
@@ -60,12 +66,14 @@ export function wireSearch(): void {
 
   const close = () => { results.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const go = (entry: Entry) => {
+    input.value = "";
+    close();
+    if (!entry.page) return entry.target.click();
     if (entry.category) document.querySelector<HTMLButtonElement>(`.int-cat[aria-controls="${entry.category}"]`)?.click();
     const target = destination(entry.target);
     openPage(entry.page, target.id);
     target.dataset.found = "true";
     setTimeout(() => { delete target.dataset.found; }, 1600);
-    input.value = ""; close();
   };
   const render = () => {
     results.replaceChildren(...matches.map((entry, index) => {

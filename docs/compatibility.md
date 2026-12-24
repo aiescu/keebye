@@ -1,10 +1,10 @@
 # Terminals and coding agents
 
-For a desktop draft in ChatGPT or Claude, or a reviewed task in a local project, see [Factory](voice-tasks.md). Neither requires an open terminal.
+Some work needs no terminal at all: a draft for the ChatGPT or Claude desktop app, and a task that runs in the background. See [Drafts and tasks](voice-tasks.md).
 
 For ordinary dictation into an open terminal, Keebye looks up the apps below
 (`keebye_core::inject_plan::TERMINAL_APPS` and `keebye_core::devtext::AGENT_CLIS`),
-and the dashboard's "Works with" panel shows them through `supported_targets()`.
+and **Integrations → Terminal mode** lists them under **Where it works**.
 
 ## Terminals
 
@@ -19,7 +19,7 @@ and the dashboard's "Works with" panel shows them through `supported_targets()`.
 | Alacritty | macOS | Recognised | Recognised, not tested |
 | Windows Terminal, Command Prompt, Windows PowerShell, PowerShell | Windows | Plain dictation with terminal paste handling | No |
 
-On Windows, Keebye recognises the foreground executable for paste handling. It cannot infer the active shell project, process or agent. Choose a project in Factory to start a coding task.
+On Windows, Keebye recognises the foreground executable for paste handling. It cannot infer the active shell project, process or agent. Open the project in the Factory instead, as a terminal or as a task in the background.
 
 ## Keebye's own terminals
 
@@ -27,10 +27,10 @@ In a terminal that you opened in Keebye, on a Mac or on Windows, your words go s
 
 ## Coding agents in a Mac terminal
 
-| Agent | Process | Spoken file names become `@paths` | Voice commands | Can start from Factory on Mac or Windows |
+| Agent | Process | Spoken file names become `@paths` | Voice commands | Keebye can start it in the Factory, on Mac and Windows |
 |---|---|---|---|---|
-| Claude Code | `claude` | Yes | Yes (tested with a stand-in process) | Yes (headless `claude -p`) |
-| Codex | `codex` | Yes | Yes | Yes (headless `codex exec`) |
+| Claude Code | `claude` | Yes | Yes (tested with a stand-in process) | Yes, in a terminal or in the background (`claude -p`) |
+| Codex | `codex` | Yes | Yes | Yes, in a terminal or in the background (`codex exec`) |
 | Gemini CLI | `gemini` | Yes | Yes | No |
 | opencode | `opencode` | Yes | Yes | No |
 | Aider | `aider` | Yes | Yes | No |
@@ -39,7 +39,7 @@ In a terminal that you opened in Keebye, on a Mac or on Windows, your words go s
 
 ## Optional voice commands
 
-Under **Integrations → Agent tools**, choose **Voice commands** to enable this feature. On Windows it works only in a terminal you open in Keebye. It starts off. A complete ordinary dictation containing only one of these words can become a key press. A saved snippet with the same trigger takes precedence. Translated text, Factory drafts and answers to agent questions cannot press these keys.
+Under **Integrations → Agent tools**, choose **Voice commands** to enable this feature. On Windows it works only in a terminal you open in Keebye. It starts off. A complete ordinary dictation containing only one of these words can become a key press. A saved snippet with the same trigger takes precedence. Translated text, drafts, spoken tasks and answers to agent questions cannot press these keys.
 
 | Said | Key | Where |
 |---|---|---|

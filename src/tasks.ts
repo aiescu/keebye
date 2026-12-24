@@ -1,6 +1,6 @@
-// The Factory page of the dashboard: hand a task to Factory by voice
-// or by typing, check it on a card, start it on the user's Claude Code or
-// Codex, and follow it, live, in the task list below.
+// The tasks of the Factory: hand one over by voice or by typing, check it on a
+// card, start it on the user's Claude Code or Codex, and follow it in a pane.
+// Which pane shows what is up to the window (`Room`, in terminals.ts).
 //
 // The contract is `docs/voice-tasks.md`. The Rust commands may be missing (an
 // older build) or may reject (no agent installed, tasks not offered), so every
@@ -23,12 +23,12 @@ import { released } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Autonomy, EasyTask, Settings } from "./settings-types";
-import { factoryKeys, isWindows, shortcutFailure } from "./custom-hotkey";
+import { isWindows, shortcutFailure } from "./custom-hotkey";
 import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
-import { glide } from "./motion";
-import { appLabel, targetIcon } from "./app-icons";
-import { AGENT_NAMES, agentName, FACTORY_AGENTS, supportedTargets } from "./targets";
+import { jobRun, type News, type Run } from "./room-state";
+import { appLabel } from "./app-icons";
+import { agentName } from "./targets";
 
 export interface Project { id: string; name: string; detail?: string }
 
@@ -72,6 +72,8 @@ export interface Job {
   task: string;
   state: JobState;
   autonomy?: Autonomy | null;
+  /** Who does it. */
+  agent?: "claude" | "codex" | null;
   verification?: "pending" | "running" | "reported_pass" | "checks_failed" | "unverified" | "unfinished" | "skipped" | null;
   /** The account's usage limit holds the task up. `retry_at`: when Keebye continues by itself.
       `other_agent`: the other agent, when it is installed. */
@@ -86,10 +88,41 @@ export interface Job {
 
 type Apply = (mutate: (settings: Settings) => void) => Promise<boolean>;
 
+/** What the window does for its tasks. */
+export interface Room {
+  /** Where a task is drawn while its pane is open. */
+  host(id: string): HTMLElement | null;
+  /** Bring the pane with the draft to the front. */
+  review(): void;
+  /** A draft has started. The pane of its task takes the place of the draft. */
+  started(id: string): void;
+  /** Bring a task to the front, in a pane of its own if it has none. */
+  show(id: string): void;
+  /** The tasks or the draft are not what they were. */
+  changed(): void;
+}
+
+/** Everything about a draft that its window would lose. The app keeps it in memory. */
+interface Kept {
+  draft: Draft | null;
+  next: Draft | null;
+  /** The words in the field of the card, or in the empty one for a new task. */
+  text: string;
+  source: string;
+  preset: EasyTask | null;
+  project: string;
+  readOnly: boolean;
+  verify: boolean;
+  keepGoing: boolean;
+  times: number;
+}
+/** The key of the draft in the list, beside those of the tasks. */
+export const DRAFT = "task:draft";
+
 const AUTONOMY: Record<Autonomy, string> = {
-  read: "Read only",
-  edit: "Edit files",
-  edit_pr: "Edit files · extra review",
+  read: "Only reads",
+  edit: "Edits files",
+  edit_pr: "Edits files · extra review",
 };
 const VERIFICATION = {
   pending: "Review queued",
@@ -106,13 +139,8 @@ export const autonomyLabel = (level: string): string =>
 export const aboveCap = (level: string, cap: string): boolean =>
   level !== "read" && (level !== "edit" || (cap !== "edit" && cap !== "edit_pr"));
 
-const STATE: Record<JobState, { label: string; icon: string }> = {
-  queued: { label: "Queued", icon: "" },
-  running: { label: "Running", icon: "" },
-  needs_you: { label: "Needs you", icon: "?" },
-  done: { label: "Done", icon: "✓" },
-  failed: { label: "Failed", icon: "!" },
-  cancelled: { label: "Stopped", icon: "×" },
+const STATE: Record<JobState, string> = {
+  queued: "Queued", running: "Running", needs_you: "Needs you", done: "Done", failed: "Failed", cancelled: "Stopped",
 };
 const ACTIVE: JobState[] = ["queued", "running", "needs_you"];
 /** How often an open, active feed asks for new lines. */
@@ -126,20 +154,14 @@ const MAX_EASY = 12;
 const NO_SPECIALIST = "Factory could not pick Claude Code or Codex for this, so it cannot be started. Reword the task and compose it again.";
 /** Shown for a task that waits with no question: a plan to approve. */
 const APPROVE_IN_FACTORY = "Approve the plan where the agent runs. It cannot be answered from here.";
-/** What `supported_targets` answers: where voice commands and tasks work. */
-export type { SupportedTargets } from "./targets";
-
 /** Whether Factory said outright that nobody fits this draft. */
 const noSpecialist = (draft: Draft | null | undefined): boolean => !!draft && draft.specialist === null;
 
 /** What a Free account's refusal (`entitlements::NEEDS_PRO` wording) says here. */
 export const NEEDS_PRO_TEXT = "Coding tasks require Keebye Pro.";
-/** Whether the backend refused because the account is not Pro. Shows the page's upsell. */
-function needsPro(error: unknown): boolean {
-  const refused = /(?:needs?|requires?) (?:a Keebye trial or )?Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
-  if (refused) { const banner = document.getElementById("factory-locked"); if (banner) banner.hidden = false; }
-  return refused;
-}
+/** Whether the backend refused because the account is not Pro. */
+const needsPro = (error: unknown): boolean =>
+  /(?:needs?|requires?) (?:a Keebye trial or )?Keebye Pro/i.test(String(error instanceof Error ? error.message : error));
 
 /** A missing or blocked command is not something the user can act on by name. */
 function taskError(error: unknown): string {
@@ -184,16 +206,6 @@ const resetNote = (iso: string): string =>
 /** The task waits for its account's usage limit. Nothing runs meanwhile. */
 const waits = (job: Job): boolean => job.state === "running" && !!job.limit;
 
-/** What goes on in Factory, for its place in the sidebar. */
-function tasksNow(jobs: Job[]): string {
-  const count = (which: (job: Job) => boolean) => jobs.filter(which).length;
-  const work = count(job => (job.state === "queued" || job.state === "running") && !waits(job));
-  const need = count(job => job.state === "needs_you"), wait = count(waits);
-  const parts = [work && `${work} running`, need && `${need} ${need === 1 ? "needs" : "need"} you`,
-    wait && `${wait} ${wait === 1 ? "waits" : "wait"} for a usage limit`].filter(Boolean);
-  return parts.length ? "Coding tasks: " + parts.join(", ") + "." : "Turn speech into drafts and coding tasks";
-}
-
 function waitNote({ resets_at, retry_at }: NonNullable<Job["limit"]>): string {
   if (resets_at) return `Waiting for your limit to reset ${atReset(resets_at)}.`;
   return `Waiting for your limit to reset. The agent gave no time, so Keebye tries again${retry_at ? ` ${atReset(retry_at)}` : " later"}.`;
@@ -215,7 +227,7 @@ function stateNote(job: Job): string {
 const sameEasy = (a: EasyTask, b: EasyTask): boolean =>
   a.label === b.label && a.task === b.task && (a.project ?? null) === (b.project ?? null) && a.autonomy === b.autonomy;
 
-/** Too long to show open in a list of tasks. */
+/** Too long to show in full above the buttons. */
 const isLong = (text: string): boolean => text.length > 600 || text.split("\n").length > 12;
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
@@ -229,14 +241,12 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
 function prose(className: string, text: string): HTMLParagraphElement {
   const node = make("p", className, text);
   node.dir = "auto";
-  // A browser pins the text in a list item to the side its list starts on.
   node.style.textAlign = "start";
   return node;
 }
 
-export function createTasks(apply: Apply) {
+export function createTasks(apply: Apply, room: Room) {
   const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-  const go = (tab: string) => { const button = el<HTMLButtonElement>(`tab-${tab}`); button?.click(); };
 
   let settings: Settings | null = null;
 
@@ -254,13 +264,12 @@ export function createTasks(apply: Apply) {
 
   let account: string | null = null;
   let accountGeneration = 0;
+  /** Tasks need Pro and nothing else. The switch for the second shortcut only decides what a key pair does. */
   let granted = false;
-  const turnedOn = (): boolean => !!settings?.factory_target && granted;
-  const drafting = (): boolean => turnedOn() && (settings?.factory_destination ?? "tasks") === "tasks";
 
   async function refreshStatus(showLoading = false): Promise<void> {
     const generation = ++statusGeneration;
-    if (!drafting()) { availability = { kind: "loading" }; renderStart(); return; }
+    if (!granted) { availability = { kind: "loading" }; renderStart(); return; }
     // Keep a working page on screen while re-checking; only a first look or an
     // explicit "Check again" shows the placeholder.
     if (showLoading || availability.kind === "loading") { availability = { kind: "loading" }; renderStart(); }
@@ -269,7 +278,7 @@ export function createTasks(apply: Apply) {
       if (generation !== statusGeneration) return;
       availability = status?.available
         ? { kind: "ok" }
-        : { kind: "down", message: "Install Claude Code or Codex to run a coding task. Drafts for the ChatGPT and Claude desktop apps work without them." };
+        : { kind: "down", message: "Install Claude Code or Codex on this computer to give a task away." };
     } catch (e) {
       if (generation !== statusGeneration) return;
       availability = { kind: "down", message: `Tasks are not ready: ${taskError(e)}` };
@@ -298,21 +307,12 @@ export function createTasks(apply: Apply) {
   function renderStart(): void {
     el("start-tasks").hidden = !granted;
     const hasCard = card.phase !== "empty";
-    const off = !turnedOn();
-    const state = hasCard ? "ready" : !settings ? "loading" : off ? "off"
-      : availability.kind === "ok" ? "ready" : availability.kind;
+    const state = hasCard ? "ready" : !settings ? "loading" : availability.kind === "ok" ? "ready" : availability.kind;
     el("start-tasks").dataset.state = state;
-    showJobs();
     el("start-loading").hidden = state !== "loading";
     el("start-workspace").hidden = state !== "ready";
-    el("start-notice").hidden = state !== "off" && state !== "down";
-    if (state === "off" && settings) {
-      el("start-notice-text").textContent = "Turn on Factory to create a coding task and review it here.";
-      write(el("start-notice-action"), "Turn on Factory");
-    } else if (state === "down" && availability.kind === "down") {
-      el("start-notice-text").textContent = availability.message;
-      write(el("start-notice-action"), "Check again");
-    }
+    el("start-notice").hidden = state !== "down";
+    if (availability.kind === "down") el("start-notice-text").textContent = availability.message;
   }
 
   // --- The task card --------------------------------------------------------
@@ -328,6 +328,8 @@ export function createTasks(apply: Apply) {
     /** What this code last wrote into the task field, to tell edits apart. */
     written: string;
     projectChosen: boolean;
+    /** Chosen on an earlier page. The list of projects may still be on its way. */
+    wanted: string;
     readOnly: boolean;
     verify: boolean;
     /** Wait at the usage limit and go on after the reset. */
@@ -336,14 +338,16 @@ export function createTasks(apply: Apply) {
     times: number;
     /** Permission for extra repair turns is bound to this draft and project only. */
     retryProject: string | null;
+    /** The agent it was given to in the dialog. Null: the one from the settings. */
+    agent: "claude" | "codex" | null;
   }
-  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, readOnly: false, retryProject: null, verify: settings?.task_review_by_default === true, keepGoing: settings?.task_keep_going === true, times: 1 });
+  const emptyCard = (): Card => ({ phase: "empty", source: "", draft: null, preset: null, armed: false, written: "", projectChosen: false, wanted: "", readOnly: false, retryProject: null, agent: null, verify: settings?.task_review_by_default === true, keepGoing: settings?.task_keep_going === true, times: 1 });
   let card = emptyCard();
   let cardGeneration = 0;
   type Tone = "ok" | "error" | "warn" | "";
-  let cardStatus: { text: string; tone: Tone; link: boolean } = { text: "", tone: "", link: false };
+  let cardStatus: { text: string; tone: Tone } = { text: "", tone: "" };
 
-  const say = (text: string, error = false, link = false, tone: Tone = error ? "error" : "") => { cardStatus = { text, tone, link }; };
+  const say = (text: string, error = false, tone: Tone = error ? "error" : "") => { cardStatus = { text, tone }; };
 
   function findProject(value: string | null | undefined): Project | undefined {
     if (!value) return undefined;
@@ -383,7 +387,7 @@ export function createTasks(apply: Apply) {
   function renderProjectOptions(): void {
     const select = el<HTMLSelectElement>("task-project");
     const previous = select.value;
-    const value = card.projectChosen ? previous : preselectedProject();
+    const value = card.projectChosen ? previous || card.wanted : preselectedProject();
     const extra = card.draft?.project;
     fillOptions(select, "Choose a project…", extra ? { ...extra, detail: card.draft?.project_detail ?? extra.detail } : null, value);
     if (card.armed && select.value !== previous) { card.armed = false; say(""); }
@@ -420,8 +424,9 @@ export function createTasks(apply: Apply) {
     el("task-queued-note").textContent = !waitingDraft ? "" : phase === "empty"
       ? "A voice draft is ready to review." : "Another voice draft is waiting. Start or discard this one first.";
     box.setAttribute("aria-busy", String(busy));
-    el("task-card-empty").hidden = phase !== "empty";
-    el("task-card-body").hidden = phase === "empty";
+    // One thing at a time: the field for a new task, or the draft to check.
+    el("start-column").hidden = phase !== "empty";
+    box.hidden = el("task-card-body").hidden = phase === "empty";
 
     const label = draft?.label ?? preset?.label ?? "";
     write(el("task-text-label"), draft?.translated ? "English translation · Check names and numbers" : "Task");
@@ -472,7 +477,7 @@ export function createTasks(apply: Apply) {
 
     select.disabled = phase === "starting" || !!picking;
     const browse = el<HTMLButtonElement>("task-browse");
-    browse.disabled = phase !== "ready" || !drafting() || !!picking;
+    browse.disabled = phase !== "ready" || !granted || !!picking;
     write(browse, picking ? "Choosing…" : "Browse…");
     const unchosen = phase === "ready" && select.value === "";
     select.dataset.empty = String(unchosen);
@@ -507,8 +512,10 @@ export function createTasks(apply: Apply) {
     status.textContent = cardStatus.text;
     if (cardStatus.text && cardStatus.tone) status.dataset.tone = cardStatus.tone;
     else delete status.dataset.tone;
-    el("task-view-tasks").hidden = !cardStatus.link;
     renderStart();
+    keep();
+    room.changed();
+    room.changed();
   }
 
   /** Who the card's task runs on, in words. */
@@ -520,66 +527,6 @@ export function createTasks(apply: Apply) {
     return choice === "auto" ? "Claude Code or Codex" : agentName(choice)!;
   }
 
-  /** The Factory gesture as keycaps on Start, or why there is none. */
-  function renderShortcut(): void {
-    const keys = el("start-shortcut");
-    if (!keys || !settings) return;
-    const usable = !shortcutFailure(settings) && settings.hotkey !== "Custom" && !conflictingKeys(settings);
-    keys.hidden = !usable;
-    if (usable) {
-      const [modifier, hotkey] = factoryKeys(settings);
-      keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", "+"), make("kbd", "", hotkey));
-      keys.setAttribute("aria-label", shortcutOrder(settings));
-    } else keys.replaceChildren();
-    renderTalkHelp(usable && settings.factory_target);
-    el("task-input-hint").textContent = (isWindows() ? "Ctrl + Enter" : "⌘ + Return") + " drafts it. Nothing runs until you press Start.";
-  }
-
-  /** The spoken-commands card on Start: the same keycaps as the hero. */
-  // Held here: the fallback wording takes the keycaps out of the page.
-  let talkKeys: HTMLElement | null = null;
-  function renderTalkHelp(usable: boolean): void {
-    const keys = talkKeys ??= el("talk-help-keys");
-    const text = el("talk-help-hold-text");
-    if (!keys || !text || !settings) return;
-    if (usable) {
-      const [modifier, hotkey] = factoryKeys(settings);
-      const join = settings.dictation_mode === "tap" ? "then tap" : "+";
-      keys.replaceChildren(make("kbd", "", modifier), make("span", "plus", join), make("kbd", "", hotkey));
-      keys.setAttribute("aria-label", shortcutOrder(settings));
-      text.replaceChildren("Hold ", keys, " and say a task.", tapStopHint(settings));
-    } else {
-      text.replaceChildren(shortcutFailure(settings) ? "Choose a working dictation shortcut in Settings, or type the task above."
-        : !settings.factory_target ? "Turn on Factory, then use your shortcut to describe the task."
-        : "Type a task above. Speaking one needs a preset shortcut.");
-    }
-    el("talk-help-commands").hidden = !(settings.voice_commands ?? false);
-  }
-
-  // --- Works with -----------------------------------------------------------
-
-  /** The agents Factory runs and the terminals it types into, as chips; hidden without the command. */
-  async function refreshTargets(): Promise<void> {
-    const panel = el("works-with");
-    const targets = await supportedTargets();
-    // An older backend has no such command: the panel stays hidden, quietly.
-    if (!targets) { panel.hidden = true; return; }
-    // The app sends the names people know, "Claude Code", not the ids.
-    const offered = new Set(targets.agents.map(agentName));
-    const agentsList = FACTORY_AGENTS.map(id => AGENT_NAMES[id]).filter(name => offered.has(name));
-    const fill = (list: string[], id: string) => {
-      el(id).replaceChildren(...list.map(name => {
-        const chip = make("li", "chip target-chip", name);
-        chip.prepend(targetIcon(name, id === "works-with-agents" ? "agent" : "terminal"));
-        return chip;
-      }));
-      el(`${id}-group`).hidden = list.length === 0;
-    };
-    fill(agentsList, "works-with-agents");
-    fill(targets.terminals, "works-with-terminals");
-    panel.hidden = agentsList.length === 0 && targets.terminals.length === 0;
-  }
-
   /** Put a draft on the card. `source` is what composing it was asked with. */
   function adopt(draft: Draft, source: string, preset: EasyTask | null): void {
     // A task that only seems to ask starts read-only. A limit already set stays.
@@ -588,18 +535,19 @@ export function createTasks(apply: Apply) {
     writeTask(draft.task);
     el<HTMLInputElement>("task-answer").value = "";
     renderProjectOptions();
-    if (noSpecialist(draft)) say(NO_SPECIALIST, false, false, "warn");
+    if (noSpecialist(draft)) say(NO_SPECIALIST, false, "warn");
     else say(draft.question ? "Factory has a question. Answer it, or start the task as it is." : "Ready for review.");
     renderCard();
   }
 
   function focusReview(): void {
+    room.review();
     el("task-text").focus({ preventScroll: true });
     el("task-card").scrollIntoView?.({ block: "start" });
   }
 
-  async function compose(text: string, preset: EasyTask | null, from: "input" | "card"): Promise<void> {
-    if (!drafting() || picking || card.phase === "starting") return;
+  async function compose(text: string, preset: EasyTask | null, from: "input" | "card", agent: Card["agent"] = from === "card" ? card.agent : null): Promise<void> {
+    if (!granted || picking || card.phase === "starting") return;
     const source = text.trim();
     if (!source) {
       say("Say or type what should get done first.", true);
@@ -609,7 +557,7 @@ export function createTasks(apply: Apply) {
     }
     const generation = ++cardGeneration;
     const fresh = from === "input" || preset !== card.preset || card.phase === "empty";
-    card = { ...(fresh ? emptyCard() : card), phase: "composing", source, draft: null, preset, armed: false };
+    card = { ...(fresh ? emptyCard() : card), phase: "composing", source, draft: null, preset, armed: false, agent };
     if (fresh) { el<HTMLTextAreaElement>("task-text").value = ""; writeTask(preset?.task ?? source); }
     renderProjectOptions();
     say("Composing your task…");
@@ -617,7 +565,7 @@ export function createTasks(apply: Apply) {
     // Move at the user's action, never on a late reply when focus may be elsewhere.
     if (fresh) focusReview();
     try {
-      const draft = await invoke<Draft>("tasks_compose", { text: source });
+      const draft = await invoke<Draft>("tasks_compose", { text: source, ...(agent && { agent }) });
       if (generation !== cardGeneration) return;
       if (!draft || typeof draft.draft_id !== "string") throw "Keebye could not read this task.";
       const input = el<HTMLTextAreaElement>("task-input");
@@ -626,14 +574,14 @@ export function createTasks(apply: Apply) {
     } catch (e) {
       if (generation !== cardGeneration) return;
       card.phase = "failed";
-      if (needsPro(e)) say(NEEDS_PRO_TEXT, false, false, "warn");
+      if (needsPro(e)) say(NEEDS_PRO_TEXT, false, "warn");
       else say(`Could not compose the task: ${taskError(e)}`, true);
       renderCard();
     }
   }
 
   async function chooseProject(): Promise<void> {
-    if (picking || !drafting() || card.phase !== "ready" || !card.draft) return;
+    if (picking || !granted || card.phase !== "ready" || !card.draft) return;
     const request = picking = Symbol();
     card.armed = false;
     say("");
@@ -674,7 +622,7 @@ export function createTasks(apply: Apply) {
     const text = el<HTMLTextAreaElement>("task-text").value.trim();
     if (card.phase === "failed") { await compose(text, card.preset, "card"); return; }
     const draft = card.draft;
-    if (!drafting() || picking || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
+    if (!granted || picking || card.phase !== "ready" || !draft || noSpecialist(draft)) return;
     const select = el<HTMLSelectElement>("task-project");
     if (!text) { say("Write the task first.", true); renderCard(); el("task-text").focus(); return; }
     if (!select.value) {
@@ -686,7 +634,7 @@ export function createTasks(apply: Apply) {
       if (!card.armed) {
         card.armed = true;
         say(card.keepGoing || card.times > 1 ? "This agent can change files in the selected project, and may work for hours without you. Confirm to proceed."
-          : "This agent can edit files locally in the selected project. Confirm to proceed.", false, false, "warn");
+          : "This agent can edit files locally in the selected project. Confirm to proceed.", false, "warn");
         renderCard();
         el("task-status").scrollIntoView?.({ block: "nearest" });
         return;
@@ -715,17 +663,15 @@ export function createTasks(apply: Apply) {
       if (generation !== cardGeneration) return;
       card = emptyCard();
       el<HTMLTextAreaElement>("task-text").value = "";
-      say(`Started${started?.label ? `: ${started.label}` : ""}. Follow it below.`, false, true, "ok");
+      say("");
       renderProjectOptions();
       renderCard();
-      // Start is gone with the card, so the keyboard goes on at the link beside the message.
-      const lost = document.activeElement === document.body || document.activeElement === beforeStart;
-      if (lost && el("task-card-body").contains(beforeStart)) el("task-view-tasks").focus({ preventScroll: true });
+      if (typeof started?.job_id === "string") room.started(started.job_id);
     } catch (e) {
       if (generation !== cardGeneration) return;
       card.phase = "ready";
       card.armed = false;
-      if (needsPro(e)) say(NEEDS_PRO_TEXT, false, false, "warn");
+      if (needsPro(e)) say(NEEDS_PRO_TEXT, false, "warn");
       else say(`Could not start the task: ${taskError(e)}`, true);
       renderCard();
       const start = el("task-start");
@@ -741,10 +687,10 @@ export function createTasks(apply: Apply) {
 
   /** Draft a task that has ended once more, or hand one at its usage limit to the other agent. */
   async function again(job: Job, switchAgent: boolean): Promise<void> {
-    if (!drafting() || working.has(job.id)) return;
+    if (!granted || working.has(job.id)) return;
     if (card.phase !== "empty") {
       // The draft on the card may hold the person's own words.
-      rowErrors.set(job.id, "Start or discard the draft above first.");
+      rowErrors.set(job.id, "Start or discard the draft of the new task first.");
       renderJobs();
       return;
     }
@@ -971,7 +917,7 @@ export function createTasks(apply: Apply) {
   const feedShown = (job: Job): boolean => !activityMissing && !feeds.get(job.id)?.failed;
 
   function wantsActivity(job: Job): boolean {
-    if (document.hidden || !turnedOn() || !feedShown(job) || !isOpen(job) || el("panel-factory")?.hidden) return false;
+    if (document.hidden || !granted || !feedShown(job) || !isOpen(job) || !room.host(job.id)) return false;
     const feed = feeds.get(job.id);
     return live(job) || !feed?.final;
   }
@@ -1161,7 +1107,7 @@ export function createTasks(apply: Apply) {
 
   async function refreshJobs(force = false): Promise<void> {
     const generation = ++jobsGeneration;
-    if (!turnedOn()) { renderJobs(force); return; }
+    if (!granted) { renderJobs(force); return; }
     try {
       const list = await invoke<Job[]>("tasks_list");
       await released();
@@ -1174,6 +1120,18 @@ export function createTasks(apply: Apply) {
       jobsError = taskError(e);
     }
     renderJobs(force);
+    if (wanted && !jobsError) {
+      const id = wanted;
+      wanted = null;
+      if (jobs?.some(job => job.id === id)) room.show(id);
+    }
+  }
+
+  /** The task that "Open" on a notice leads to, until the list is read. */
+  let wanted: string | null = null;
+  function find(id: string): void {
+    wanted = id;
+    void refreshJobs();
   }
 
   /** Adopt the Job a respond or cancel returned, ahead of the next full read. */
@@ -1184,7 +1142,7 @@ export function createTasks(apply: Apply) {
   }
 
   async function act(id: string, command: "tasks_respond" | "tasks_cancel", failure: string, args: Record<string, string>): Promise<void> {
-    if (!turnedOn() || working.has(id)) return;
+    if (!granted || working.has(id)) return;
     const epoch = accountGeneration;
     // The pressed control is about to go, so the keyboard waits on the task itself.
     const pressed = document.activeElement as HTMLElement | null;
@@ -1211,16 +1169,16 @@ export function createTasks(apply: Apply) {
 
   /** Everything a row shows, except how long ago that was. */
   const rowKey = (job: Job): string => JSON.stringify([job, job.limit?.resets_at && resetNote(job.limit.resets_at), working.has(job.id), confirming.has(job.id), rowErrors.get(job.id),
-    opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, drafting()]);
+    opened.get(job.id), feeds.has(job.id), feeds.get(job.id)?.failed, activityMissing, granted]);
   const drawn = new WeakMap<Element, string>();
-  const tellTimes = (): void => { for (const time of el("tasks-list").querySelectorAll("time")) write(time, relativeTime(time.dateTime)); };
+  const tellTimes = (): void => { for (const time of document.querySelectorAll<HTMLTimeElement>(".task-row time")) write(time, relativeTime(time.dateTime)); };
 
-  function jobRow(job: Job): HTMLLIElement {
+  function jobRow(job: Job): HTMLElement {
     const state = STATE[job.state] ? job.state : "queued";
     const busy = working.has(job.id);
     const waiting = waits(job);
     const shown = waiting ? "waiting" : state;
-    const row = make("li", "task-row");
+    const row = make("article", "task-row");
     row.dataset.state = shown;
     row.setAttribute("aria-busy", String(busy));
     const control = <T extends HTMLElement>(node: T, role: string): T => { node.dataset.role = role; node.dataset.job = job.id; return node; };
@@ -1238,7 +1196,6 @@ export function createTasks(apply: Apply) {
       return node;
     };
 
-    const head = make("div", "task-row-head");
     const copy = make("div", "task-row-copy");
     // A task handed over ends with a note for the agent (task_limit.rs). The person asked only for what is before it.
     copy.append(prose("task-row-title", job.task.split("\n\nAnother coding agent worked on this task")[0]));
@@ -1246,7 +1203,10 @@ export function createTasks(apply: Apply) {
     const time = make("time", "", relativeTime(job.updated_at));
     time.dateTime = job.updated_at;
     if (time.textContent) hover(time, `Last change: ${new Date(job.updated_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`);
-    if (job.project) meta.append(hover(make("span", "", job.project), "The project this task works in"));
+    const ended = ["done", "failed", "cancelled"].includes(state);
+    // The header of the pane has the project, and the same state in one word for every kind of run.
+    meta.append(hover(make("span", "task-row-state", waiting ? "Waiting" : STATE[state]), stateNote(job)));
+    if (!ended && time.textContent) meta.append(make("span", "", "Last change"));
     meta.append(time);
     copy.append(meta);
     if (job.round && job.rounds) copy.append(hover(make("p", "review-state", `Round ${job.round} of ${job.rounds}`), `Keebye sends this prompt ${job.rounds} times in the same conversation`));
@@ -1256,16 +1216,7 @@ export function createTasks(apply: Apply) {
       hover(review, "The extra review turn you asked for");
       copy.append(review);
     }
-    const pill = make("span", "state-pill");
-    pill.dataset.state = shown;
-    hover(pill, stateNote(job));
-    const icon = make("span", "state-icon", STATE[state].icon);
-    icon.setAttribute("aria-hidden", "true");
-    pill.append(icon, waiting ? "Waiting" : STATE[state].label);
-    const side = make("div", "task-row-side");
-    side.append(pill);
-    head.append(copy, side);
-    row.append(head);
+    row.append(copy);
 
     if (state === "needs_you" && !job.question) {
       // Waiting with no question is a plan waiting for approval. Plans are
@@ -1319,20 +1270,20 @@ export function createTasks(apply: Apply) {
       go.addEventListener("click", () => void act(job.id, "tasks_respond", "Could not continue the task", {}));
       actions.append(go);
       const other = job.limit!.other_agent;
-      if (other && drafting()) {
+      if (other && granted) {
         const hand = control(make("button", "pill-button", `Continue with ${other}`), "continue-other");
         hand.type = "button"; hand.disabled = busy;
         hand.setAttribute("aria-label", `Continue with ${other}: ${job.task}`);
-        hover(hand, waiting ? `Drafts it for ${other}. Once you start that draft, this task stops.` : `Drafts it for ${other} on the card above. Nothing starts yet.`);
+        hover(hand, waiting ? `Drafts it for ${other}. Once you start that draft, this task stops.` : `Drafts it for ${other}. Nothing starts yet.`);
         hand.addEventListener("click", () => void again(job, true));
         actions.append(hand);
       }
     }
-    if (["done", "failed", "cancelled"].includes(state) && drafting()) {
+    if (ended && granted) {
       const repeat = control(make("button", "quiet", "Run again"), "again");
       repeat.type = "button"; repeat.disabled = busy;
       repeat.setAttribute("aria-label", `Run again: ${job.task}`);
-      hover(repeat, "Puts the same task on the card above. Nothing starts yet.");
+      hover(repeat, "Drafts the same task once more. Nothing starts yet.");
       repeat.addEventListener("click", () => void again(job, false));
       actions.append(repeat);
     }
@@ -1354,7 +1305,7 @@ export function createTasks(apply: Apply) {
         cancel.setAttribute("aria-label", `Stop task: ${job.task}`);
         hover(cancel, "Stops this task. Keebye asks once more first.");
         cancel.addEventListener("click", () => { confirming.add(job.id); renderJobs(); focusControl(job.id, "cancel-keep"); });
-        (waiting ? actions : side).append(cancel);
+        actions.append(cancel);
       }
     }
     if (folded) actions.prepend(folded);
@@ -1364,78 +1315,84 @@ export function createTasks(apply: Apply) {
   }
 
   const focusControl = (job: string, role: string, options?: FocusOptions) => {
-    for (const node of el("tasks-list").querySelectorAll<HTMLElement>("[data-role]")) {
+    for (const node of document.querySelectorAll<HTMLElement>("[data-job][data-role]")) {
       if (node.dataset.job === job && node.dataset.role === role) { node.focus(options); return node; }
     }
     return null;
   };
 
-  /** The box with the tasks stays away while it could only repeat what stands above it. */
-  function showJobs(): void {
-    const state = el("start-tasks").dataset.state;
-    el("factory-jobs").hidden = !granted || state === "off" ||
-      (jobs?.length === 0 && state === "down") || (settings?.factory_destination !== "tasks" && !jobs?.length);
-  }
-
+  /** The tasks whose pane is open are drawn into it. The list has all of them. */
   function renderJobs(force = false): void {
-    const list = el("tasks-list");
-    const message = el("tasks-message");
-    const action = el<HTMLButtonElement>("tasks-message-action");
-    showJobs();
-    const waiting = turnedOn() && jobs === null && jobsError === null;
-    const needs = (jobs ?? []).filter(job => job.state === "needs_you").length;
-    const badge = el("tasks-badge");
-    badge.hidden = needs === 0 || !turnedOn();
-    write(badge, String(needs));
-    badge.title = needs === 1 ? "1 task needs you" : `${needs} tasks need you`;
-    badge.setAttribute("aria-label", badge.title);
-    el("tab-factory").dataset.hover = tasksNow(turnedOn() && jobs || []);
-    if (waiting) return; // The placeholder rows from the page stay until the first answer.
+    el("tasks-message").hidden = !granted || jobsError === null;
+    if (jobsError !== null) write(el("tasks-message-text"), `Could not load your tasks: ${jobsError}`);
+    if (!granted) stopPolling();
+    if (!granted || !jobs) { room.changed(); return; }
 
-    const key = JSON.stringify([turnedOn(), jobs, jobsError, [...confirming], [...working], [...rowErrors], [...opened], activityMissing,
-      jobs?.map(job => job.limit?.resets_at && resetNote(job.limit.resets_at))]);
+    const here = jobs.flatMap(job => { const host = room.host(job.id); return host ? [{ job, host }] : []; });
+    const key = JSON.stringify([jobs, [...confirming], [...working], [...rowErrors], [...opened], activityMissing, here.map(({ job }) => job.id),
+      jobs.map(job => job.limit?.resets_at && resetNote(job.limit.resets_at))]);
     if (!force && key === renderedJobs) { tellTimes(); kickActivity(); return; }
     renderedJobs = key;
-    list.setAttribute("aria-busy", "false");
 
-    const show = (text: string, button: string, target: "retry" | "compose") => {
-      list.replaceChildren(); list.hidden = true; message.hidden = false;
-      el("tasks-message-text").textContent = text;
-      write(action, button); action.dataset.target = target;
-    };
-    if (!turnedOn()) { stopPolling(); return; }
-    if (jobsError !== null) { show(`Could not load your tasks: ${jobsError}`, "Try again", "retry"); return; }
-    if (!jobs || jobs.length === 0) { show("No tasks yet. Draft one above and it will show up here.", "Draft a task", "compose"); return; }
-
-    // Rebuilding the rows must not take the keyboard away from an answer.
+    // Rebuilding a task must not take the keyboard away from an answer.
     const active = document.activeElement as HTMLElement | null;
-    const held = active && list.contains(active) && active.dataset.role
-      ? { job: active.dataset.job!, role: active.dataset.role, at: (active as HTMLInputElement).selectionStart } : null;
+    const held = active?.dataset.job && active.dataset.role
+      ? { job: active.dataset.job, role: active.dataset.role, at: (active as HTMLInputElement).selectionStart } : null;
     const live = new Set(jobs.map(job => job.id));
     for (const store of [answers, rowErrors]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     for (const id of confirming) if (!live.has(id)) confirming.delete(id);
     for (const store of [feeds, opened]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
-    message.hidden = true; list.hidden = false;
-    const long = () => list.querySelectorAll<HTMLElement>(".task-row-long");
-    const places = new Map([...long()].map(node => [node.dataset.job, node.scrollTop]));
-    const settle = glide(() => list.children, row => row.dataset.job ?? row);
-    // A row that says the same stays where it is, with the button someone may be pressing.
-    const before = new Map([...list.children].map(row => [drawn.get(row), row]));
-    const rows = jobs.map(job => before.get(rowKey(job)) ?? jobRow(job));
-    for (const row of [...list.children]) if (!rows.includes(row)) row.remove();
-    rows.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null); });
+    for (const { job, host } of here) {
+      const old = host.firstElementChild;
+      // A task that says the same stays, with the button someone may be pressing.
+      if (old && drawn.get(old) === rowKey(job)) continue;
+      const long = old?.querySelector(".task-row-long")?.scrollTop ?? 0;
+      host.replaceChildren(jobRow(job));
+      const node = host.querySelector(".task-row-long");
+      if (node) node.scrollTop = long;
+      // A moved feed forgets where it was scrolled to.
+      const feed = feeds.get(job.id);
+      if (feed && host.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
+    }
     tellTimes();
-    for (const node of long()) node.scrollTop = places.get(node.dataset.job) ?? 0;
-    // A moved feed forgets where it was scrolled to.
-    for (const feed of feeds.values()) if (list.contains(feed.node)) feed.log.scrollTop = feed.stuck ? feed.log.scrollHeight : feed.top;
-    settle();
+    room.changed();
     kickActivity();
     if (held && !active!.isConnected) {
-      // Where the page is scrolled to is the reader's choice too.
+      // Where the pane is scrolled to is the reader's choice too.
       const node = focusControl(held.job, held.role, { preventScroll: true });
       if (node instanceof HTMLInputElement && held.at !== null) node.setSelectionRange(held.at, held.at);
     }
   }
+
+  /** The last thing an agent said or did, as far as its open pane has read it. */
+  const lastStep = (id: string): string => {
+    const steps = feeds.get(id)?.log.querySelectorAll(".act-say .act-text, .act-run code, .act-file, .act-step .act-text");
+    return steps?.[steps.length - 1]?.textContent ?? "";
+  };
+
+  /** Every task as the list shows it. `away` says whether its result was looked at. */
+  function runs(now: number, news: ReadonlyMap<string, News>, away: (job: Job) => boolean): Run[] {
+    return (granted && jobs || []).map(job => jobRun(job, { now, away: away(job), step: lastStep(job.id), news: news.get("task:" + job.id) }));
+  }
+
+  /** The draft of a new task as the list shows it, once there is one. */
+  function draftRun(): Run | null {
+    if (!granted) return null;
+    const typed = el<HTMLTextAreaElement>("task-input").value.trim();
+    if (card.phase === "empty" && !waitingDraft) return !typed ? null
+      : { key: DRAFT, kind: "task", id: "draft", name: typed.split("\n")[0], project: "", agent: null, state: "resting", line: "Not sent yet" };
+    const words = card.phase === "empty" ? waitingDraft!.task : el<HTMLTextAreaElement>("task-text").value.trim() || card.source;
+    const busy = card.phase === "composing" || card.phase === "starting";
+    const project = findProject(el<HTMLSelectElement>("task-project").value);
+    return {
+      key: DRAFT, kind: "task", id: "draft", name: words.split("\n")[0] || "New task", project: card.phase === "empty" ? "" : project?.name ?? "",
+      agent: null, state: busy ? "working" : "needs_you",
+      line: card.phase === "composing" ? "Writing the task" : card.phase === "starting" ? "Starts in a moment" : card.phase === "failed" ? "Could not be written. Try again." : "Check it, then press Start",
+    };
+  }
+
+  /** For a pane that has just been opened. */
+  const draw = (): void => renderJobs(true);
 
   // --- Wiring -----------------------------------------------------------------
 
@@ -1449,12 +1406,64 @@ export function createTasks(apply: Apply) {
     card = emptyCard();
     el<HTMLTextAreaElement>("task-text").value = "";
     adopt(draft, draft.task, null);
-    go("factory");
     focusReview();
   }
 
+  // --- A draft outlives its window ---------------------------------------------
+
+  let keepTimer: ReturnType<typeof setTimeout> | null = null;
+  let told = "null";
+  /** What the app keeps for the next page. Also the words nobody has sent yet. */
+  function unfinished(): Kept | null {
+    // Once Start is pressed the task belongs to the agent. A draft of it here could be started twice.
+    const typed = el<HTMLTextAreaElement>("task-input").value, open = card.phase !== "empty" && card.phase !== "starting";
+    if (!open && !waitingDraft && !typed.trim()) return null;
+    return {
+      draft: open ? card.draft : null, next: waitingDraft, text: open ? el<HTMLTextAreaElement>("task-text").value : typed, source: card.source, preset: card.preset,
+      project: el<HTMLSelectElement>("task-project").value, readOnly: card.readOnly, verify: card.verify, keepGoing: card.keepGoing, times: card.times,
+    };
+  }
+  function keep(): void {
+    if (!granted || !restored) return;
+    if (keepTimer !== null) clearTimeout(keepTimer);
+    keepTimer = setTimeout(keepNow, 300);
+  }
+  function keepNow(): void {
+    if (keepTimer !== null) clearTimeout(keepTimer);
+    keepTimer = null;
+    if (!granted || !restored) return;
+    const now = JSON.stringify(unfinished());
+    if (now === told) return;
+    told = now;
+    void invoke("tasks_keep_review", { review: now === "null" ? null : now }).catch(() => { told = ""; });
+  }
+
+  /** Whether the page has what an earlier one left. Until then it must not overwrite that. */
+  let restored = false;
+  async function restore(): Promise<void> {
+    const epoch = accountGeneration;
+    let left: Kept | null = null;
+    try { left = JSON.parse(await invoke<string | null>("tasks_kept_review") ?? "null") as Kept | null; } catch { /* An older app keeps nothing. */ }
+    if (epoch !== accountGeneration) return;
+    restored = true;
+    if (!left || card.phase !== "empty") return;
+    if (left.next && typeof left.next.draft_id === "string") waitingDraft = left.next;
+    if (left.draft && typeof left.draft.draft_id === "string") {
+      card = { ...emptyCard(), readOnly: left.readOnly === true, verify: left.verify === true, keepGoing: left.keepGoing === true, times: Number(left.times) || 1 };
+      adopt(left.draft, left.source, left.preset ?? null);
+      card.readOnly = left.readOnly === true;
+      el<HTMLTextAreaElement>("task-text").value = left.text;
+      // Not the project of the draft: the one that was chosen, as soon as the list has it.
+      el<HTMLSelectElement>("task-project").value = "";
+      card.projectChosen = true;
+      card.wanted = left.project;
+    } else if (!el<HTMLTextAreaElement>("task-input").value) el<HTMLTextAreaElement>("task-input").value = left.text || left.source || "";
+    renderProjectOptions();
+    renderCard();
+  }
+
   async function takeDraft(): Promise<void> {
-    if (!drafting() || waitingDraft) return;
+    if (!granted || !restored || waitingDraft) return;
     if (reading) { requested = true; return; }
     const epoch = accountGeneration;
     reading = true;
@@ -1464,14 +1473,15 @@ export function createTasks(apply: Apply) {
         const draft = await invoke<Draft | null>("tasks_pending_draft");
         if (epoch !== accountGeneration || !draft || typeof draft.draft_id !== "string"
             || draft.draft_id === card.draft?.draft_id) return;
-        if (card.phase !== "empty" || !drafting() || el<HTMLTextAreaElement>("task-input").value.trim()) {
+        if (card.phase !== "empty" || !granted || el<HTMLTextAreaElement>("task-input").value.trim()) {
           waitingDraft = draft;
+          room.review();
           renderCard();
           return;
         }
         showDraft(draft);
         requested = true;
-      } while (requested && drafting());
+      } while (requested && granted);
     } catch {
       // No details from private tasks belong in the console.
     } finally {
@@ -1484,15 +1494,15 @@ export function createTasks(apply: Apply) {
     stopPolling();
     waitingDraft = null;
     reading = requested = false;
-    jobs = null; jobsError = null; renderedJobs = "";
+    jobs = null; jobsError = null; wanted = null; renderedJobs = "";
+    restored = false; told = "null";
+    if (keepTimer !== null) clearTimeout(keepTimer);
+    keepTimer = null;
     projects = [];
     availability = { kind: "loading" };
     for (const map of [feeds, opened, confirming, answers, working, rowErrors]) map.clear();
     activityMissing = false;
-    el("tasks-list").replaceChildren();
     el("tasks-message").hidden = true;
-    el("tasks-badge").hidden = true;
-    el("tab-factory").dataset.hover = tasksNow([]);
     el<HTMLTextAreaElement>("task-input").value = "";
     editorOpen = false;
     editing = null;
@@ -1512,12 +1522,15 @@ export function createTasks(apply: Apply) {
       renderEasy();
       void refreshStatus();
       void refreshJobs(true);
-      void takeDraft();
+      void restore().then(takeDraft);
     }
+    // What belonged to the account before leaves the screen now, not with the next answer.
+    room.changed();
   }
 
   function wire(): void {
-    if (isWindows()) el("talk-help-commands").lastElementChild!.textContent = "Voice commands apply only during regular dictation. A Factory draft never presses Enter.";
+    write(el("task-input-hint"), (isWindows() ? "Ctrl + Enter" : "⌘ + Return") + " drafts it. Nothing runs until you press Start.");
+    for (const field of ["task-input", "task-text"]) el(field).addEventListener("input", keep);
     el("task-compose").addEventListener("click", () => void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"));
     el("task-input").addEventListener("keydown", event => {
       if (deliberateReturn(event) && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void compose(el<HTMLTextAreaElement>("task-input").value, null, "input"); }
@@ -1538,6 +1551,7 @@ export function createTasks(apply: Apply) {
     el("task-browse").addEventListener("click", () => void chooseProject());
     el("task-project").addEventListener("change", () => {
       card.projectChosen = true;
+      card.wanted = "";
       updateReview();
     });
     el("task-read-only").addEventListener("change", () => {
@@ -1565,10 +1579,7 @@ export function createTasks(apply: Apply) {
     });
     el("task-text").addEventListener("input", () => { if (card.armed) { card.armed = false; say(""); renderCard(); } });
 
-    el("start-notice-action").addEventListener("click", () => {
-      if (turnedOn()) { void refreshStatus(true); return; }
-      void apply(next => { next.factory_target = true; });
-    });
+    el("start-notice-action").addEventListener("click", () => void refreshStatus(true));
 
     el("easy-edit").addEventListener("click", () => {
       editorOpen = !editorOpen;
@@ -1580,19 +1591,10 @@ export function createTasks(apply: Apply) {
     el("easy-form").addEventListener("submit", event => { event.preventDefault(); submitEasy(); });
     el("easy-cancel").addEventListener("click", () => { editing = null; loadEasyForm(null); easyStatus(""); renderEasyControls(); });
 
-    el("tasks-refresh").addEventListener("click", () => void refreshJobs(true));
-    el("task-view-tasks").addEventListener("click", () => {
-      el("tasks-list").scrollIntoView?.({ block: "start" });
-      if (jobs?.length) focusControl(jobs[0].id, "row", { preventScroll: true });
-    });
-    el("tasks-message-action").addEventListener("click", () => {
-      const target = el("tasks-message-action").dataset.target;
-      if (target === "retry") void refreshJobs(true);
-      else if (target === "compose") { el("start-tasks").scrollIntoView?.({ block: "start" }); el("task-input")?.focus(); }
-    });
+    el("tasks-message-action").addEventListener("click", () => void refreshJobs(true));
 
     el("task-next").addEventListener("click", () => {
-      if (!drafting() || card.phase !== "empty" || !waitingDraft) return;
+      if (!granted || card.phase !== "empty" || !waitingDraft) return;
       const next = waitingDraft;
       waitingDraft = null;
       showDraft(next);
@@ -1610,38 +1612,33 @@ export function createTasks(apply: Apply) {
       if (document.hidden) stopPolling();
       else if (jobs?.some(wantsActivity)) void refreshJobs();
     });
-    void refreshTargets();
+    window.addEventListener("pagehide", keepNow);
     window.addEventListener("focus", () => { if (settings) { void refreshStatus(); void refreshJobs(); } });
   }
 
   /** Called on every settings render; `next` is the last known-good settings. */
   function render(next: Settings): void {
     const first = settings === null;
-    const was = turnedOn();
-    const changed = settings?.factory_destination !== next.factory_destination;
-    if (changed) picking = null;
-    if (card.armed && (changed || settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
+    if (card.armed && (settings?.task_agent !== next.task_agent || settings?.task_autonomy_cap !== next.task_autonomy_cap)) {
       card.armed = false;
       say("");
     }
     settings = next;
-    if (was && !turnedOn()) clearPrivateState();
-    renderShortcut();
+    // The keys that speak a task from any app, while they do so.
+    const speaks = next.factory_target && next.factory_destination === "tasks" && next.hotkey !== "Custom" && !shortcutFailure(next) && !conflictingKeys(next);
+    write(el("task-speak-note"), speaks ? `From any app, hold ${shortcutOrder(next)} and say it.${tapStopHint(next)}` : "");
     renderProjectOptions();
     renderEasy();
     renderCard();
-    if (changed || first || was !== turnedOn()) { void refreshStatus(); void refreshJobs(true); void takeDraft(); }
+    if (first && account !== null) { void refreshStatus(); void refreshJobs(true); void restore().then(takeDraft); }
   }
 
-  function viewOpened(tabId: string): void {
-    if (!settings) return;
-    if (tabId === "tab-factory") { void refreshStatus(); void refreshJobs(true); }
-    else stopPolling();
+  /** Words for a new task, from the dialog. What was chosen there stands on the card. */
+  function hand(text: string, agent: "claude" | "codex", project: string, autonomy: "read" | "edit"): string {
+    if (card.phase !== "empty") return "Start or discard the draft of the new task first.";
+    void compose(text, { label: "", task: text, project: project || null, autonomy }, "input", agent);
+    return "";
   }
 
-  const hasDraft = (): boolean => !!waitingDraft || card.phase !== "empty"
-    || !!el<HTMLTextAreaElement>("task-input").value.trim();
-  const hasWork = (): boolean => hasDraft() || !!jobs?.some(active);
-
-  return { wire, render, renderShortcut, viewOpened, setAccount, hasDraft, hasWork };
+  return { wire, render, setAccount, draw, find, runs, draftRun, hand, keepNow, job: (id: string) => jobs?.find(job => job.id === id), allowed: () => granted };
 }

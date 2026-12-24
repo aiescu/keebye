@@ -1,0 +1,22 @@
+{
+  "hotkey": "RightOption",
+  "engine": "auto",
+  "dictionary": [
+    ["key buy", "Keebye"],
+    ["cooper netties", "Kubernetes"]
+  ],
+  "enhancement_default": true,
+  "per_app_enhancement": {
+    "com.example.editor": false
+  },
+  "restore_clipboard": false,
+  "onboarding_done": true,
+  "auto_gain": false,
+  "stt_engine": "canary",
+  "polish_mode": "rule_based",
+  "stt_language": "ro",
+  "translate_to_english": false,
+  "history_enabled": true,
+  "history_encrypted": true,
+  "insert_mode": "type"
+}

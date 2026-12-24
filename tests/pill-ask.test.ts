@@ -144,9 +144,10 @@ test('a boot snapshot that is not a question shows nothing', async () => {
 test('the question card does not disturb the pill itself', async () => {
   await boot();
   const pill = document.getElementById('pill') as HTMLElement;
-  const before = { state: pill.dataset.state, mode: pill.dataset.mode, rest: pill.dataset.rest };
+  const before = pill.outerHTML;
   await changeQuestion('Which branch?');
-  expect({ state: pill.dataset.state, mode: pill.dataset.mode, rest: pill.dataset.rest }).toEqual(before);
+  expect(pill.outerHTML).toBe(before);
+  expect(pill.classList.contains('visible')).toBe(false);
   expect(pill.querySelector('.label')?.textContent).toBe('');
 });
 
@@ -195,7 +196,7 @@ test('the accessible status warns about routing without announcing an agent’s 
   await settle();
   expect(status.textContent).toContain('agent is waiting');
   await changeQuestion(null);
-  expect(status.textContent).toBe('Ready to dictate');
+  expect(status.textContent).toBe('');
   await changeQuestion('Another secret question', 2);
   expect(status.textContent).toContain('agent is waiting');
   events['pill-state']({ payload: 'recording' });

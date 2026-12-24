@@ -8,14 +8,12 @@
     <script type="module" src="/src/pill.ts" defer></script>
   </head>
   <body>
-    <!-- Persistent widget. Starts hidden (opacity 0) to avoid a launch flash;
-         pill.ts resolves the initial state, fades it in, then keeps it visible:
-         a compact mic at rest, download progress while fetching the model, and
-         pipeline labels while dictating. -->
+    <!-- There only while pill.ts has something to say. At rest the window is
+         empty. -->
     <!-- Announce transitions separately so neither the timer nor the private
          transcript is read aloud as the user dictates. -->
     <div id="pill-status" role="status" aria-atomic="true"></div>
-    <div id="pill" class="pill" data-state="idle" data-mode="status" data-rest="mic" aria-hidden="true">
+    <div id="pill" class="pill" data-state="idle" data-mode="status" aria-hidden="true">
       <span class="mic" aria-hidden="true"></span>
       <div class="dot"></div>
       <div class="bars">

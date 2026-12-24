@@ -1,7 +1,7 @@
-//! Dashboard and onboarding reads: `insights_stats`, `system_profile` and
-//! `referral_info`. The decisions (bucketing, streaks, wpm, the engine rule,
-//! the referral code) live in `keebye_core::insights`; this module reads the
-//! history database, the local clock and the hardware.
+//! Dashboard and onboarding reads: `insights_stats` and `system_profile`. The
+//! decisions (bucketing, streaks, wpm, the engine rule) live in
+//! `keebye_core::insights`; this module reads the history database, the local
+//! clock and the hardware.
 
 use keebye_core::insights::{self, DayBucket};
 use serde::Serialize;
@@ -223,14 +223,15 @@ fn gb(bytes: u64) -> u64 {
     (bytes + (1 << 29)) >> 30
 }
 
+/// The names of Settings → Speech, as in `src/engine-names.ts`.
 fn engine_label(engine: &str) -> &'static str {
     match engine {
-        "parakeet_fp32" => "Parakeet — Max (FP32)",
-        "parakeet_int8_202612" => "Parakeet — December 2026 (Int8)",
-        "canary" => "Canary — Multilingual (Int8)",
-        "canary_202612" => "Canary — December 2026 (Int8)",
+        "parakeet_fp32" => "Parakeet Max",
+        "parakeet_int8_202612" => "Parakeet · Dec 2026",
+        "canary" => "Canary Multilingual",
+        "canary_202612" => "Canary · Dec 2026",
         "native" => "Native (Apple Speech)",
-        _ => "Parakeet — Standard (Int8)",
+        _ => "Parakeet Standard",
     }
 }
 
@@ -339,43 +340,6 @@ pub async fn system_profile(
     tauri::async_runtime::spawn_blocking(move || read_profile(pick))
         .await
         .map_err(|e| e.to_string())
-}
-
-/// Payload of `referral_info`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ReferralInfo {
-    pub link: String,
-    pub invited: u32,
-    pub poc: bool,
-}
-
-fn referral_for(account_key: &str) -> ReferralInfo {
-    ReferralInfo {
-        link: format!(
-            "https://keebye.com/ref/{}",
-            insights::referral_code(account_key)
-        ),
-        invited: 0,
-        poc: true,
-    }
-}
-
-/// The signed-in account's referral link.
-///
-/// Proof of concept: there is no backend endpoint yet. The code is derived
-/// locally (8 digits, a salted hash of the account id, never the id itself),
-/// nothing is registered with the server, and `invited` is always 0.
-#[tauri::command]
-pub fn referral_info(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
-) -> Result<ReferralInfo, String> {
-    admit_dashboard(webview.label())?;
-    let key = app
-        .try_state::<crate::auth::AuthState>()
-        .and_then(|auth| auth.account_key())
-        .ok_or_else(|| "Sign in to get your referral link.".to_string())?;
-    Ok(referral_for(&key))
 }
 
 #[cfg(test)]
@@ -495,22 +459,34 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_has_the_name_that_settings_shows() {
+        let page = include_str!("../../settings.html");
+        for engine in [
+            "parakeet_int8",
+            "parakeet_int8_202612",
+            "parakeet_fp32",
+            "canary",
+            "canary_202612",
+            "native",
+        ] {
+            let option = format!("<option value=\"{engine}\">{} · ", engine_label(engine));
+            assert!(page.contains(&option), "{option}");
+        }
+    }
+
+    #[test]
     fn recommendation_names_a_supported_engine_with_its_size() {
         let int8 = recommended(insights::recommend_engine(&[], &[]));
         assert_eq!(int8.engine, "parakeet_int8");
-        assert_eq!(int8.label, "Parakeet — Standard (Int8)");
+        assert_eq!(int8.label, "Parakeet Standard");
         assert_eq!(int8.size_mb, 671);
         assert_eq!(size_mb("parakeet_int8_202612"), 660);
         assert_eq!(size_mb("canary_202612"), 1_050);
-        assert_eq!(
-            engine_label("canary_202612"),
-            "Canary — December 2026 (Int8)"
-        );
         assert!(!int8.reason.is_empty());
         let dec = recommended(insights::recommend_engine(&["ro-RO".into()], &[]));
         assert_eq!(dec.engine, "parakeet_int8_202612");
         assert_eq!(dec.size_mb, 660);
-        assert!(dec.label.contains("December"));
+        assert_eq!(dec.label, "Parakeet · Dec 2026");
         assert!(size_mb("parakeet_fp32") > 2_000);
         for engine in [int8.engine, dec.engine] {
             assert!(crate::model_fetch::SttEngineKind::parse(&engine)
@@ -520,16 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn referral_link_is_derived_from_the_account_and_never_shows_it() {
-        let info = referral_for("user-123");
-        assert_eq!(info.link, "https://keebye.com/ref/21546574");
-        assert_eq!(info.invited, 0);
-        assert!(info.poc);
-        assert!(!info.link.contains("user-123"));
-    }
-
-    #[test]
-    fn insights_and_referral_answer_only_the_dashboard() {
+    fn insights_answer_only_the_dashboard() {
         assert_eq!(admit_dashboard("settings"), Ok(()));
         for caller in ["onboarding", "pill", "history", "login", ""] {
             assert!(admit_dashboard(caller).is_err(), "{caller:?}");

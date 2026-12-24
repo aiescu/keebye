@@ -9,66 +9,100 @@ use keebye_core::tasks::{self, Draft, Job, Project};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::local_agents::{self, picker, ActivityPage, AgentsInfo};
+use crate::local_agents::{self, picker, ActivityPage, AgentsInfo, Permit};
 
 const MAX_TEXT_CHARS: usize = 4000;
 const JOBS_LIMIT: usize = 20;
 const POLL_EVERY: Duration = Duration::from_secs(2);
-const DASHBOARD: &str = "settings";
-const WRONG_WINDOW: &str = "Tasks can only be worked from the Keebye dashboard";
-const TURNED_OFF: &str = "Turn on Factory in Keebye to start a coding task.";
+/// The dashboard counts tasks, the Factory window works them.
+const WINDOWS: [&str; 2] = [crate::windows::SETTINGS, crate::windows::TERMINALS];
+const WRONG_WINDOW: &str = "Tasks can only be worked from Keebye's own Factory";
 
-/// Whether a `tasks_*` command may run: only for the dashboard window
-/// (`caller` is the invoking webview's label), and, where `needs_tasks_on`,
-/// only while voice tasks are switched on. `Err` is the sentence the command
-/// rejects with.
-pub fn admit(caller: &str, tasks_on: bool, needs_tasks_on: bool) -> Result<(), String> {
-    crate::windows::only_from(caller, DASHBOARD, WRONG_WINDOW)?;
-    if needs_tasks_on && !tasks_on {
-        return Err(TURNED_OFF.to_string());
-    }
-    Ok(())
+/// Whether a `tasks_*` command may run: only for the two [`WINDOWS`]
+/// (`caller` is the invoking webview's label). `Err` is the sentence the
+/// command rejects with. The switch for the second shortcut has no say here:
+/// it decides what a key pair does, never whether a task may run.
+pub fn admit(caller: &str) -> Result<(), String> {
+    WINDOWS
+        .contains(&caller)
+        .then_some(())
+        .ok_or_else(|| WRONG_WINDOW.to_string())
 }
+
+const SESSION_ENDED: &str = "The task was stopped because the session ended.";
 
 /// What a Free account is told when it tries to start or answer work.
 pub const TASKS_NEED_PRO: &str = "Coding tasks need Keebye Pro.";
 
 /// [`admit`] for the commands that start or answer work (`tasks_compose`,
-/// `tasks_start`, `tasks_respond`): voice tasks on, and a Pro account
-/// (`pro` is the `aiFactory` capability). A Free account is told about Pro
-/// first, because switching tasks on would not help it. Reading
-/// (`tasks_status`, `tasks_list`, …) stays open to Free accounts.
-pub fn admit_work(caller: &str, tasks_on: bool, pro: bool) -> Result<(), String> {
-    crate::windows::only_from(caller, DASHBOARD, WRONG_WINDOW)?;
-    if !pro {
-        return Err(TASKS_NEED_PRO.to_string());
-    }
-    admit(caller, tasks_on, true)
-}
-
-/// [`admit`] for a command invoked through `webview`.
-fn gate(app: &AppHandle, webview: &tauri::Webview, needs_tasks_on: bool) -> Result<(), String> {
-    admit(webview.label(), feature_on(app), needs_tasks_on)
+/// `tasks_start`, `tasks_respond`): a Pro account (`pro` is the `aiFactory`
+/// capability). Reading (`tasks_status`, `tasks_list`, …) stays open to Free
+/// accounts.
+pub fn admit_work(caller: &str, pro: bool) -> Result<(), String> {
+    admit(caller)?;
+    pro.then_some(()).ok_or_else(|| TASKS_NEED_PRO.to_string())
 }
 
 /// [`admit_work`] for a command invoked through `webview`.
 fn gate_work(app: &AppHandle, webview: &tauri::Webview) -> Result<local_agents::Scope, String> {
     let scope = work_scope(app);
-    admit_work(webview.label(), feature_on(app), scope.is_some())?;
-    scope.ok_or_else(|| TASKS_NEED_PRO.into())
+    admit_work(webview.label(), scope.is_some()).map_err(|said| {
+        if said == TASKS_NEED_PRO {
+            need_pro(app).into()
+        } else {
+            said
+        }
+    })?;
+    scope.ok_or_else(|| need_pro(app).into())
+}
+
+/// [`TASKS_NEED_PRO`], or that Pro is only paused.
+pub(crate) fn need_pro(app: &AppHandle) -> &'static str {
+    crate::auth::pro_refusal(app, TASKS_NEED_PRO)
 }
 
 /// Snapshot only a generation. Never hand a credential to an agent or webview.
 pub(crate) fn signed_in(app: &AppHandle) -> Option<local_agents::Scope> {
     app.try_state::<crate::auth::AuthState>()?
-        .task_session_epoch()
+        .session_epoch()
         .map(local_agents::scope)
 }
 
 pub(crate) fn work_scope(app: &AppHandle) -> Option<local_agents::Scope> {
-    let scope = signed_in(app)?;
     let auth = app.try_state::<crate::auth::AuthState>()?;
-    (auth.capabilities().ai_factory && signed_in(app) == Some(scope)).then_some(scope)
+    let scope = || auth.task_session_epoch().map(local_agents::scope);
+    let before = scope()?;
+    (auth.capabilities().ai_factory && scope() == Some(before)).then_some(before)
+}
+
+/// Whether a task that `scope` started may go on. A login that ran out while
+/// the computer slept, or a Pro that has to be checked again, is no reason to
+/// drop it.
+fn permit(app: &AppHandle, scope: local_agents::Scope) -> Permit {
+    let Some(auth) = app.try_state::<crate::auth::AuthState>() else {
+        return Permit::Closed(SESSION_ENDED);
+    };
+    let usable = auth.task_session_epoch().is_some();
+    let refusal = auth.pro_refusal(TASKS_NEED_PRO);
+    let open = work_scope(app) == Some(scope);
+    let same = signed_in(app) == Some(scope);
+    permit_for(open, same, usable, refusal, TASKS_NEED_PRO)
+}
+
+/// `needs` is what `refusal` says when Pro has ended and is not only paused.
+pub(crate) fn permit_for(
+    open: bool,
+    same: bool,
+    usable: bool,
+    refusal: &'static str,
+    needs: &'static str,
+) -> Permit {
+    match (open, same) {
+        (true, _) => Permit::Open,
+        (_, false) => Permit::Closed(SESSION_ENDED),
+        _ if usable && refusal == needs => Permit::Closed(needs),
+        _ => Permit::Paused,
+    }
 }
 
 pub fn ai_factory_pro(app: &AppHandle) -> bool {
@@ -78,14 +112,15 @@ pub fn ai_factory_pro(app: &AppHandle) -> bool {
 fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::Context {
     let access = app.clone();
     let events = app.clone();
+    let speaker = app.clone();
     let awake = Mutex::new(None);
     local_agents::Context {
         scope,
-        permitted: Box::new(move || feature_on(&access) && work_scope(&access) == Some(scope)),
+        permit: Box::new(move || permit(&access, scope)),
         changed: Box::new(move || {
             let _ = events.emit("tasks-changed", ());
         }),
-        alert: crate::speak::say,
+        alert: Box::new(move |line| crate::notices::say(&speaker, line)),
         now: Box::new(local_agents::unix_now),
         pause: Box::new(std::thread::park_timeout),
         keep_awake: Box::new(move |on| {
@@ -99,10 +134,13 @@ fn runner_context(app: &AppHandle, scope: local_agents::Scope) -> local_agents::
     }
 }
 
-/// Called on sign-out, feature disable and app exit. A new enabled period
-/// never inherits pending drafts, project history or agent conversations.
+/// Called on sign-out and app exit. The next account never inherits pending
+/// drafts, project history or agent conversations.
 pub fn revoke(app: &AppHandle) {
     local_agents::revoke();
+    if let Some(state) = app.try_state::<TasksState>() {
+        *lock(&state.review) = Kept::default();
+    }
     let _ = app.emit("tasks-changed", ());
 }
 
@@ -212,6 +250,31 @@ struct Poller {
 #[derive(Default)]
 pub struct TasksState {
     poller: Mutex<Poller>,
+    review: Mutex<Kept>,
+}
+
+/// Longest open review that is kept, as the page writes it.
+const MAX_REVIEW_BYTES: usize = 64 * 1024;
+
+/// The page of the Factory goes with its window. The task that someone still
+/// checks there waits here for the next page: in memory only, and only for the
+/// session it was written in.
+#[derive(Default)]
+struct Kept(Option<(local_agents::Scope, String)>);
+
+impl Kept {
+    fn keep(&mut self, scope: local_agents::Scope, review: Option<String>) -> Result<(), String> {
+        if review.as_ref().is_some_and(|r| r.len() > MAX_REVIEW_BYTES) {
+            return Err("This task is too long to keep.".into());
+        }
+        self.0 = review.map(|review| (scope, review));
+        Ok(())
+    }
+
+    fn read(&self, scope: local_agents::Scope) -> Option<String> {
+        let (of, review) = self.0.as_ref()?;
+        (*of == scope).then(|| review.clone())
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -225,10 +288,12 @@ fn task_agent(app: &AppHandle) -> String {
         .unwrap_or_else(|| "auto".to_string())
 }
 
-/// Whether the user has enabled the Factory shortcut.
-fn feature_on(app: &AppHandle) -> bool {
-    app.try_state::<crate::app_state::AppState>()
-        .is_some_and(|state| state.voice_tasks_on())
+/// The agent chosen for one task, or the one from the settings.
+fn agent_for(chosen: Option<&str>, usual: String) -> String {
+    match chosen {
+        Some(agent @ ("claude" | "codex")) => agent.into(),
+        _ => usual,
+    }
 }
 
 /// Store first, then notify. A newly opened webview also drains the queue after
@@ -238,19 +303,16 @@ pub fn draft_from_gesture(
     text: &str,
     voice: local_agents::VoiceDraft<'_>,
 ) -> Result<String, String> {
-    let scope = work_scope(app).ok_or(TASKS_NEED_PRO)?;
-    if !feature_on(app) {
-        return Err(TURNED_OFF.into());
-    }
+    let scope = work_scope(app).ok_or_else(|| need_pro(app))?;
     let cwd = crate::factory_terminals::focused_pane(app)
         .map(|pane| pane.cwd)
         .or_else(crate::terminal::focused_cwd);
     compose_with_hint(text, cwd.as_deref(), &task_agent(app), scope, Some(voice))?;
-    if !feature_on(app) || work_scope(app) != Some(scope) {
+    if work_scope(app) != Some(scope) {
         return Err("The session changed. Dictate a new task.".into());
     }
-    crate::windows::show_settings_deferred(app);
-    let _ = app.emit_to(DASHBOARD, "task-draft-ready", ());
+    crate::windows::show_terminals_deferred(app);
+    let _ = app.emit("task-draft-ready", ());
     Ok("Review your task in Keebye".into())
 }
 
@@ -258,9 +320,6 @@ pub fn kick_poller(app: &AppHandle) {
     let Some(state) = app.try_state::<TasksState>() else {
         return;
     };
-    if !feature_on(app) {
-        return;
-    }
     {
         let mut poller = lock(&state.poller);
         poller.kicked = true;
@@ -279,7 +338,7 @@ pub fn kick_poller(app: &AppHandle) {
     }
 }
 
-/// Refresh the dashboard only while a task is active.
+/// Tell the windows about tasks only while one is active.
 fn poll(app: &AppHandle) {
     let Some(state) = app.try_state::<TasksState>() else {
         return;
@@ -288,7 +347,7 @@ fn poll(app: &AppHandle) {
 
     loop {
         lock(&state.poller).kicked = false;
-        let jobs = if let Some(scope) = work_scope(app).filter(|_| feature_on(app)) {
+        let jobs = if let Some(scope) = signed_in(app) {
             local_agents::revoke_superseded(scope);
             local_agents::jobs(scope)
         } else {
@@ -296,7 +355,7 @@ fn poll(app: &AppHandle) {
             Vec::new()
         };
         if seen.as_ref().is_none_or(|before| *before != jobs) {
-            let _ = app.emit_to(DASHBOARD, "tasks-changed", ());
+            let _ = app.emit("tasks-changed", ());
         }
         let keep_going = tasks::should_poll(&jobs);
         seen = Some(jobs);
@@ -320,8 +379,8 @@ pub fn status() -> TasksStatus {
 }
 
 #[tauri::command]
-pub fn tasks_status(app: AppHandle, webview: tauri::Webview) -> Result<TasksStatus, String> {
-    gate(&app, &webview, false)?;
+pub fn tasks_status(webview: tauri::Webview) -> Result<TasksStatus, String> {
+    admit(webview.label())?;
     Ok(status())
 }
 
@@ -331,10 +390,9 @@ pub async fn tasks_projects(
     app: AppHandle,
     webview: tauri::Webview,
 ) -> Result<Vec<picker::ProjectOption>, String> {
-    gate(&app, &webview, true)?;
+    admit(webview.label())?;
     let scope = work_scope(&app);
     let choices = picker::list(scope, local_agents::projects());
-    gate(&app, &webview, true)?;
     if work_scope(&app) != scope {
         return Err("Your session changed. Refresh the projects list.".into());
     }
@@ -344,22 +402,23 @@ pub async fn tasks_projects(
 const SESSION_CHANGED: &str = "Your session changed. Choose the project again.";
 
 /// No file or path argument is accepted from a webview. A choice is only
-/// available in the enabled session that opened this dialog.
+/// available in the session that opened this dialog.
 #[tauri::command]
 pub async fn tasks_choose_project(
     app: AppHandle,
     webview: tauri::Webview,
     draft_id: Option<String>,
 ) -> Result<Option<picker::ProjectOption>, String> {
-    choose_project(app, webview, draft_id, gate_work).await
+    choose_folder(app, webview, draft_id, picker::Kind::Checkout, gate_work).await
 }
 
 /// The folder dialog over the window that asks for it. `gate` says whether
 /// that window may still choose, and for whom.
-pub(crate) async fn choose_project(
+pub(crate) async fn choose_folder(
     app: AppHandle,
     webview: tauri::Webview,
     draft_id: Option<String>,
+    kind: picker::Kind,
     gate: fn(&AppHandle, &tauri::Webview) -> Result<local_agents::Scope, String>,
 ) -> Result<Option<picker::ProjectOption>, String> {
     let scope = gate(&app, &webview)?;
@@ -386,7 +445,7 @@ pub(crate) async fn choose_project(
         };
         // SAFETY: the live settings window owns this pointer, borrowed
         // synchronously on the main thread while attaching the sheet.
-        unsafe { picker::macos::begin(parent, complete) };
+        unsafe { picker::macos::begin(parent, kind, complete) };
     })
     .map_err(|_| picker::UNAVAILABLE)?;
 
@@ -399,14 +458,14 @@ pub(crate) async fn choose_project(
                 if !active() {
                     return complete(Err(SESSION_CHANGED.into()));
                 }
-                complete(picker::windows::pick(parent));
+                complete(picker::windows::pick(parent, kind));
             })
             .map_err(|_| picker::UNAVAILABLE)?;
     }
     let (lease, result) = receiver.await.map_err(|_| picker::UNAVAILABLE)?;
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
-        picker::finish(scope, draft_id.as_deref(), result, || {
+        picker::finish(scope, draft_id.as_deref(), kind, result, || {
             if gate(&app, &webview)? != scope {
                 return Err(SESSION_CHANGED.to_owned());
             }
@@ -425,6 +484,7 @@ pub async fn tasks_compose(
     app: AppHandle,
     webview: tauri::Webview,
     text: Option<String>,
+    agent: Option<String>,
     again: Option<String>,
     switch_agent: Option<bool>,
 ) -> Result<Composed, String> {
@@ -440,7 +500,8 @@ pub async fn tasks_compose(
     } else {
         let cwd = crate::terminal::focused_cwd();
         let text = text.unwrap_or_default();
-        compose_with_hint(&text, cwd.as_deref(), &task_agent(&app), scope, None)?
+        let agent = agent_for(agent.as_deref(), task_agent(&app));
+        compose_with_hint(&text, cwd.as_deref(), &agent, scope, None)?
     };
     if gate_work(&app, &webview)? != scope {
         return Err("The session changed. Compose a new task.".into());
@@ -498,7 +559,7 @@ pub async fn tasks_start(
 /// Tasks started from Keebye, newest first.
 #[tauri::command]
 pub async fn tasks_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Job>, String> {
-    gate(&app, &webview, false)?;
+    admit(webview.label())?;
     let jobs = kept_jobs(signed_in(&app).map(local_agents::jobs).unwrap_or_default());
     if tasks::should_poll(&jobs) {
         kick_poller(&app);
@@ -535,7 +596,7 @@ pub async fn tasks_cancel(
     webview: tauri::Webview,
     job_id: String,
 ) -> Result<Job, String> {
-    gate(&app, &webview, false)?;
+    admit(webview.label())?;
     let job = local_agents::cancel(signed_in(&app).ok_or("Sign in to see this task.")?, &job_id)?;
     let _ = app.emit("tasks-changed", ());
     Ok(job)
@@ -550,7 +611,7 @@ pub fn tasks_activity(
     job_id: String,
     since: u32,
 ) -> Result<ActivityPage, String> {
-    gate(&app, &webview, true)?;
+    admit(webview.label())?;
     local_agents::activity(
         signed_in(&app).ok_or("Sign in to see this task.")?,
         &job_id,
@@ -559,11 +620,11 @@ pub fn tasks_activity(
 }
 
 /// Which coding agents are installed, the `task_agent` setting, and which
-/// agent a task that names none would run on now. Answers with voice tasks
-/// off too, so Settings can show the choice. The lookup never starts an agent.
+/// agent a task that names none would run on now. The lookup never starts an
+/// agent.
 #[tauri::command]
 pub async fn tasks_agents(app: AppHandle, webview: tauri::Webview) -> Result<AgentsInfo, String> {
-    gate(&app, &webview, false)?;
+    admit(webview.label())?;
     Ok(crate::local_agents::agents_info(&task_agent(&app)))
 }
 
@@ -577,13 +638,61 @@ pub fn tasks_pending_draft(
     let scope = gate_work(&app, &webview)?;
     Ok(local_agents::take_pending(scope).map(composed))
 }
+
+/// Remember the review that is open, or that there is none.
+#[tauri::command]
+pub fn tasks_keep_review(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, TasksState>,
+    review: Option<String>,
+) -> Result<(), String> {
+    let scope = gate_work(&app, &webview)?;
+    lock(&state.review).keep(scope, review)
+}
+
+/// The review that was open when the last page went.
+#[tauri::command]
+pub fn tasks_kept_review(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, TasksState>,
+) -> Result<Option<String>, String> {
+    let scope = gate_work(&app, &webview)?;
+    Ok(lock(&state.review).read(scope))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn only_the_dashboard_may_work_tasks() {
-        assert_eq!(admit("settings", true, true), Ok(()));
+    fn a_task_is_only_dropped_when_its_session_has_ended() {
+        let paused = keebye_core::account::PRO_PAUSED;
+        for (open, same, usable, refusal, permit) in [
+            (true, true, true, TASKS_NEED_PRO, Permit::Open),
+            // The computer slept for longer than the login lasts.
+            (false, true, false, TASKS_NEED_PRO, Permit::Paused),
+            (false, true, false, paused, Permit::Paused),
+            (false, true, true, paused, Permit::Paused),
+            (
+                false,
+                true,
+                true,
+                TASKS_NEED_PRO,
+                Permit::Closed(TASKS_NEED_PRO),
+            ),
+            (false, false, true, paused, Permit::Closed(SESSION_ENDED)),
+        ] {
+            let given = permit_for(open, same, usable, refusal, TASKS_NEED_PRO);
+            assert_eq!(given, permit);
+        }
+    }
+
+    #[test]
+    fn only_the_dashboard_and_the_factory_may_work_tasks() {
+        assert_eq!(admit("settings"), Ok(()));
+        assert_eq!(admit("terminals"), Ok(()));
         // Every other window the app has, and one it does not.
         for caller in [
             "pill",
@@ -593,52 +702,53 @@ mod tests {
             "",
             "Settings",
             "settings2",
+            "terminals2",
         ] {
-            assert_eq!(
-                admit(caller, true, true),
-                Err(WRONG_WINDOW.to_string()),
-                "{caller:?}"
-            );
-            // Not even the status read.
-            assert!(admit(caller, true, false).is_err(), "{caller:?}");
+            assert_eq!(admit(caller), Err(WRONG_WINDOW.to_string()), "{caller:?}");
         }
     }
 
     #[test]
-    fn with_voice_tasks_off_only_the_status_is_answered() {
-        // `tasks_status`: so the dashboard can say what is off.
-        assert_eq!(admit("settings", false, false), Ok(()));
-        // Everything else, `tasks_start` with `confirmed: true` included.
-        assert_eq!(admit("settings", false, true), Err(TURNED_OFF.to_string()));
-        assert!(TURNED_OFF.contains("Turn on Factory"));
-        // The wrong window is told that, not how to switch tasks on.
-        assert_eq!(admit("pill", false, true), Err(WRONG_WINDOW.to_string()));
+    fn starting_or_answering_work_needs_pro_and_nothing_else() {
+        // compose / start / respond. No shortcut has to be on for them.
+        for window in WINDOWS {
+            assert_eq!(admit_work(window, true), Ok(()));
+            assert_eq!(admit_work(window, false), Err(TASKS_NEED_PRO.to_string()));
+        }
+        // The wrong window is told that, not how to get Pro.
+        assert_eq!(admit_work("pill", true), Err(WRONG_WINDOW.to_string()));
+        assert_eq!(admit_work("pill", false), Err(WRONG_WINDOW.to_string()));
+        assert!(TASKS_NEED_PRO.contains("Keebye Pro"));
+        // Reading stays open to Free accounts.
+        assert_eq!(admit("settings"), Ok(()));
     }
 
     #[test]
-    fn starting_or_answering_work_needs_pro() {
-        // compose / start / respond: Pro is told before the tasks switch.
-        assert_eq!(admit_work("settings", true, true), Ok(()));
-        assert_eq!(
-            admit_work("settings", true, false),
-            Err(TASKS_NEED_PRO.to_string())
-        );
-        assert_eq!(
-            admit_work("settings", false, false),
-            Err(TASKS_NEED_PRO.to_string())
-        );
-        assert_eq!(
-            admit_work("settings", false, true),
-            Err(TURNED_OFF.to_string())
-        );
-        assert_eq!(
-            admit_work("pill", true, true),
-            Err(WRONG_WINDOW.to_string())
-        );
-        assert!(TASKS_NEED_PRO.contains("Keebye Pro"));
-        // Reading stays open to Free accounts.
-        assert_eq!(admit("settings", true, true), Ok(()));
-        assert_eq!(admit("settings", false, false), Ok(()));
+    fn an_open_review_waits_for_the_next_page_of_the_same_session() {
+        let (mine, other) = (local_agents::scope(1), local_agents::scope(2));
+        let mut kept = Kept::default();
+        assert_eq!(kept.read(mine), None);
+        kept.keep(mine, Some("half a task".into())).unwrap();
+        assert_eq!(kept.read(mine).as_deref(), Some("half a task"));
+        assert_eq!(kept.read(other), None, "another session never sees it");
+        // Too long is refused, and what was kept before stays.
+        assert!(kept
+            .keep(mine, Some("x".repeat(MAX_REVIEW_BYTES + 1)))
+            .is_err());
+        assert_eq!(kept.read(mine).as_deref(), Some("half a task"));
+        // Started or discarded.
+        kept.keep(mine, None).unwrap();
+        assert_eq!(kept.read(mine), None);
+    }
+
+    #[test]
+    fn a_task_runs_on_the_agent_it_was_given_to_or_on_the_usual_one() {
+        assert_eq!(agent_for(Some("codex"), "claude".into()), "codex");
+        assert_eq!(agent_for(Some("claude"), "auto".into()), "claude");
+        assert_eq!(agent_for(None, "codex".into()), "codex");
+        // Nothing else a page may say names a program.
+        assert_eq!(agent_for(Some("shell"), "auto".into()), "auto");
+        assert_eq!(agent_for(Some(""), "claude".into()), "claude");
     }
 
     #[test]

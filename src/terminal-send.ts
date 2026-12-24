@@ -4,11 +4,14 @@ import { deliberateReturn, preventHeldActivation } from "./activation";
 import { calls } from "./terminal-calls";
 import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { agentIcon, type Pane } from "./terminal-pane";
-import { AGENTS, placeName, refusal, type Terminal } from "./terminal-state";
+import { AGENTS, placeName, refusal } from "./terminal-state";
 import { isWindows } from "./platform";
 import { uiError } from "./ui-error";
 
 export interface SendSheet { show(): void; refresh(): void }
+
+/** The list has it under "Needs you". */
+const needsPerson = (pane: Pane): boolean => pane.status === "needs" || pane.status === "stopped";
 
 export function wireSendSheet(panes: () => Pane[], done: (message: string) => void): SendSheet {
   const dialog = el<HTMLDialogElement>("send-dialog"), text = el<HTMLTextAreaElement>("send-text");
@@ -18,22 +21,23 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
   let busy = false;
 
   const agents = () => panes().filter(pane => pane.agent !== "shell" && pane.terminal);
-  const ticked = (terminal: Terminal) => !refusal(terminal) && (chosen.get(terminal.id) ?? terminal.phase.state !== "needsYou");
-  const meant = () => agents().filter(pane => ticked(pane.terminal!)).map(pane => pane.terminal!.id);
+  const ticked = (pane: Pane) => !refusal(pane.terminal!) && (chosen.get(pane.terminal!.id) ?? !needsPerson(pane));
+  const meant = () => agents().filter(ticked).map(pane => pane.terminal!.id);
 
   /** Rows stay in place while the agents work, so a tick never moves under the pointer. */
   function refresh(): void {
     if (!dialog.open) return;
     const rows = new Map([...list.children].map(row => [(row as HTMLElement).dataset.id!, row as HTMLElement]));
     for (const pane of agents()) {
-      const terminal = pane.terminal!, no = refusal(terminal);
+      const terminal = pane.terminal!;
       const row = rows.get(terminal.id) ?? add(pane);
       rows.delete(terminal.id);
       const tick = row.querySelector("input")!;
-      tick.disabled = busy || !!no;
-      tick.checked = ticked(terminal);
-      write(row.querySelector("small")!, no || (terminal.phase.state === "needsYou" ? "Needs you" : ""));
+      tick.disabled = busy || !!refusal(terminal);
+      tick.checked = ticked(pane);
+      write(row.querySelector("small")!, pane.word);
       write(row.querySelector("strong")!, placeName(terminal));
+      write(row.querySelector("strong + span")!, AGENTS[terminal.agent]);
     }
     for (const row of rows.values()) row.remove();
     const n = meant().length;
@@ -43,12 +47,13 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
 
   function add(pane: Pane): HTMLElement {
     const { id } = pane.terminal!;
-    const row = make("label", "send-row"), tick = make("input"), names = make("span");
+    const row = make("label", "send-row"), tick = make("input"), names = make("span", "send-name"), mark = agentIcon(pane.agent);
     row.dataset.id = id;
     tick.type = "checkbox";
     tick.onchange = () => { chosen.set(id, tick.checked); refresh(); };
-    names.append(make("strong"), " ", make("span", "", AGENTS[pane.agent]));
-    row.append(tick, agentIcon(pane.agent), names, make("small"));
+    names.append(make("strong"), " ", make("span"));
+    mark.setAttribute("aria-hidden", "true");
+    row.append(tick, mark, names, make("small"));
     list.append(row);
     return row;
   }
@@ -56,9 +61,11 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
   /** Who did not get it, and why. The app also spares someone in the middle of typing. */
   function skippedWords(ids: string[]): string {
     return ids.map(id => {
-      const terminal = panes().find(pane => pane.terminal?.id === id)?.terminal;
+      const pane = panes().find(one => one.terminal?.id === id), terminal = pane?.terminal;
       if (!terminal) return "One terminal was closed.";
-      const why = !terminal.running ? "it has ended" : terminal.phase.state === "needsYou" ? "it needs an answer first" : "it has half-typed text";
+      const why = refusal(terminal) ? "it has ended" : needsPerson(pane) ? "it needs you first"
+        : terminal.draft ? "another prompt is still on its way" : pane.status === "waiting" ? "it waits for a limit"
+        : "its input line is not free";
       return `${AGENTS[terminal.agent]} in ${placeName(terminal)} was skipped: ${why}.`;
     }).join(" ");
   }
@@ -70,7 +77,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
     refresh();
     try {
       const { sent, skipped } = await calls.send(meant(), text.value.trim());
-      const words = sent.length === 1 ? "Sent to 1 agent." : `Sent to ${sent.length} agents.`;
+      // The terminals have taken it for sending. One that cannot deliver it shows "Review draft".
+      const words = sent.length === 1 ? "On its way to 1 agent." : `On its way to ${sent.length} agents.`;
       if (sent.length) text.value = "";
       if (skipped.length) write(result, (sent.length ? words + " " : "") + skippedWords(skipped));
       else { dialog.close(); done(words); }

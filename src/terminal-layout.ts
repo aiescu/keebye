@@ -1,4 +1,4 @@
-// Where the panes of the Terminals window go. Pure: numbers in, places out.
+// Where the panes of the Factory go. Pure: numbers in, places out.
 
 /** A pane's place in the grid, counted from 0. */
 export interface Place { col: number; row: number; cols: number; rows: number }
@@ -8,7 +8,7 @@ export type Direction = "left" | "right" | "up" | "down";
 /** Most terminals that can be open at once. */
 export const MOST = 9;
 /** Below this width a second column would be too narrow to read. */
-export const NARROW = 720;
+export const NARROW = 630;
 /** How many panes can be asked for at once. All of them is the usual choice. */
 const CHOICES = [1, 2, 3, 4, 6] as const;
 
@@ -28,9 +28,12 @@ export function gridFor(count: number): Grid {
   return count <= 4 ? even(2, 2) : count <= 6 ? even(3, 2) : even(3, 3);
 }
 
-/** Most panes that stay readable in a window of this size. */
+/** What the list at the left takes of a window this wide: rows, a rail of marks, or nothing. As in terminals.css. */
+export const besides = (width: number): number => width < 640 ? 0 : width < 900 ? 60 : Math.min(268, Math.max(232, width * .21));
+
+/** Most panes that stay readable in this much room. */
 export function roomFor(width: number, height: number): number {
-  const cols = width < NARROW ? 1 : width < 1020 ? 2 : 3;
+  const cols = width < NARROW ? 1 : width < 1000 ? 2 : 3;
   const rows = height < 380 ? 1 : height < 560 ? 2 : 3;
   return cols === 1 ? 1 : rows === 1 ? 2 : cols === 2 ? 4 : rows * 3;
 }

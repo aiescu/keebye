@@ -115,7 +115,7 @@ it.each(["parakeet_int8", "canary"])("chooses a source for the exact December bu
   await boot();
   await change("stt-engine", december);
   expect(el("stt-engine").value).toBe(previous);
-  expect(el("source-hint").textContent).toMatch(/Dec.*2026/);
+  expect(el("source-hint").textContent).toBe("Choose a spoken language for Canary · Dec 2026.");
   expect(el("engine-build-hint").textContent).not.toContain("Romanian");
   expect(el("languages-hint").textContent).toContain("Canary");
   expect(el("engine-download").hidden).toBe(true);
@@ -277,6 +277,10 @@ it.each(["before reply", "after reply", "already damaged", "focus elsewhere"])(
     expect(document.activeElement).toBe(el("stt-engine"));
     expect(el("engine-hint").textContent).toContain("32%");
     expect(check.hidden).toBe(true);
+    replies.model_status = () => damage;
+    events["model-download-error"]({ payload: { model: december, message: "Not enough disk space." } }); await settle();
+    expect(el("engine-hint").textContent).toMatch(/^Not enough disk space\. Repair may download ~1\.05 GB/);
+    expect(repair.textContent).toBe("Repair Canary · Dec 2026");
     replies.model_status = () => ({ status: "ready", model: december });
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect(check.hidden).toBe(false);
@@ -468,7 +472,7 @@ it.each(["canary", december])("recovers a missing Free fallback without changing
   status = { status: "error", reason: "missing", model: "parakeet_int8" };
   events["model-download-error"]({ payload: { model: "parakeet_int8", message: "Disk full" } }); await settle();
   expect(el("engine-hint").textContent).toContain("Disk full");
-  expect(btn.textContent).toContain("Retry");
+  expect(btn.textContent).toBe("Try again (~671 MB)");
   btn.click(); await settle();
   status = { status: "ready", model: "parakeet_int8" };
   events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
@@ -710,7 +714,7 @@ it("downloads behind Home catch up on opening Settings and after a missed comple
   hidden.mockReturnValue(false);
   document.dispatchEvent(new Event("visibilitychange")); await settle();
   expect(el("engine-hint").textContent).toBe("Model ready.");
-  expect(el("polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("polish-status").textContent).toBe("AI polish ready.");
   expect(calls("start_model_download")).toHaveLength(0);
   expect(calls("start_llm_download")).toHaveLength(0);
 });
@@ -873,7 +877,7 @@ it("reconciles an external language change and ignores an older, slower refresh"
   expect(calls("set_settings")).toHaveLength(0);
 });
 
-it("rechecks Windows microphone access on Account entry and return without asking for Accessibility", async () => {
+it("rechecks Windows microphone access on Settings entry and return without asking for Accessibility", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
   let microphone = true;
   replies.permissions_status = () => ({ microphone, accessibility: false });
@@ -884,7 +888,7 @@ it("rechecks Windows microphone access on Account entry and return without askin
   expect(el("permission-mic-state").textContent).toMatch(/on use/i);
   expect(el("permission-mic").hidden).toBe(true);
   microphone = false;
-  el("tab-account").click(); await settle();
+  el("tab-settings").click(); await settle();
   const action = el("permission-mic");
   expect(el("permission-mic-state").textContent).toBe("Blocked");
   expect(el("permissions-status").textContent).toMatch(/desktop apps/i);
@@ -907,7 +911,7 @@ it("recovers if Windows cannot open microphone settings", async () => {
   replies.permissions_status = () => ({ microphone: false, accessibility: true });
   replies.request_microphone = () => { throw "Unavailable"; };
   await boot();
-  el("tab-account").click(); await settle();
+  el("tab-settings").click(); await settle();
   el("permission-mic").click(); await settle();
   expect(el("permissions-status").textContent).toMatch(/Windows Settings.*microphone/i);
   expect(el("permission-mic").hasAttribute("aria-busy")).toBe(false);

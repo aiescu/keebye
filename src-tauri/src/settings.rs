@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use keebye_core::notice::Level;
 use serde::{Deserialize, Serialize};
 
 use crate::hotkey_tap::HotKey;
@@ -224,7 +225,8 @@ pub struct Settings {
     /// and git branch. Default on.
     #[serde(default = "default_true")]
     pub recognition_hints: bool,
-    /// Enable the separate assistant gesture. Off by default.
+    /// The second shortcut, for drafts and spoken tasks. Off by default. It
+    /// decides only what that key pair does: coding tasks need no switch.
     #[serde(default)]
     pub factory_target: bool,
     /// Modifier that selects Send to Factory; one of
@@ -256,6 +258,20 @@ pub struct Settings {
     /// restart.
     #[serde(default = "default_true")]
     pub task_voice_alerts: bool,
+    /// Which cards at the bottom of the screen say how the agents stand. Default
+    /// `"everything"`. Applies without a restart.
+    #[serde(default)]
+    pub notices: Level,
+    /// A notice comes with the figure or the mark of its agent. Default on.
+    #[serde(default = "default_true")]
+    pub notice_figures: bool,
+    /// A notice shows the agent's question itself. Default off: others may see
+    /// the screen.
+    #[serde(default)]
+    pub notice_question: bool,
+    /// A soft tone comes with a notice that needs the person. Default off.
+    #[serde(default)]
+    pub notice_sound: bool,
     /// A dictation that is only "send", "approve", "deny", "stop" (or a
     /// synonym) into a terminal running a coding agent presses Return or
     /// Escape instead of typing the word; at a shell prompt only the "send"
@@ -364,10 +380,21 @@ fn default_factory_modifier() -> String {
     "Option".to_string()
 }
 
+/// The key a new user starts with. Every Mac has a right Command key, but
+/// most Windows keyboards have no right Windows key, so Windows starts with
+/// Right Ctrl ("Fn" is its saved name).
+fn first_hotkey(windows: bool) -> &'static str {
+    if windows {
+        "Fn"
+    } else {
+        "RightCmd"
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            hotkey: "RightCmd".to_string(),
+            hotkey: first_hotkey(cfg!(target_os = "windows")).to_string(),
             custom_hotkey: None,
             engine: "auto".to_string(),
             dictionary: Vec::new(),
@@ -400,6 +427,10 @@ impl Default for Settings {
             task_review_by_default: false,
             task_keep_going: false,
             task_voice_alerts: true,
+            notices: Level::Everything,
+            notice_figures: true,
+            notice_question: false,
+            notice_sound: false,
             voice_commands: false,
             languages: Vec::new(),
             use_cases: Vec::new(),
@@ -629,6 +660,12 @@ fn parse(bytes: &[u8]) -> Option<Settings> {
             object.remove("factory_destination");
             object.insert("factory_target".into(), serde_json::Value::Bool(false));
         }
+        if object
+            .get("notices")
+            .is_some_and(|value| serde_json::from_value::<Level>(value.clone()).is_err())
+        {
+            object.remove("notices");
+        }
         let invalid = object.get("custom_hotkey").is_some_and(|v| {
             !v.is_null()
                 && serde_json::from_value::<CustomHotkey>(v.clone())
@@ -698,7 +735,7 @@ pub fn load_at_start() -> (Settings, Option<String>) {
 /// in use do not come from them, so the first save keeps what it finds there.
 static NOT_LOADED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
+pub(crate) fn load_at_start_from(path: &Path) -> (Settings, Option<String>) {
     let not_loaded = || {
         let mut files = NOT_LOADED.lock().unwrap_or_else(|e| e.into_inner());
         files.insert(path.to_path_buf());
@@ -1103,6 +1140,31 @@ mod tests {
         }
     }
 
+    /// The switch used to turn coding tasks on as well. A saved file keeps
+    /// what its key pair does; no combination turns the pair on by itself.
+    #[test]
+    fn a_saved_second_shortcut_keeps_its_state_and_destination() {
+        for on in [true, false] {
+            for (saved, dest) in [
+                ("tasks", FactoryDestination::Tasks),
+                ("chatgpt", FactoryDestination::ChatGpt),
+                ("claude", FactoryDestination::Claude),
+            ] {
+                let file = serde_json::json!({
+                    "hotkey": "Fn", "engine": "auto", "dictionary": [],
+                    "enhancement_default": true, "per_app_enhancement": {},
+                    "restore_clipboard": true, "onboarding_done": true,
+                    "factory_target": on, "factory_destination": saved,
+                    "factory_modifier": "RightOption", "task_agent": "codex",
+                });
+                let s = parse_or_default(&serde_json::to_vec(&file).unwrap());
+                assert_eq!((s.factory_target, s.factory_destination), (on, dest));
+                assert_eq!(s.factory_modifier_enum().is_some(), on);
+                assert_eq!((s.hotkey.as_str(), s.task_agent.as_str()), ("Fn", "codex"));
+            }
+        }
+    }
+
     #[test]
     fn older_settings_file_without_factory_fields_keeps_everything_else() {
         let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
@@ -1134,6 +1196,37 @@ mod tests {
         assert!(d.task_voice_alerts);
         assert!(!d.voice_commands);
         assert_eq!(s.hotkey, "Fn");
+    }
+
+    #[test]
+    fn an_older_or_newer_settings_file_shows_every_notice() {
+        let base = serde_json::to_value(Settings {
+            hotkey: "RightCmd".into(),
+            notices: Level::Off,
+            ..Settings::default()
+        });
+        let base = base.unwrap();
+        assert_eq!(base["notices"], "off");
+        for unknown in [None, Some("loud")] {
+            let mut file = base.clone();
+            match unknown {
+                Some(value) => file["notices"] = value.into(),
+                None => drop(file.as_object_mut().unwrap().remove("notices")),
+            }
+            let s = parse(&serde_json::to_vec(&file).unwrap()).expect("the rest is kept");
+            assert_eq!(s.notices, Level::Everything);
+            assert_eq!(s.hotkey, "RightCmd");
+        }
+    }
+
+    #[test]
+    fn an_older_settings_file_gets_the_usual_notices() {
+        let base = r#"{"hotkey":"Fn","engine":"auto","dictionary":[],"enhancement_default":true,"per_app_enhancement":{},"restore_clipboard":true,"onboarding_done":true}"#;
+        let s = parse_or_default(base.as_bytes());
+        assert!(s.notice_figures);
+        assert!(!s.notice_question);
+        assert!(!s.notice_sound);
+        assert!(s.onboarding_done, "the rest is kept");
     }
 
     #[test]
@@ -1568,6 +1661,15 @@ mod tests {
             with_hotkey("RightOption").hotkey_enum(),
             HotKey::RightOption
         );
+    }
+
+    #[test]
+    fn a_new_user_starts_with_a_key_the_keyboard_has() {
+        assert_eq!(first_hotkey(false), "RightCmd");
+        assert_eq!(first_hotkey(true), "Fn");
+        let first = Settings::default();
+        assert_eq!(first.hotkey, first_hotkey(cfg!(target_os = "windows")));
+        assert!(PRESET_HOTKEYS.contains(&first.hotkey.as_str()));
     }
 
     #[test]

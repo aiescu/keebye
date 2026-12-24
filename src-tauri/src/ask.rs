@@ -144,6 +144,10 @@ pub trait Host: Send + Sync + 'static {
     fn enabled(&self) -> bool;
     /// Current session generation, only while this account may use agent tools.
     fn question_epoch(&self) -> Option<u64>;
+    /// What the agent is told while there is no such session.
+    fn needs_pro(&self) -> &'static str {
+        NEEDS_PRO
+    }
     /// Whether secure input is active (the hotkey cannot be heard).
     fn secure_input(&self) -> bool;
     /// The waiting question changed: `Some` to show it, `None` when it ended.
@@ -272,7 +276,7 @@ impl Desk {
         let owner = self
             .host
             .question_epoch()
-            .ok_or_else(|| Outcome::Failed(NEEDS_PRO.to_string()))?;
+            .ok_or_else(|| Outcome::Failed(self.host.needs_pro().to_string()))?;
         if !self.host.enabled() {
             return Err(Outcome::TurnedOff);
         }
@@ -945,9 +949,9 @@ impl Service {
 /// changed: the window is already as wide as the pill may get, and the card
 /// (440 points) fits inside it.
 const ASKING_HEIGHT: f64 = 640.0;
-/// A rectangle in the pill window: its left, top, right and bottom edges as
-/// parts of the window's width and height.
-type Area = [f64; 4];
+/// A rectangle in the pill window, or in that of a notice: its left, top, right
+/// and bottom edges as parts of the window's width and height.
+pub(crate) type Area = [f64; 4];
 /// Everywhere the question card may be.
 const ABOVE_PILL: Area = [0.0, 0.0, 1.0, 0.5];
 /// Where the pill painted the card of the question that is showing.
@@ -979,10 +983,10 @@ fn asking_size(rest: (u32, u32), asking: (u32, u32)) -> (u32, u32) {
     (rest.0.max(asking.0), rest.1.max(asking.1))
 }
 
-/// Whether the cursor is over the question card. `window` is the enlarged
-/// pill window's origin and size and `cursor` the pointer, all in physical
-/// pixels on the same screen coordinates.
-fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), card: Area) -> bool {
+/// Whether the cursor is over the question card, or a notice. `window` is the
+/// origin and size of the window with the card and `cursor` the pointer, all in
+/// physical pixels on the same screen coordinates.
+pub(crate) fn over_card(cursor: (f64, f64), window: ((f64, f64), (f64, f64)), card: Area) -> bool {
     let ((x, y), (width, height)) = window;
     let [left, top, right, bottom] = card;
     (x + left * width..=x + right * width).contains(&cursor.0)
@@ -1020,6 +1024,10 @@ impl Host for AppHost {
         self.app
             .try_state::<crate::auth::AuthState>()?
             .question_epoch()
+    }
+
+    fn needs_pro(&self) -> &'static str {
+        crate::auth::pro_refusal(&self.app, NEEDS_PRO)
     }
 
     fn secure_input(&self) -> bool {
@@ -1314,9 +1322,9 @@ mod tests {
 
     #[test]
     fn a_question_never_makes_the_pill_window_narrower() {
-        // The pill window at 2x: 560 by 44 points. The old asking width was
+        // The pill window at 2x: 560 by 108 points. The old asking width was
         // 460 points, which shrank it and clipped the preview.
-        let rest = (1_120, 88);
+        let rest = (1_120, 216);
         assert_eq!(asking_size(rest, (920, 472)), (1_120, 472));
         assert_eq!(asking_size(rest, (0, 472)), (1_120, 472));
         // Nor shorter, should the pill ever be taller than the question.

@@ -348,6 +348,21 @@ test("the dashboard goes to its plain ground and opens the terminals", async () 
   expect(plain()).toBe(true);
 });
 
+test("the dashboard can say what is in front in the Factory, before its window is built", async () => {
+  const { giveWay, FRONT } = await load(), kept: string[][] = [];
+  vi.stubGlobal("localStorage", { setItem: (key: string, value: string) => { kept.push([key, value, ...app.called]); } });
+  // Without a word it comes up as it was left.
+  await giveWay();
+  expect(kept).toEqual([]);
+  app.called.length = 0;
+  await giveWay("kee");
+  expect(kept).toEqual([[FRONT, "kee"]]);
+  // Where nothing can be kept it opens all the same.
+  vi.stubGlobal("localStorage", { setItem: () => { throw new Error("full"); } });
+  await giveWay("kee");
+  expect(app.called).toEqual(["open_terminals", "open_terminals"]);
+});
+
 test("a dashboard whose terminals do not open has its content back", async () => {
   app.answers.open_terminals = new Error("no window");
   const { giveWay } = await load();

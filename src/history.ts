@@ -7,7 +7,8 @@ import { wireHover } from "./hover";
 import { glide, wireThemeChange } from "./motion";
 import { preventHeldActivation, write } from "./activation";
 import { released } from "./press";
-import { canaryLabel, isCanary } from "./canary";
+import { isCanary } from "./canary";
+import { ENGINE_NAMES } from "./engine-names";
 import { correctionButton, syncCorrectionSession, type CorrectionSession } from "./correction";
 import { appName } from "./app-name";
 import { appLabel, glyph } from "./app-icons";
@@ -67,19 +68,8 @@ function dayName(date: Date): string {
 }
 
 function engineLabel(engine: string, language: string, translated: boolean): string {
-  if (isCanary(engine)) return `${canaryLabel(engine)} · ${language}${translated ? " → en" : ""}`;
-  switch (engine) {
-    case "native":
-      return "Apple Speech";
-    case "cloud":
-      return "Cloud";
-    case "parakeet_int8_202612":
-      return "Parakeet · Dec 2026";
-    case "parakeet_fp32":
-      return "Parakeet FP32";
-    default:
-      return "Parakeet";
-  }
+  const name = ENGINE_NAMES[engine as keyof typeof ENGINE_NAMES] ?? "Parakeet";
+  return isCanary(engine) ? `${name} · ${language}${translated ? " → en" : ""}` : name;
 }
 
 /** The copy button of Home's rows. A refused clipboard only relabels it. */

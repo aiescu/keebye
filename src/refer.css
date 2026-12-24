@@ -1,0 +1,41 @@
+/* Invite friends: what you say on the left as the line of your voice, and the
+   same words on the right to change. */
+.invite { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); min-height: 368px; border-radius: var(--radius-lg); overflow: hidden; background: var(--card); box-shadow: inset 0 0 0 1px var(--edge); }
+.invite-sky { display: flex; flex-direction: column; min-width: 0; padding: 22px 24px; color: #fff; background: linear-gradient(200deg, transparent 40%, #0b1c4766), var(--sky); }
+#invite-wave { margin: auto 0 0; aspect-ratio: 330 / 120; }
+#invite-wave svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.invite-sky p { margin: 12px 0 auto; color: var(--sky-text); font-size: 12.5px; }
+.invite-link { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.invite-link strong { font: 660 20px/1.2 var(--font-text); letter-spacing: -.025em; }
+.invite-sky button.pill-button { border-color: transparent; background: #fff; color: #101b35; }
+.invite-sky button.pill-button:hover:not(:disabled) { background: #e5eeff; }
+.invite-sky button:focus-visible { outline-color: #fff; }
+.invite-paper { display: flex; flex-direction: column; min-width: 0; padding: 14px 14px 18px; }
+.invite-paper textarea { flex: 1; min-height: 190px; padding: 8px 12px; border-color: transparent; background: transparent; font-size: 16px; line-height: 1.6; resize: none; }
+.invite-paper textarea:hover:not(:focus) { background: var(--raised); }
+.invite-paper .hint { margin: 10px 12px 0; }
+.invite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 12px 0; }
+.invite-actions .quiet { margin-left: auto; }
+#invite-status { min-height: 1.45em; }
+
+@media (max-width: 700px) {
+  .invite { grid-template-columns: minmax(0, 1fr); }
+  .invite-sky { padding: 16px 20px; }
+  #invite-wave { aspect-ratio: auto; height: 68px; margin: 0 0 10px; }
+  #invite-wave svg { width: auto; max-width: 100%; }
+  .invite-sky p { display: none; }
+  .invite-paper textarea { min-height: 176px; }
+}
+@media (prefers-color-scheme: dark) {
+  .invite-sky { background: var(--sky); }
+  .invite-sky button.pill-button { background: var(--sky-key); color: var(--sky-key-ink); }
+  .invite-sky button.pill-button:hover:not(:disabled) { background: #fff; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ribbon-bar.is-new { transform-box: fill-box; transform-origin: center; animation: bar-in .32s var(--ease-out) backwards; animation-delay: calc(var(--i) * 9ms); }
+  @keyframes bar-in { from { transform: scaleY(.1); opacity: 0; } }
+}
+@media (forced-colors: active) {
+  .invite { border: 1px solid; }
+  .invite :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: CanvasText; }
+}

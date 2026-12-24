@@ -79,8 +79,8 @@ const RECOGNITION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The user-facing error shown when Speech Recognition authorization is missing.
 /// Names the exact System Settings path so the user can self-serve.
-const PERMISSION_HINT: &str = "Speech Recognition permission needed — enable Keebye under \
-     System Settings › Privacy & Security › Speech Recognition";
+const PERMISSION_HINT: &str = "Speech Recognition permission needed. Turn on Keebye under \
+     System Settings › Privacy & Security › Speech Recognition.";
 
 /// Shown while macOS has the permission prompt on the screen.
 const PERMISSION_ASKED: &str = "Allow speech recognition when macOS asks, then dictate again.";

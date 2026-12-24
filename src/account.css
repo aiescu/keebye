@@ -1,0 +1,127 @@
+/* The Account page. One pass carries the answer to "what do I have, and until
+   when"; everything under it stays quiet. */
+#panel-account { padding-bottom: 20px; }
+.pass-edge { margin: 8px 0 16px; }
+.pass {
+  --stub: 252px; --notch: 9px;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--stub); min-height: 232px;
+  border-radius: var(--radius-lg); color: #fff;
+  background: linear-gradient(90deg, #0b1c4700 15%, #0b1c473d 47%, transparent 85%), var(--sky);
+  /* Two round notches where the stub would be torn off. */
+  mask: radial-gradient(circle at calc(100% - var(--stub)) 0, transparent var(--notch), #000 calc(var(--notch) + .5px)),
+        radial-gradient(circle at calc(100% - var(--stub)) 100%, transparent var(--notch), #000 calc(var(--notch) + .5px));
+  mask-composite: intersect;
+}
+.pass-main { display: flex; flex-direction: column; min-width: 0; padding: 20px 28px 18px 24px; }
+.pass-who { display: flex; flex-wrap: wrap; gap: 0 9px; margin: 0; min-height: 20px; font-size: 13px; }
+.pass-who strong { font-weight: 650; }
+.pass-who span { overflow-wrap: anywhere; }
+.pass h1 { margin: 5px 0 0; font-size: 40px; line-height: 1.08; letter-spacing: -.045em; }
+.pass-month { margin-top: auto; padding-top: 12px; }
+.pass-month p { margin: 6px 0 0; font-size: 12.5px; }
+/* Its line is there before its words, or the ribbon would jump when they come. */
+.pass-month p:empty::before { content: '\a0'; }
+#account-wave { min-height: 60px; aspect-ratio: 600 / 84; max-width: 100%; }
+#account-wave svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.pass-stub { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; min-width: 0; padding: 20px 22px; border-left: 1.5px dashed #ffffff59; }
+.pass-stub p { margin: 0; font-size: 13px; line-height: 1.5; }
+.pass-stub .pass-until { font: 660 22px/1.2 var(--font-text); letter-spacing: -.03em; margin: 1px 0 6px; }
+.pass-stub > button { margin-top: auto; }
+.pass :is(.pass-who span, .pass-month p, #account-when, #account-more) { color: var(--sky-text); }
+.pass button.pill-button { border-color: transparent; background: #fff; color: #101b35; }
+.pass button.pill-button:hover:not(:disabled) { background: #e5eeff; }
+.pass button:focus-visible { outline-color: #fff; }
+.ribbon-1 { stop-color: #9ad7ff; } .ribbon-2 { stop-color: #d8f0ff; } .ribbon-3 { stop-color: #fff8ec; } .ribbon-4 { stop-color: #ffc9ad; }
+.ribbon-dot { opacity: .6; }
+
+/* Free, signed out and a plan that waits for something are printed on paper:
+   the sky belongs to a plan that runs. */
+.pass:not([data-tone="sky"]) { color: var(--ink); background: var(--card); }
+.pass:not([data-tone="sky"]) .pass-stub { border-color: var(--line); }
+.pass:not([data-tone="sky"]) :is(.pass-who span, .pass-month p, #account-when, #account-more) { color: var(--muted); }
+.pass:not([data-tone="sky"]) :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: var(--accent); }
+.pass:not([data-tone="sky"]) button.pill-button { background: var(--raised); color: var(--ink); }
+.pass:not([data-tone="sky"]) button.pill-button:hover:not(:disabled) { background: var(--accent-soft); }
+.pass:not([data-tone="sky"]) button:focus-visible { outline-color: var(--focus); }
+.pass[data-tone="stopped"] .pass-until { color: var(--amber); }
+.pass[data-tone="stopped"] :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: var(--faint); }
+.pass[data-tone="stopped"] :is(#update-payment, #account-retry) { background: var(--amber); color: var(--amber-ink); }
+.pass[data-tone="stopped"] :is(#update-payment, #account-retry):hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 88%, var(--ink)); }
+/* Its own edge, drawn around the notches too. */
+.pass-edge:has(.pass:not([data-tone="sky"])) { filter: drop-shadow(0 0 .6px var(--field-line)) drop-shadow(0 0 .6px var(--line)); }
+
+/* --- Below the card ----------------------------------------------------------- */
+.account-part { margin: 0 0 16px; }
+/* What stands here is known a moment after the page opens. Until then its place is empty, though the keyboard may already go there. */
+#panel-account[data-waiting] > :is(.account-part, .account-foot) { opacity: 0; }
+/* In the window as it opens, the whole page stands without scrolling. */
+.account-part .set-row { padding-block: 9px; }
+.account-part .hint { text-wrap: pretty; }
+.account-part > h2 { margin: 0; padding: 0 0 8px 2px; font-size: 15px; font-weight: 650; }
+.month-apps { display: grid; grid-template-columns: repeat(3, auto) minmax(0, 1fr); column-gap: 12px; margin: 0; padding: 0; list-style: none; }
+.month-apps li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; padding: 8px 16px; font-size: 13.5px; line-height: 21px; }
+/* The height of three apps. */
+.month-apps .month-wait { display: flex; min-height: 113px; color: var(--muted); }
+.month-apps li + li { border-top: 1px solid var(--hairline); }
+.month-app { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.month-apps strong { font-weight: 650; font-variant-numeric: lining-nums tabular-nums; text-align: right; }
+/* The strokes of the voice on the card, laid down. The whole width is every dictation. */
+.month-line { height: 4px; border-radius: 2px; background: var(--hairline); }
+.month-line::before { content: ''; display: block; width: calc(var(--share) * 100%); min-width: 4px; height: 100%; border-radius: 2px; background: var(--accent); }
+
+.account-line { margin: -10px 2px 18px; }
+.account-notice { display: flex; align-items: center; gap: 16px; margin: 8px 0 14px; padding: 12px 16px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--amber); }
+.account-notice p { margin: 0; flex: 1; font-size: 12.5px; line-height: 1.5; }
+.account-notice button { flex: none; }
+
+.pass[data-tone="empty"] :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: var(--faint); }
+.account-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: -4px 2px 0 -8px; }
+#account-offline { margin: 0; font-size: 13.5px; font-weight: 550; }
+#account-offline[data-tone="warn"] { color: var(--amber); }
+#sign-out-ask { margin-left: auto; }
+#sign-out-answer { display: flex; align-items: flex-start; gap: 8px; margin: -4px 2px 0; scroll-margin-bottom: 20px; }
+#sign-out-answer .hint { flex: 1; margin: 0; }
+#sign-out-answer strong { display: block; color: var(--ink); font-weight: 600; }
+
+.upgrade-text { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.upgrade-card .pill-button { width: 100%; }
+/* One offer at a time: Account makes it itself. */
+body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
+
+@media (max-width: 860px) {
+  .pass { --stub: 204px; }
+  .pass h1 { font-size: 34px; }
+  .pass-stub .pass-until { font-size: 20px; }
+}
+/* Too narrow for two parts side by side: the stub hangs below. */
+@media (max-width: 700px) {
+  .pass {
+    --stub: 112px; grid-template: minmax(0, 1fr) var(--stub) / minmax(0, 1fr); min-height: 0;
+    mask: radial-gradient(circle at 0 calc(100% - var(--stub)), transparent var(--notch), #000 calc(var(--notch) + .5px)),
+          radial-gradient(circle at 100% calc(100% - var(--stub)), transparent var(--notch), #000 calc(var(--notch) + .5px));
+    mask-composite: intersect;
+  }
+  .pass-main { padding: 18px 20px 16px; }
+  .pass-stub { flex-direction: row; align-items: center; justify-content: space-between; padding: 12px 20px; border-left: 0; border-top: 1.5px dashed #ffffff59; }
+  .pass-stub > button { margin: 0; flex: none; }
+  /* The answer of a check is shorter than the line it replaces, and the rows below stay where they are. */
+  .set-row:has(#pro-check:not([hidden])) #account-checked { min-height: 3em; }
+  .account-notice, #sign-out-answer { flex-wrap: wrap; }
+  #sign-out-answer .hint { flex-basis: 100%; }
+}
+@media (prefers-color-scheme: dark) {
+  .pass[data-tone="sky"] { background: var(--sky); }
+  .pass[data-tone="sky"] button.pill-button { background: var(--sky-key); color: var(--sky-key-ink); }
+  .pass[data-tone="sky"] button.pill-button:hover:not(:disabled) { background: #fff; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .account-part, .account-foot { transition: opacity var(--t-1) var(--ease-out); }
+  /* The month writes itself once, from its first day to today. */
+  #account-wave svg { animation: ribbon-in .5s var(--ease-out) backwards; }
+  @keyframes ribbon-in { from { clip-path: inset(-10px 100% -10px 0); } to { clip-path: inset(-10px 0 -10px 0); } }
+}
+@media (forced-colors: active) {
+  .pass { mask: none; border: 1px solid; }
+  .pass :is(.ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4) { stop-color: CanvasText; }
+  .month-line::before { background: CanvasText; }
+}

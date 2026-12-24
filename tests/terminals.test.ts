@@ -74,205 +74,17 @@ beforeEach(() => {
 });
 afterEach(() => { for (const undo of dispose) undo(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-/** The buttons of the start screen. `USUAL` is the one that stands out. */
-const starter = (agent: string) => $<HTMLButtonElement>(`.empty-agent[data-agent="${agent}"]`), USUAL = ".empty-agent[data-usual]";
-const startProject = () => $<HTMLSelectElement>("#empty-project");
-
-test("with nothing open, one click opens the usual agent in the usual project", async () => {
-  await start();
-  expect($("#term-empty").hidden).toBe(false);
-  expect(startProject().selectedOptions[0].textContent).toBe("keebye");
-  expect($(USUAL)).toBe(starter("claude"));
-  expect(starter("claude").getAttribute("aria-label")).toBe("Open Claude Code in keebye");
-  await click(starter("claude"));
-  expect(calls("terminals_open")).toEqual([{ request: { agent: "claude", project: "p1", access: "ask", cols: 80, rows: 24 } }]);
-  expect(labels()).toEqual(["Claude Code in keebye, Ready"]);
-  expect($("#term-empty").hidden).toBe(true);
-  expect(document.activeElement).toBe(made[0].area);
-});
-
-test("the start screen has the keyboard when it opens, and its first stop is the folder", async () => {
-  await start();
-  expect(document.activeElement).toBe($("#term-empty"));
-  expect($("#term-empty").tabIndex).toBe(-1);
-  // The two pictures say nothing to a screen reader, so they are no entries of the list either.
-  expect(all(".empty-notes > li:not([aria-hidden])").every(note => note.textContent!.trim())).toBe(true);
-  expect(all(".empty-notes > li:not([aria-hidden])").length).toBe(2);
-});
-
-test("another agent and another project are one click each, and are offered first the next time", async () => {
-  await start();
-  await type("#empty-project", "p2");
-  // The list is read again whenever the window comes to the front. The choice stays.
-  window.dispatchEvent(new Event("focus"));
-  await settle(50);
-  expect(startProject().value).toBe("p2");
-  await click(starter("codex"));
-  expect(calls("terminals_open").map(c => c.request)).toEqual([expect.objectContaining({ agent: "codex", project: "p2", access: "ask" })]);
-  app.exit("t1", 0);
-  await settle();
-  await click(button(panes()[0], "Remove"));
-  expect(startProject().value).toBe("p2");
-  expect($(USUAL)).toBe(starter("codex"));
-  expect(document.activeElement).toBe(starter("codex"));
-});
-
-test("one click on the start screen never brings back the wider access of an earlier sheet", async () => {
-  store.set("keebye.terminals.last", JSON.stringify({ agent: "codex", folder: "/Users/ada/work/website", access: "auto", keepGoing: true, repeats: 3 }));
-  await start();
-  await click(USUAL);
-  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "codex", project: "p2", access: "ask" });
-  expect(calls("terminals_plan")).toEqual([]);
-  expect(JSON.parse(store.get("keebye.terminals.last")!)).toMatchObject({ access: "auto", keepGoing: true, repeats: 3 });
-});
-
-test("without a project the first click asks for a folder, and Cancel opens nothing", async () => {
-  app.projects = [];
-  await start();
-  expect(startProject().hidden).toBe(true);
-  expect($("#empty-browse").textContent).toBe("Choose a folder…");
-  await click(starter("claude"));
-  expect(calls("terminals_choose_project")).toHaveLength(1);
-  expect(calls("terminals_open")).toHaveLength(0);
-  app.picked = { id: "p9", name: "notes", detail: "/Users/ada/notes" };
-  app.projects = [app.picked];
-  await click(starter("claude"));
-  expect(calls("terminals_open")[0].request.project).toBe("p9");
-});
-
-test("a shell needs no project", async () => {
-  app.projects = [];
-  await start();
-  await click(starter("shell"));
-  expect(calls("terminals_choose_project")).toHaveLength(0);
-  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "shell", project: "" });
-});
-
-test("Browse on the start screen picks a folder and opens nothing yet", async () => {
-  await start();
-  await click("#empty-browse");
-  expect(startProject().value).toBe("p1");
-  app.picked = { id: "p9", name: "notes", detail: "/Users/ada/notes" };
-  await click("#empty-browse");
-  expect(startProject().selectedOptions[0].textContent).toBe("notes");
-  expect(calls("terminals_open")).toHaveLength(0);
-  app.projects.push(app.picked);
-  await click(starter("codex"));
-  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "codex", project: "p9" });
-});
-
-test("two projects with one name are told apart on the start screen too", async () => {
-  app.projects = [{ id: "a", name: "site", detail: "/Users/ada/site" }, { id: "b", name: "Site", detail: "/Users/ada/old/Site" }];
-  await start();
-  expect([...startProject().options].map(o => o.textContent)).toEqual(["site (/Users/ada/site)", "Site (/Users/ada/old/Site)"]);
-});
-
-test("the keyboard meets the start screen in the order one reads it", async () => {
-  await start();
-  const stops = () => all("#term-empty :is(select, button)").filter(node => !node.closest("[hidden]") && !(node as HTMLButtonElement).disabled).map(node => node.textContent!.trim());
-  expect(stops().slice(1)).toEqual(["Browse…", "Claude Code", "Codex", "Shell", "More options"]);
-  await click("#empty-more");
-  expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
-});
-
-test("a held Return that ended the last terminal does not open the next one", async () => {
-  app.add();
-  await start();
-  app.exit("t1", 0);
-  await settle();
-  await click(button(panes()[0], "Remove"));
-  expect(document.activeElement).toBe($(USUAL));
-  expect(await press("Enter", { repeat: true })).toBe(true);
-  expect(await press("Enter")).toBe(false);
-});
-
-test("the start screen says how to talk to a terminal, with the key from the settings", async () => {
-  const settings = { hotkey: "RightCmd", custom_hotkey: null, dictation_mode: "hold" };
-  const invoke = bridge.invoke;
-  bridge.invoke = (command: string, args: unknown) => command === "get_settings" ? { ...settings } : invoke(command, args);
-  await start();
-  expect($("#empty-text").textContent).toBe("Open up to nine terminals, each in its own project. Click one, hold Right ⌘ and speak.");
-  expect($("#empty-text .keycap").textContent).toBe("Right ⌘");
-  Object.assign(settings, { hotkey: "RightOption", dictation_mode: "tap" });
-  window.dispatchEvent(new Event("focus"));
-  await settle(50);
-  expect($("#empty-text").textContent).toBe("Open up to nine terminals, each in its own project. Click one, tap Right ⌥ and speak, then tap again.");
-  // Without an answer it still says what to do.
-  bridge.invoke = invoke;
-  window.dispatchEvent(new Event("focus"));
-  await settle(50);
-  expect($("#empty-text").textContent).toContain("hold your dictation key and speak");
-});
-
-test("without Pro, the page says what Terminals are and leads to the plans", async () => {
-  const [, blocked] = readFileSync("src-tauri/src/factory_terminals.rs", "utf8").match(/NEED_PRO: &str = "(.+)"/)!;
-  app.agents = { claude: true, codex: true, blocked };
-  await start();
-  expect($("#empty-title").textContent).toBe("Terminals are part of Pro");
-  expect($("#empty-text").textContent).toContain("up to nine terminals");
-  expect($("#empty-solve").textContent).toBe("See plans");
-  // Nothing leads to a sheet that could not open anything.
-  expect($("#new-open").hidden).toBe(true);
-  expect($("#empty-choose").hidden).toBe(true);
-  await cmd("t");
-  expect(document.querySelector("dialog[open]")).toBeNull();
-  await click("#empty-solve");
-  expect(calls("auth_open_site")).toEqual([{ path: "/#pricing" }]);
-  app.refuse.auth_open_site = "no browser";
-  await click("#empty-solve");
-  expect($("#term-notice-text").textContent).toBe("Could not open Pro: no browser");
-  app.agents.blocked = null;
-  await click("#empty-more");
-  expect($("#empty-title").textContent).toBe("Put your agents side by side");
-  expect($("#empty-solve").hidden).toBe(true);
-  expect($("#new-open").hidden).toBe(false);
-});
-
-test("signed out, the page says so and leads back to Keebye", async () => {
-  app.agents = { claude: true, codex: true, blocked: "Sign in to open a terminal." };
-  await start();
-  expect($("#empty-title").textContent).toBe("Terminals are not ready yet");
-  expect($("#empty-text").textContent).toBe("Sign in to open a terminal.");
-  await click("#empty-solve");
-  expect(calls("terminals_leave")).toHaveLength(1);
-  app.agents.blocked = null;
-  await click("#empty-more");
-  expect($("#empty-choose").hidden).toBe(false);
-});
-
-test("an agent that is not installed says so on the start screen, and the other one stands out", async () => {
-  app.agents.claude = false;
-  await start();
-  expect(starter("claude").disabled).toBe(true);
-  expect(starter("claude").textContent).toBe("Claude CodeNot installed");
-  expect($(USUAL)).toBe(starter("codex"));
-});
-
-test("without an agent a plain shell still opens, and one can check again", async () => {
-  app.agents = { claude: false, codex: false, blocked: null };
-  await start();
-  expect($("#empty-title").textContent).toBe("No coding agent found");
-  expect($(USUAL)).toBe(starter("shell"));
-  app.agents.codex = true;
-  expect($("#empty-more").textContent).toBe("Check again");
-  await click("#empty-more");
-  expect($("#empty-title").textContent).toBe("Put your agents side by side");
-  expect($(USUAL)).toBe(starter("codex"));
-  app.agents.codex = false;
-  window.dispatchEvent(new Event("focus"));
-  await settle(50);
-  await click(starter("shell"));
-  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "shell", project: "p1" });
-  expect(labels()).toEqual(["Shell in keebye"]);
-  expect(panes()[0].querySelector('[aria-haspopup="dialog"]')).toBeNull();
-});
+/** The words under the field of the first page that open a terminal (chat.test.ts has the rest of it). */
+const STARTER = 'button[aria-label="Open Claude Code in a terminal"]';
+/** The folder that a terminal from there opens in. */
+const inProject = () => type("#kee-folder", "p1");
 
 test("the sheet opens several with a prompt and autonomous mode, and remembers the choices", async () => {
   await start();
   await cmd("t");
   expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
-  $<HTMLInputElement>('input[value="codex"]').click();
-  $<HTMLInputElement>('input[value="auto"]').click();
+  $<HTMLInputElement>('#new-dialog input[value="codex"]').click();
+  $<HTMLInputElement>('#new-dialog input[value="auto"]').click();
   await type("#new-project", "p2");
   await type("#new-prompt", "Fix the login test.");
   $<HTMLInputElement>("#new-plan input[role=switch]").click();
@@ -285,7 +97,7 @@ test("the sheet opens several with a prompt and autonomous mode, and remembers t
   expect(panes()).toHaveLength(3);
   expect($<HTMLDialogElement>("#new-dialog").open).toBe(false);
   await cmd("t");
-  expect($<HTMLInputElement>('input[value="codex"]').checked).toBe(true);
+  expect($<HTMLInputElement>('#new-dialog input[value="codex"]').checked).toBe(true);
   expect($<HTMLSelectElement>("#new-project").value).toBe("p2");
   expect($<HTMLTextAreaElement>("#new-prompt").value).toBe("");
 });
@@ -294,9 +106,9 @@ test("an agent that is not installed says so and cannot be chosen", async () => 
   app.agents.claude = false;
   await start();
   await cmd("t");
-  expect($<HTMLInputElement>('input[value="claude"]').disabled).toBe(true);
+  expect($<HTMLInputElement>('#new-dialog input[value="claude"]').disabled).toBe(true);
   expect($("#new-agents small").textContent).toBe("Not installed");
-  expect($<HTMLInputElement>('input[value="codex"]').checked).toBe(true);
+  expect($<HTMLInputElement>('#new-dialog input[value="codex"]').checked).toBe(true);
 });
 
 test("when only some open, the sheet stays and says how many", async () => {
@@ -317,7 +129,7 @@ test("opening the window again shows running terminals as they were, and says on
   app.add({ agent: "codex", projectName: "website" });
   await start();
   expect(made.map(term => term.written)).toEqual(["old output\x1b[6n", ""]);
-  expect($("#term-notice-text").textContent).toContain("kept running");
+  expect($("#term-notice-text").textContent).toBe("Your terminals kept running while the window was closed. Quitting Keebye ends them.");
   app.output("t1", "new");
   expect(made[0].written).toMatch(/new$/);
   expect(store.get("keebye.terminals.told")).toBe("yes");
@@ -377,6 +189,152 @@ test("the header says who needs a person, and the bar leads there", async () => 
   expect($("#term-needs").hidden).toBe(true);
 });
 
+const DRAFT = { id: 7, state: "unsent", text: "Fix the secret plan" } as const;
+const review = (i = 0) => button(panes()[i], "Review draft");
+
+test("a prompt that was not sent is announced without its words, and the keyboard reaches it", async () => {
+  // A shell has no chip that could say so.
+  app.add({ agent: "shell", projectName: "website" });
+  await start();
+  expect(review()).toBeUndefined();
+  app.get("t1").draft = { ...DRAFT };
+  app.changed();
+  await settle();
+  expect(chip()).toBe("");
+  expect($("#term-announce").textContent).toBe("Shell in website, Prompt not sent");
+  expect($("#term-needs").textContent).toBe("1 needs you");
+  expect(document.body.textContent).not.toContain("secret");
+  await press("F6");
+  expect(document.activeElement).toBe(review());
+  await click(review());
+  const panel = $(".draft-panel"), text = panel.querySelector("textarea")!;
+  expect(panel.getAttribute("role")).toBe("dialog");
+  expect(document.activeElement).toBe(text);
+  expect(text.value).toBe(DRAFT.text);
+  // Escape leads back to the button, and nothing was sent.
+  await press("Escape");
+  expect($(".draft-panel")).toBeNull();
+  expect(document.activeElement).toBe(review());
+  expect(calls("terminals_draft")).toEqual([]);
+});
+
+test("a draft is sent once, with the words the person changed", async () => {
+  app.add({ draft: { ...DRAFT } });
+  await start();
+  await click(review());
+  await type(".draft-panel textarea", "Fix it all");
+  // Looking at the terminal in between does not lose them.
+  await press("Escape");
+  await click(review());
+  expect($<HTMLTextAreaElement>(".draft-panel textarea").value).toBe("Fix it all");
+  const send = button($(".draft-panel"), "Send"), pressed = () => send.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  pressed();
+  pressed();
+  await settle(50);
+  expect(calls("terminals_draft")).toEqual([{ id: "t1", draft: 7, text: "Fix it all" }]);
+  expect($(".draft-panel")).toBeNull();
+  expect(review()).toBeUndefined();
+  expect(document.activeElement).toBe(made[0].area);
+  expect($("#term-needs").hidden).toBe(true);
+});
+
+test("a held Return neither sends a draft twice nor reaches the terminal", async () => {
+  app.add({ draft: { ...DRAFT } });
+  await start();
+  await click(review());
+  const send = button($(".draft-panel"), "Send");
+  send.focus();
+  expect(await press("Enter", { repeat: true })).toBe(true);
+  expect(calls("terminals_draft")).toEqual([]);
+});
+
+test("a prompt that may have arrived asks to look first, and can be discarded", async () => {
+  app.add({ draft: { ...DRAFT, state: "uncertain" } });
+  await start();
+  app.output("t1", "x");
+  await click(review());
+  expect($(".draft-panel h2").textContent).toBe("Not sure the prompt arrived");
+  expect($(".draft-panel").textContent).toContain("Look at the terminal first");
+  await click(button($(".draft-panel"), "Discard"));
+  expect(calls("terminals_draft")).toEqual([{ id: "t1", draft: 7, text: null }]);
+  expect(review()).toBeUndefined();
+});
+
+test("a draft the terminal cannot take stays, with the reason", async () => {
+  app.add({ draft: { ...DRAFT } });
+  app.refuse = { terminals_draft: "The terminal cannot take a prompt right now." };
+  await start();
+  await click(review());
+  await click(button($(".draft-panel"), "Send"));
+  expect($(".draft-panel [role=status]").textContent).toBe("The terminal cannot take a prompt right now.");
+  expect($<HTMLTextAreaElement>(".draft-panel textarea").value).toBe(DRAFT.text);
+  expect(review()).toBeDefined();
+});
+
+test("an ended terminal keeps its draft through a restart, and only the person sends it", async () => {
+  app.add({ running: false, exitCode: 1, draft: { ...DRAFT } });
+  await start();
+  await press("F6");
+  expect(document.activeElement).toBe(review());
+  await click(review());
+  expect(button($(".draft-panel"), "Send")).toHaveProperty("disabled", true);
+  expect($(".draft-panel").textContent).toContain("Start the terminal again");
+  await press("Escape");
+  await click(button($(".pane-ended"), "Start again"));
+  await settle(5000);
+  expect(calls("terminals_restart")).toHaveLength(1);
+  expect(calls("terminals_draft")).toEqual([]);
+  expect(calls("terminals_send")).toEqual([]);
+  expect(calls("terminals_input")).toEqual([]);
+  expect(review()).toBeDefined();
+  await click(review());
+  await click(button($(".draft-panel"), "Send"));
+  expect(calls("terminals_draft")).toEqual([{ id: "t1", draft: 7, text: DRAFT.text }]);
+});
+
+test("removing an ended terminal with a draft asks first", async () => {
+  app.add({ running: false, exitCode: 0, draft: { ...DRAFT } });
+  await start();
+  await click(button($(".pane-ended"), "Remove"));
+  expect(calls("terminals_close")).toEqual([]);
+  expect($(".pane-ask").textContent).toContain("prompt that was not sent");
+  await click(button($(".pane-ask"), "Keep it"));
+  expect($(".pane-ask")).toBeNull();
+  await click(button($(".pane-ended"), "Remove"));
+  await click(button($(".pane-ask"), "Remove both"));
+  expect(calls("terminals_close")).toEqual([{ id: "t1" }]);
+});
+
+test("a prompt that waits for its terminal shows up only when that takes long", async () => {
+  app.add({ draft: { id: 0, state: "waiting", text: "update" } });
+  await start();
+  await settle(5000);
+  expect(review()).toBeUndefined();
+  await settle(10_000);
+  expect(review()).toBeDefined();
+  expect($("#term-needs").hidden).toBe(true);
+  await click(review());
+  // Keebye still sends it, so there is nothing to press.
+  expect($(".draft-panel").querySelectorAll("button")).toHaveLength(0);
+  expect($<HTMLTextAreaElement>(".draft-panel textarea").readOnly).toBe(true);
+  app.get("t1").draft = null;
+  app.changed();
+  await settle(50);
+  expect($(".draft-panel")).toBeNull();
+});
+
+test("a draft that belongs to another account leaves the page with everything written there", async () => {
+  app.add({ draft: { ...DRAFT } });
+  await start();
+  await click(review());
+  await type(".draft-panel textarea", "Fix the secret plan now");
+  app.get("t1").draft = null;
+  app.changed();
+  await settle(50);
+  expect(document.body.innerHTML).not.toContain("secret");
+  expect($(".draft-panel")).toBeNull();
+});
+
 test("the keyboard stays in the bar when the last one that needed a person goes on", async () => {
   app.add();
   app.add();
@@ -396,15 +354,17 @@ test("the keyboard stays in the bar when the last one that needed a person goes 
   expect(document.activeElement).toBe(made[0].area);
 });
 
-test("output that goes on counts as work, and quiet after it as finished", async () => {
+test("the chip and the list follow what the app says, whatever the terminal prints", async () => {
   app.add();
   await start();
   for (let i = 0; i < 4; i++) { app.output("t1", "."); await settle(700); }
-  await settle(1000);
+  expect($("#list-open").dataset.hover).toBe("1 resting");
+  app.says("t1", "working"); await settle();
   expect(chip()).toBe("Working");
-  expect($("#term-summary").textContent).toBe("1 working");
-  await settle(5000);
+  expect($("#list-open").dataset.hover).toBe("1 working");
+  app.says("t1", "ready"); await settle(1000);
   expect(chip()).toBe("Finished");
+  expect($("#term-announce").textContent).toBe("Claude Code in keebye, Finished");
 });
 
 test("the bar counts shells among the open terminals", async () => {
@@ -412,7 +372,7 @@ test("the bar counts shells among the open terminals", async () => {
   app.add({ agent: "shell" });
   app.add({ agent: "shell" });
   await start();
-  expect($("#term-summary").textContent).toBe("3 terminals");
+  expect($("#list-open").dataset.hover).toBe("3 resting");
 });
 
 test("the app hears which terminal has the keyboard", async () => {
@@ -432,7 +392,8 @@ test("the app hears of a pane that got the keyboard while its program was still 
   let ready!: () => void;
   const started = new Promise<void>(done => { ready = done; });
   bridge.invoke = (command: string, args: unknown) => command === "terminals_open" ? started.then(() => invoke(command, args)) : invoke(command, args);
-  await click(USUAL);
+  await inProject();
+  await click(STARTER);
   panes()[0].querySelector<HTMLElement>(".pane-head")!.click();
   await settle(50);
   expect(document.activeElement).toBe(made[0].area);
@@ -447,7 +408,8 @@ test("a terminal closed while it was still starting does not come back", async (
   let ready!: () => void;
   const started = new Promise<void>(done => { ready = done; });
   bridge.invoke = (command: string, args: unknown) => command === "terminals_open" ? started.then(() => invoke(command, args)) : invoke(command, args);
-  await click(USUAL);
+  await inProject();
+  await click(STARTER);
   panes()[0].querySelector<HTMLElement>('.pane-buttons button[aria-label="Close terminal"]')!.click();
   await settle(50);
   expect(panes()).toHaveLength(0);
@@ -459,7 +421,8 @@ test("a terminal closed while it was still starting does not come back", async (
 
 test("a terminal that closes says nothing about words it could no longer take", async () => {
   await start();
-  await click(USUAL);
+  await inProject();
+  await click(STARTER);
   const invoke = bridge.invoke;
   // An agent asks to hear when it loses the keyboard, and it loses it as its pane goes.
   bridge.invoke = (command: string, args: unknown) => { const answer = invoke(command, args); if (command === "terminals_close") made[0].type!("\x1b[O"); return answer; };
@@ -504,12 +467,53 @@ test("F6 reaches the bar while nine terminals are open too", async () => {
   await cmd("1");
   await press("F6");
   await press("F6");
-  expect(document.activeElement).toBe($("#send-open"));
+  // No terminal more fits, but a task in the background still does.
+  expect(document.activeElement).toBe($("#new-open"));
   await press("F6");
   expect(document.activeElement).toBe(made[0].area);
 });
 
-test("enlarge shows one pane and a strip to the others, and goes back", async () => {
+/** The row in the list of the terminal that was opened as number `i`. */
+const rowOf = (i: number) => $(`button.run[data-run="terminal:t${i + 1}"]`);
+
+test("the list has every terminal by what it needs, and a row leads to its pane", async () => {
+  app.add({ projectName: "app" });
+  app.add({ projectName: "web", phase: { state: "needsYou" } });
+  await start();
+  expect($("#runs").hidden).toBe(false);
+  expect(all("#runs-list h2").map(title => title.textContent)).toEqual(["Needs you", "Resting"]);
+  expect(rowOf(1).textContent).toContain("Waits for your answer");
+  await click(rowOf(1));
+  expect(document.activeElement).toBe(made[1].area);
+  expect(rowOf(1).getAttribute("aria-current")).toBe("true");
+  // Nothing open, nothing to list.
+  await start();
+  for (const id of ["t1", "t2"]) app.exit(id, 0);
+  await settle();
+  for (const pane of panes()) await click(button(pane, "Remove"));
+  expect($("#runs").hidden).toBe(true);
+});
+
+test("in a small window the list opens over the panes, and gives the keyboard back", async () => {
+  app.add();
+  app.add();
+  await start([460, 420]);
+  const open = $("#list-open");
+  await click(open);
+  expect($("#runs").hasAttribute("data-open")).toBe(true);
+  expect(open.getAttribute("aria-expanded")).toBe("true");
+  expect($("#runs").contains(document.activeElement)).toBe(true);
+  await press("Escape");
+  expect($("#runs").hasAttribute("data-open")).toBe(false);
+  expect(document.activeElement).toBe(open);
+  await click(open);
+  await click(rowOf(1));
+  expect($("#runs").hasAttribute("data-open")).toBe(false);
+  expect(visible()).toEqual([panes()[1]]);
+  expect(document.activeElement).toBe(made[1].area);
+});
+
+test("enlarge shows one pane, the list leads to the others, and it goes back", async () => {
   for (let i = 0; i < 5; i++) app.add({ projectName: "p" + i, title: i === 4 ? "✳ Fix the login" : "" });
   await start();
   expect(visible()).toHaveLength(5);
@@ -517,14 +521,13 @@ test("enlarge shows one pane and a strip to the others, and goes back", async ()
   await cmd("2");
   await cmd("Enter", { shiftKey: true });
   expect(visible()).toEqual([panes()[1]]);
-  expect(all(".term-tab")).toHaveLength(5);
-  expect(all(".term-tab")[4].dataset.hover).toMatch(/^Claude Code in p4.*\. Fix the login \(.+5\)$/);
-  expect(all(".term-tab")[0].dataset.hover).toMatch(/^Claude Code in p0[^.]*\(.+1\)$/);
-  await click(all(".term-tab")[4]);
+  expect(all("button.run")).toHaveLength(5);
+  expect(rowOf(4).dataset.hover).toMatch(/^Fix the login in p4\. .+ \(.+5\)$/);
+  expect(rowOf(0).dataset.hover).toMatch(/^Claude Code in p0\. .+ \(.+1\)$/);
+  await click(rowOf(4));
   expect(visible()).toEqual([panes()[4]]);
   await cmd("Enter", { shiftKey: true });
   expect(visible()).toHaveLength(5);
-  expect($("#term-strip").hidden).toBe(true);
 });
 
 test("the next page has the same terminal in use and the same layout as the one before", async () => {
@@ -597,7 +600,7 @@ test("a running terminal is closed only after a second click, an ended one at on
   expect(panes()[0].querySelector(".pane-ended")!.textContent).toContain("has ended with code 1");
   await click(button(panes()[0], "Remove"));
   expect(panes()).toHaveLength(0);
-  expect($("#term-empty").hidden).toBe(false);
+  expect($("#kee").hidden).toBe(false);
 });
 
 test("the keyboard stays in the window when a terminal ends", async () => {
@@ -725,10 +728,21 @@ test("at the limit the panel shows the time, continues now, or hands over to the
   expect($(".plan-panel")).toBeNull();
   expect($<HTMLDialogElement>("#new-dialog").open).toBe(true);
   expect(calls("terminals_open")).toHaveLength(0);
-  expect($<HTMLInputElement>('input[value="codex"]').checked).toBe(true);
-  expect($<HTMLInputElement>('input[value="auto"]').checked).toBe(true);
+  expect($<HTMLInputElement>('#new-dialog input[value="codex"]').checked).toBe(true);
+  expect($<HTMLInputElement>('#new-dialog input[value="auto"]').checked).toBe(true);
   expect($<HTMLSelectElement>("#new-project").value).toBe("p2");
   expect($<HTMLTextAreaElement>("#new-prompt").value).toMatch(/^Fix the parser\.\n\nAnother agent worked on this/);
+});
+
+test("the work of an agent that only reads is handed over with the access that asks first", async () => {
+  const until = new Date(2026, 11, 23, 3, 45).getTime() / 1000;
+  app.add({ prompt: "Read the parser.", access: "read", project: "/Users/ada/work/website" });
+  await start();
+  app.phase("t1", { state: "waiting", until }, { at: Date.now(), what: "limit", until });
+  await settle();
+  await click(panes()[0].querySelector<HTMLElement>(".term-chip")!);
+  await click(button($(".plan-panel"), "Continue with Codex"));
+  expect($<HTMLInputElement>('input[name="access"]:checked')?.value).toBe("ask");
 });
 
 test("once the other agent has taken over, the one that waited does not go on with the same work", async () => {
@@ -744,6 +758,9 @@ test("once the other agent has taken over, the one that waited does not go on wi
   await click(button($("#new-dialog"), "Cancel"));
   expect(calls("terminals_plan")).toHaveLength(0);
   await handOver();
+  // A task in the background would leave the one that waited at its work.
+  expect($("#new-how").hidden).toBe(true);
+  $<HTMLInputElement>('input[name="how"][value="background"]').checked = true;
   await click($("#new-submit"));
   await settle();
   expect(calls("terminals_open")).toHaveLength(1);
@@ -782,12 +799,33 @@ test("send to several says who was skipped and why", async () => {
   app.drafting.add("t4");
   await start();
   await click("#send-open");
-  expect(all(".send-row small").map(note => note.textContent)).toEqual(["", "Needs you", "Ended", ""]);
+  expect(all(".send-row small").map(note => note.textContent)).toEqual(["Resting", "Needs you", "Ended", "Resting"]);
   await type("#send-text", "Run the tests.");
   expect($("#send-submit").textContent).toBe("Send to 2");
   await click("#send-submit");
   expect(calls("terminals_send")).toEqual([{ ids: ["t1", "t4"], text: "Run the tests." }]);
-  expect($("#send-result").textContent).toBe("Sent to 1 agent. Claude Code in four was skipped: it has half-typed text.");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: its input line is not free.");
+  app.get("t4").draft = { id: 0, state: "queued", text: "Read the guide." };
+  app.changed();
+  await type("#send-text", "Run the tests.");
+  await click("#send-submit");
+  expect($("#send-result").textContent).toBe("On its way to 1 agent. Claude Code in four was skipped: another prompt is still on its way.");
+});
+
+test("send to several says the same word about an agent as its pane", async () => {
+  for (const projectName of ["one", "two", "three", "four"]) app.add({ projectName });
+  app.says("t1", "working");
+  app.says("t2", "needs_you", "A prompt may not have arrived");
+  app.get("t3").result = "checked";
+  app.says("t3", "ready");
+  app.phase("t4", { state: "waiting", until: null });
+  await start();
+  await click("#send-open");
+  const notes = () => all(".send-row small").map(note => note.textContent);
+  expect(notes()).toEqual(["Working", "Needs you", "Checked", "Waiting for the reset"]);
+  expect(notes()).toEqual([0, 1, 2, 3].map(chip));
+  // Whoever needs the person gets no common prompt before the person has looked.
+  expect(all<HTMLInputElement>(".send-row input").map(tick => tick.checked)).toEqual([true, false, true, true]);
 });
 
 test("an agent that waits for the person gets a common prompt only when it is ticked", async () => {
@@ -811,7 +849,7 @@ test("closing the window tells once that the terminals go on", async () => {
   await click("#window-close");
   expect($<HTMLDialogElement>("#leave-dialog").open).toBe(true);
   // The main window goes too, so this names the way in that is always there.
-  expect($("#leave-text").textContent).toContain("Choose Terminals in the Keebye menu");
+  expect($("#leave-text").textContent).toContain("Choose Factory in the Keebye menu");
   expect(bridge.window.close).not.toHaveBeenCalled();
   await click("#leave-submit");
   expect(bridge.window.close).toHaveBeenCalledTimes(1);
@@ -861,12 +899,14 @@ test("a window that opens for the question shows it, and one that opens later do
 });
 
 test("the question names the terminals that wait for a usage limit and the open coding tasks", () => {
-  const text = (working: number, waiting: number, tasks = 0) => quitText({ working, waiting, tasks });
+  const text = (working: number, waiting: number, tasks = 0, chats = 0) => quitText({ working, waiting, tasks, chats });
   expect(text(1, 1)).toBe("1 terminal is still running and 1 waits for its usage limit. Quitting ends them.");
   expect(text(3, 2)).toBe("3 terminals are still running and 2 wait for their usage limit. Quitting ends them.");
   expect(text(0, 1)).toBe("1 terminal waits for its usage limit. Quitting ends it.");
   expect(text(0, 0, 1)).toBe("1 coding task is not finished. Quitting ends it.");
   expect(text(2, 0, 2)).toBe("2 terminals are still running and 2 coding tasks are not finished. Quitting ends them.");
+  expect(text(0, 0, 0, 1)).toBe("1 chat is not finished. Quitting ends it.");
+  expect(text(0, 0, 1, 2)).toBe("1 coding task is not finished and 2 chats are not finished. Quitting ends them.");
   expect(text(1, 1, 1)).toBe("1 terminal is still running, 1 waits for its usage limit and 1 coding task is not finished. Quitting ends them.");
 });
 
@@ -883,10 +923,13 @@ test("nine is the most, and the page says so instead of failing", async () => {
   for (let i = 0; i < 9; i++) app.add();
   await start();
   expect(visible()).toHaveLength(9);
-  expect($<HTMLButtonElement>("#new-open").disabled).toBe(true);
   expect($(".pane-spare")).toBeNull();
   await cmd("t");
-  expect($<HTMLDialogElement>("#new-dialog").open).toBe(false);
+  $<HTMLInputElement>('input[name="how"][value="terminal"]').click();
+  await settle();
+  expect($("#new-blocked").textContent).toBe("9 terminals are open, which is the most at once. Close one first.");
+  await click("#new-submit");
+  expect(calls("terminals_open")).toEqual([]);
 });
 
 test("every control has a name and a longer text to point at", async () => {
@@ -907,7 +950,7 @@ test.each<[string, number, [number, number], () => Promise<unknown>]>([
   ["one terminal", 1, [1280, 800], async () => {}],
   ["four", 4, [1280, 800], async () => {}],
   ["nine", 9, [1280, 800], async () => {}],
-  ["tabs", 4, [460, 420], async () => { expect(all(".term-tab")).toHaveLength(4); }],
+  ["the list over the panes", 4, [460, 420], async () => { await click("#list-open"); expect(all("button.run")).toHaveLength(4); }],
   ["the sheet for a new one", 4, [1280, 800], () => cmd("t")],
   ["the sheet for several", 4, [1280, 800], () => click("#send-open")],
   ["the panel of one that waits", 4, [1280, 800], () => click(panes()[3].querySelector<HTMLElement>("[aria-haspopup=dialog]")!)],
@@ -959,7 +1002,8 @@ test("a terminal does not come back when it is ended while news arrives", async 
 
 test("a terminal opened while news arrives stays, with the keyboard in it", async () => {
   await start();
-  await pressDuringNews($(USUAL));
+  await inProject();
+  await pressDuringNews($(STARTER));
   await settle(10);
   const [opened] = panes();
   await settle(500);
@@ -967,7 +1011,7 @@ test("a terminal opened while news arrives stays, with the keyboard in it", asyn
   expect(document.activeElement).toBe(made[made.length - 1].area);
 });
 
-test("the current tab stays in sight when the window gets smaller", async () => {
+test("the row in use stays in sight when the window gets smaller", async () => {
   const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
   for (let i = 0; i < 9; i++) app.add();
   await start([700, 420]);
@@ -976,10 +1020,10 @@ test("the current tab stays in sight when the window gets smaller", async () => 
   window.innerWidth = 460;
   window.dispatchEvent(new Event("resize"));
   await settle(100);
-  expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
+  expect(seen.mock.contexts).toEqual([rowOf(8)]);
 });
 
-test("tabs that someone has scrolled stay there while the time goes on", async () => {
+test("a list that someone has scrolled stays there while the time goes on", async () => {
   const seen = HTMLElement.prototype.scrollIntoView = vi.fn();
   for (let i = 0; i < 9; i++) app.add();
   await start([460, 420]);
@@ -988,7 +1032,7 @@ test("tabs that someone has scrolled stay there while the time goes on", async (
   await settle(5000);
   expect(seen).not.toHaveBeenCalled();
   await cmd("9");
-  expect(seen.mock.contexts).toEqual([all(".term-tab")[8]]);
+  expect(seen.mock.contexts).toEqual([rowOf(8)]);
 });
 
 test("a plan that cannot be saved while its panel closes is told", async () => {
@@ -1050,7 +1094,7 @@ test("the arrow leads back to the main window, and the terminals go on", async (
   expect(back.textContent).toBe("Keebye");
   expect($(".window-controls").nextElementSibling).toBe(back);
   // The page still has a name for those who do not see it.
-  expect($("h1").textContent).toBe("Terminals");
+  expect($("h1").textContent).toBe("Factory");
   await click(back);
   await settle(500);
   expect(calls("terminals_leave")).toHaveLength(1);
@@ -1131,4 +1175,24 @@ test("the page opens from the dashboard while it reads its terminals", async () 
   await settle(300);
   expect(app.called.map(call => call.command).filter(command => /entrance|show|settled/.test(command))).toEqual(["terminals_entrance", "terminals_show", "terminals_settled"]);
   expect(panes()).toHaveLength(1);
+});
+
+test("Open on a notice leads to its terminal, whether the window was open or not", async () => {
+  for (const projectName of ["one", "two", "three"]) app.add({ projectName });
+  app.target = "t3";
+  await start();
+  expect(document.activeElement).toBe(made[2].area);
+  // One terminal alone on the screen gives way to the one that was asked for.
+  await click(button(panes()[2], "Enlarge"));
+  expect(visible()).toEqual([panes()[2]]);
+  app.target = "t1";
+  bridge.listeners.get("notice-open")!({ payload: null });
+  await settle(50);
+  expect(visible()).toEqual([panes()[0]]);
+  expect(document.activeElement).toBe(made[0].area);
+  // It was closed in the meantime.
+  app.target = "t9";
+  bridge.listeners.get("notice-open")!({ payload: null });
+  await settle(50);
+  expect(document.activeElement).toBe(made[0].area);
 });

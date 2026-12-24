@@ -160,7 +160,7 @@ pub fn plan_label(
 ) -> &'static str {
     match status {
         _ if dev_pro => "Pro (dev)",
-        _ if verification_required => "Pro · verification needed",
+        _ if verification_required => "Pro, check needed",
         Some("pro") => "Pro",
         _ => "Free",
     }
@@ -243,10 +243,7 @@ mod tests {
         assert_eq!(effective_status(None, false), None);
         assert_eq!(plan_label(Some("pro"), false, true), "Pro (dev)");
         assert_eq!(plan_label(Some("pro"), false, false), "Pro");
-        assert_eq!(
-            plan_label(Some("pro"), true, false),
-            "Pro · verification needed"
-        );
+        assert_eq!(plan_label(Some("pro"), true, false), "Pro, check needed");
         assert_eq!(plan_label(Some("free"), false, false), "Free");
         assert_eq!(plan_label(None, false, false), "Free");
     }

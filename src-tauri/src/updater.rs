@@ -125,12 +125,15 @@ fn failed_check(error: &tauri_plugin_updater::Error, windows: bool) -> &'static 
     }
 }
 
-/// The Windows installer closes Keebye, and a coding task or a program in a
-/// terminal would end halfway.
+/// The Windows installer closes Keebye, and a coding task, a chat or a program
+/// in a terminal would end halfway.
 /// On macOS the update applies at the next launch.
 pub(crate) fn spare_tasks(installer_closes_keebye: bool) -> Result<(), String> {
     if installer_closes_keebye && crate::local_agents::open_tasks() > 0 {
         return Err("A coding task is still open, and Keebye closes to install the update. Finish or stop the task first".into());
+    }
+    if installer_closes_keebye && crate::agent_chat::at_work() > 0 {
+        return Err("A chat is not finished, and Keebye closes to install the update. Stop it or wait for the answer first".into());
     }
     if installer_closes_keebye && crate::factory_terminals::any_running() {
         return Err("A terminal is still running, and Keebye closes to install the update. Close your terminals first".into());

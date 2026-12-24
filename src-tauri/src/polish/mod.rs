@@ -14,7 +14,7 @@ pub use llm::LocalLlmPolisher;
 /// Where the resident polish model is in its lifecycle, for the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolishState {
-    /// Not loaded (local AI cleanup off, not Pro, or no model on disk).
+    /// Not loaded (local AI polish off, not Pro, or no model on disk).
     Off,
     /// Loading the weights and warming up; dictations use rule-based cleanup.
     Loading,

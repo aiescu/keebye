@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen, emit: ipc.emit }))
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ipc }));
 if (typeof localStorage === "undefined") Object.defineProperty(globalThis, "localStorage", { configurable: true, value: (globalThis as any).jsdom.window.localStorage });
 
-const html = readFileSync("settings.html", "utf8");
+const html = readFileSync("terminals.html", "utf8");
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 function deferred<T>() {
   let resolve!: (value: T) => void; let reject!: (reason: unknown) => void;
@@ -42,7 +42,11 @@ const job = (id: string, state: Job["state"], over: Partial<Job> = {}): Job => (
 let settings: Settings;
 let replies: Record<string, (args: any) => unknown>;
 let events: Record<string, (event: { payload: unknown }) => void>;
-let tasks: { wire(): void; render(next: Settings): void; viewOpened(tab: string): void; setAccount(id: string | null, granted: boolean): void };
+let tasks: ReturnType<typeof import("../src/tasks").createTasks>;
+/** The window around the tasks: here every task has its pane. */
+let room: { host: ReturnType<typeof vi.fn>; review: ReturnType<typeof vi.fn>; started: ReturnType<typeof vi.fn>; show: ReturnType<typeof vi.fn>; changed: ReturnType<typeof vi.fn> };
+/** The ids whose pane is closed. */
+let closed: Set<string>;
 let saves: number;
 let removeWindowListeners: () => void;
 
@@ -57,10 +61,8 @@ async function apply(mutate: (next: Settings) => void): Promise<boolean> {
 
 async function boot(over: Partial<Settings> = {}) {
   settings = { ...settings, ...over };
-  const dashboard = await import("../src/dashboard");
   const module = await import("../src/tasks");
-  tasks = module.createTasks(apply);
-  dashboard.wireDashboard(() => {}, tasks.viewOpened);
+  tasks = module.createTasks(apply, room as unknown as import("../src/tasks").Room);
   tasks.wire();
   tasks.setAccount("initial", true);
   tasks.render(settings);
@@ -83,6 +85,27 @@ beforeEach(() => {
     for (const [name, handler, options] of documentEvents.mock.calls) document.removeEventListener(name, handler, options);
   };
   document.documentElement.innerHTML = html;
+  el("task-desk").hidden = false;
+  const panes = Object.assign(document.createElement("div"), { id: "tasks-list" });
+  document.body.append(panes);
+  closed = new Set();
+  room = {
+    host: vi.fn((id: string) => {
+      if (closed.has(id)) return null;
+      const known = panes.querySelector<HTMLElement>(`[data-pane="${id}"]`);
+      if (known) return known;
+      const pane = document.createElement("div");
+      pane.dataset.pane = id;
+      panes.append(pane);
+      return pane;
+    }),
+    review: vi.fn(), started: vi.fn(), show: vi.fn(),
+    // A task that is gone takes its pane along.
+    changed: vi.fn(() => {
+      const ids = new Set(tasks.runs(Date.now(), new Map(), () => false).map(run => run.id));
+      for (const pane of [...panes.children] as HTMLElement[]) if (!ids.has(pane.dataset.pane!)) pane.remove();
+    }),
+  };
   events = {}; saves = 0;
   settings = {
     factory_target: true, factory_destination: "tasks", task_autonomy_cap: "edit", easy_start_tasks: structuredClone(easy),
@@ -125,7 +148,7 @@ test("an easy start click fills the card and asks the Factory to compose it", as
   expect(el("task-card-body").hidden).toBe(false);
   expect(el("task-text").value).toBe(easy[0].task);
   expect(el("task-card-label").textContent).toBe("Review my changes");
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(el("task-project").value).toBe("p-site");
   expect(el("task-start").disabled).toBe(true);
   expect(calls("tasks_compose")).toEqual([{ text: easy[0].task }]);
@@ -145,16 +168,16 @@ test("composing typed text shows the task, its label and what it may do in plain
   expect(el("task-card").dataset.state).toBe("ready");
   expect(el("task-text").value).toBe("Fix the pill staying on Listening after release");
   expect(el("task-card-label").textContent).toBe("keebye · builder");
-  expect(el("task-autonomy").textContent).toBe("Edit files");
+  expect(el("task-autonomy").textContent).toBe("Edits files");
   expect(el("task-card-agent").textContent).toBe("Claude Code or Codex");
   expect(el("task-question").hidden).toBe(true);
   expect(el("task-input").value).toBe("");
   expect(el("task-status").textContent).toContain("Ready");
-  for (const [level, words] of [["read", "Read only"], ["edit_pr", "Edit files · extra review"]] as const) {
+  for (const [level, words] of [["read", "Only reads"], ["edit_pr", "Edits files · extra review"]] as const) {
     replies.tasks_compose = () => draft({ autonomy: level, draft_id: level }); await composeFromInput("again");
     expect(el("task-autonomy").firstChild!.textContent).toBe(words);
   }
-  expect(document.getElementById("panel-factory")!.textContent).not.toMatch(/draft_id|scope|edit_pr/);
+  expect(document.getElementById("start-tasks")!.textContent).not.toMatch(/draft_id|scope|edit_pr/);
 });
 
 test("empty text is not sent to the Factory", async () => {
@@ -251,16 +274,14 @@ test("cancelled project selection leaves the draft and access untouched", async 
   expect(calls("tasks_start")).toHaveLength(0);
 });
 
-test.each(["account", "discard", "destination"])("late chosen paths do not cross a change of %s", async change => {
+test.each(["account", "discard"])("late chosen paths do not cross a change of %s", async change => {
   const wait = deferred<typeof picked>();
   replies.tasks_choose_project = () => wait.promise;
   await boot(); await composeFromInput();
   el("task-browse").click(); await settle();
   if (change === "account") tasks.setAccount("another", true);
   if (change === "discard") el("task-discard").click();
-  if (change === "destination") await apply(s => { s.factory_destination = "chatgpt"; });
   wait.resolve(picked); await settle();
-  await apply(s => { s.factory_destination = "tasks"; });
   await composeFromInput();
   expect(el("task-project").value).toBe("p-keebye");
   expect(el("task-browse").disabled).toBe(false);
@@ -279,7 +300,7 @@ test("a session-only project remains visible by its exact path across refreshes"
   expect(names.some(name => name.includes("/work/keebye"))).toBe(true);
   el("task-project").value = picked.id;
   el("task-project").dispatchEvent(new Event("change"));
-  tasks.viewOpened("tab-factory"); await settle();
+  window.dispatchEvent(new Event("focus")); await settle();
   expect(el("task-project-path").textContent).toBe(picked.detail);
 });
 
@@ -326,7 +347,7 @@ test("a task can be downgraded to read-only and an extra review costs a separate
   expect(calls("tasks_start")).toHaveLength(0);
   el("task-read-only").click();
   expect(el("task-start").dataset.confirm).toBe("false");
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(el("task-verify-title").textContent).not.toContain("fix");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", autonomy: "read", verify: true }]);
@@ -339,7 +360,7 @@ test("read-only presets cannot become editable when the agent guesses edit", asy
   replies.tasks_compose = () => draft({ autonomy: "edit" });
   await boot(); document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
   expect(el("task-read-wrap").hidden).toBe(true);
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-site", autonomy: "read" }]);
 });
@@ -349,9 +370,9 @@ test("a task that only seems to ask starts read-only, and clearing the limit all
   await boot({ task_autonomy_cap: "read" }); await composeFromInput();
   expect(el("task-read-wrap").hidden).toBe(false);
   expect(el("task-read-only").checked).toBe(true);
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
   el("task-read-only").click();
-  expect(el("task-autonomy").firstChild!.textContent).toBe("Edit files");
+  expect(el("task-autonomy").firstChild!.textContent).toBe("Edits files");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
   expect(el("task-start").textContent).toBe("Confirm local edits");
@@ -364,7 +385,7 @@ test("an easy task saved with editing is not limited by its wording", async () =
   await boot({ easy_start_tasks: [{ label: "Tests", task: "Repară testele care pică", project: "p-keebye", autonomy: "edit" }] });
   document.querySelector<HTMLButtonElement>("#easy-list button")!.click(); await settle();
   expect(el("task-read-only").checked).toBe(false);
-  expect(el("task-autonomy").textContent).toBe("Edit files");
+  expect(el("task-autonomy").textContent).toBe("Edits files");
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye", autonomy: "edit" }]);
 });
@@ -376,7 +397,7 @@ test("composing again with an answer never lifts the limit to reading", async ()
   el("task-answer").value = "The login test"; el("task-answer-send").click(); await settle();
   expect(calls("tasks_compose")).toHaveLength(2);
   expect(el("task-read-only").checked).toBe(true);
-  expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-autonomy").textContent).toBe("Only reads");
 });
 
 test("a legacy publishing prompt always reconfirms, even on a legacy profile", async () => {
@@ -417,7 +438,6 @@ test.each(["lost", "moved", "hidden"])("task confirmation stays visible and hand
   replies.tasks_compose = () => draft({ autonomy: "edit" });
   replies.tasks_start = () => request.promise;
   await boot({ task_autonomy_cap: "read" });
-  el("tab-factory").click(); await settle();
   await composeFromInput();
   const status = el("task-status");
   const button = el("task-start");
@@ -432,7 +452,7 @@ test.each(["lost", "moved", "hidden"])("task confirmation stays visible and hand
   // A disabled button loses focus in a webview, but not in jsdom.
   button.blur();
   if (state === "moved") el("task-input").focus();
-  if (state === "hidden") el("tab-settings").click();
+  if (state === "hidden") el("task-desk").hidden = true;
   const prior = document.activeElement;
   reveal.mockClear();
   request.reject("Check access and try again."); await settle();
@@ -460,8 +480,8 @@ test("a task beyond the limit needs a second, differently worded click", async (
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "d1", confirmed: true, projectId: "p-keebye" }]);
   expect(el("task-card").dataset.state).toBe("empty");
-  expect(el("task-status").textContent).toBe("Started: keebye · builder. Follow it below.");
-  expect(el("task-view-tasks").hidden).toBe(false);
+  expect(el("task-status").textContent).toBe("");
+  expect(room.started).toHaveBeenCalledExactlyOnceWith("j9");
 });
 
 test.each([["edit", "edit"], ["read", "edit"], ["read", "read"]] as const)("a %s task under a %s limit starts on one click", async (autonomy, cap) => {
@@ -522,7 +542,6 @@ test("a repeated key press never confirms project edits", async () => {
 
 test("drafting moves the keyboard to the review field without stealing focus on a late reply", async () => {
   await boot();
-  el("tab-factory").click();
   el("task-input").focus();
   await composeFromInput();
   expect(document.activeElement).toBe(el("task-text"));
@@ -531,10 +550,10 @@ test("drafting moves the keyboard to the review field without stealing focus on 
   const slow = deferred<Draft>();
   replies.tasks_compose = () => slow.promise;
   await composeFromInput();
-  el("draft-enabled").focus();
+  el("new-open").focus();
   slow.resolve(draft());
   await settle();
-  expect(document.activeElement).toBe(el("draft-enabled"));
+  expect(document.activeElement).toBe(el("new-open"));
 });
 
 test("changing the task or raising the limit withdraws a pending confirmation", async () => {
@@ -631,53 +650,39 @@ test("a new login cannot see stale jobs, draft events, typed tasks or late repli
   expect(el("tasks-list").textContent).not.toContain("Task old");
 });
 
-test("disabling Factory cancels an outstanding compose and clears the project list", async () => {
-  const pending = deferred<Draft>();
-  replies.tasks_compose = () => pending.promise;
-  await boot(); await composeFromInput();
-  await apply(next => { next.factory_target = false; });
-  pending.resolve(draft()); await settle();
-  expect(el("task-project").children).toHaveLength(1);
-  expect(el("task-text").value).toBe("");
-  expect(el("task-input").value).toBe("");
-  expect(el("task-card").dataset.state).toBe("empty");
-  expect(el("start-workspace").hidden).toBe(true);
+test("with the shortcut off a typed task still runs, and the switch leaves a review alone", async () => {
+  await boot({ factory_target: false, factory_destination: "chatgpt" });
+  expect(el("start-workspace").hidden).toBe(false);
+  await composeFromInput();
+  expect(el("task-card").dataset.state).toBe("ready");
   await apply(next => { next.factory_target = true; });
-  expect(el("task-card").dataset.state).toBe("empty");
+  await apply(next => { next.factory_target = false; });
+  expect(el("task-text").value).toBe("Fix the pill staying on Listening after release");
+  el("task-start").click(); await settle();
+  expect(calls("tasks_start")).toEqual([{ draftId: "d1", projectId: "p-keebye" }]);
+  replies.tasks_list = () => [job("j9", "running")];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(row("j9")).not.toBeNull();
+  expect(calls("tasks_cancel")).toHaveLength(0);
 });
 
-test("a task-draft event fills the card and opens Factory", async () => {
+test("a spoken task fills the card, brings it forward and starts nothing", async () => {
   await boot();
-  el("tab-settings").click();
-  expect(el("panel-factory").hidden).toBe(true);
+  expect(room.review).not.toHaveBeenCalled();
   replies.tasks_pending_draft = () => draft({ draft_id: "spoken", task: "Add a test for the pill", autonomy: "read", hint: "keebye" });
   events["task-draft-ready"]({ payload: null }); await settle();
   expect(calls("tasks_start")).toHaveLength(0);
   expect(document.activeElement).toBe(el("task-text"));
-  expect(el("panel-factory").hidden).toBe(false); expect(el("tab-factory").getAttribute("aria-selected")).toBe("true");
+  expect(room.review).toHaveBeenCalledOnce();
   expect(el("task-card").dataset.state).toBe("ready");
   expect(el("task-text").value).toBe("Add a test for the pill");
-  expect(el("task-project").value).toBe("p-keebye"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-project").value).toBe("p-keebye"); expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(calls("tasks_compose")).toHaveLength(0);
   el("task-start").click(); await settle();
   expect(calls("tasks_start")).toEqual([{ draftId: "spoken", projectId: "p-keebye" }]);
   replies.tasks_pending_draft = () => null;
   events["task-draft-ready"]({ payload: { task: "no id" } }); await settle();
   expect(el("task-card").dataset.state).toBe("empty");
-});
-
-test("Factory offers one activation switch for coding tasks", async () => {
-  const over = {factory_target: false};
-  const sentence = "Turn on Factory to create a coding task";
-  const button = "Turn on Factory";
-  await boot(over);
-  expect(calls("tasks_status")).toHaveLength(0);
-  expect(el("start-workspace").hidden).toBe(true); expect(el("start-notice").hidden).toBe(false);
-  expect(el("start-notice-text").textContent).toContain(sentence);
-  expect(el("start-notice-action").textContent).toBe(button);
-  el("start-notice-action").click(); await settle();
-  expect(settings.factory_target).toBe(true);
-  expect(el("start-workspace").hidden).toBe(false); expect(el("start-notice").hidden).toBe(true);
 });
 
 const everyState = () => [job("a", "needs_you"), job("b", "running"), job("c", "done"), job("d", "failed", { limit }), job("e", "cancelled"), job("f", "queued"), job("g", "running", { limit })];
@@ -695,7 +700,7 @@ test.each<[string, () => Promise<unknown>]>([
 ])("the click that brings the window to the front counts with %s", async (_, prepare) => {
   replies.tasks_list = everyState;
   replies.tasks_activity = () => ({ lines: [{ seq: 1, at: 1, kind: "run", title: "npm test", detail: null }], next: 2, running: false });
-  await boot(); el("tab-factory").click(); await settle(); await prepare();
+  await boot(); await prepare();
   expect(await lostClicks(async () => { window.dispatchEvent(new Event("focus")); await settle(); })).toEqual([]);
   expect(await lostClicks(async () => { events["tasks-changed"]({ payload: null }); await settle(); })).toEqual([]);
 });
@@ -703,7 +708,7 @@ test.each<[string, () => Promise<unknown>]>([
 test("a task that goes on takes no click away, not from the others and not from itself", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   replies.tasks_list = everyState;
-  await boot(); el("tab-factory").click(); await settle();
+  await boot();
   const goesOn = (summary: string) => async () => { replies.tasks_list = () => everyState().map(each => each.id === "b" ? { ...each, summary } : each); events["tasks-changed"]({ payload: null }); await settle(); };
   const lost = await lostClicks(goesOn("Reading files"));
   expect(row("b").textContent).toContain("Reading files");
@@ -720,7 +725,7 @@ test("a task that goes on takes no click away, not from the others and not from 
 test("the time that has passed since the last look is told without drawing the tasks again", async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-23T10:02:00Z"));
   replies.tasks_list = everyState;
-  await boot(); el("tab-factory").click(); await settle();
+  await boot();
   expect(row("c").querySelector("time")!.textContent).toBe("2 min ago");
   vi.setSystemTime(new Date("2026-11-23T10:09:00Z"));
   expect(await lostClicks(async () => { window.dispatchEvent(new Event("focus")); await settle(); })).toEqual([]);
@@ -735,7 +740,7 @@ test("Factory with no agent is explained, and Check again recovers", async () =>
   expect(el("start-notice-action").textContent).toBe("Check again");
   replies.tasks_status = () => ({ available: false, name: "Factory" });
   el("start-notice-action").click(); await settle();
-  expect(el("start-notice-text").textContent).toContain("desktop apps work without them");
+  expect(el("start-notice-text").textContent).toContain("Install Claude Code or Codex");
   replies.tasks_status = () => ({ available: true, name: "Factory" });
   el("start-notice-action").click(); await settle();
   expect(el("start-workspace").hidden).toBe(false);
@@ -747,23 +752,22 @@ test("commands that reject with 'not available', or do not exist, never break th
   await boot();
   expect(el("start-notice-text").textContent).toBe("Tasks are not ready: Tasks are not available");
   expect(el("start-workspace").hidden).toBe(true);
-  el("tab-factory").click(); await settle();
   expect(el("tasks-message-text").textContent).toBe("Could not load your tasks: Tasks are not available");
   expect(el("tasks-message-action").textContent).toBe("Try again");
   for (const command of ["tasks_status", "tasks_projects", "tasks_list"]) delete replies[command];
-  el("tasks-message-action").click(); el("tab-factory").click(); await settle();
+  el("start-notice-action").click(); el("tasks-message-action").click(); await settle();
   expect(el("start-notice-text").textContent).toBe("Tasks are not ready: Tasks are not available in this version of Keebye.");
   expect(el("tasks-message-text").textContent).toContain("not available in this version");
   expect(document.body.textContent).not.toMatch(/Command tasks_|TypeError/);
 });
 
-test("a late status reply cannot hide the notice after tasks were turned off", async () => {
+test("a late status reply does not bring the workspace back after signing out", async () => {
   const slow = deferred<{ available: boolean; name: string | null }>(); replies.tasks_status = () => slow.promise;
   await boot();
   expect(el("start-loading").hidden).toBe(false);
-  await apply(next => { next.factory_target = false; });
+  tasks.setAccount(null, false);
   slow.resolve({ available: true, name: "Factory" }); await settle();
-  expect(el("start-notice").hidden).toBe(false); expect(el("start-workspace").hidden).toBe(true);
+  expect(el("start-tasks").hidden).toBe(true); expect(el("start-workspace").hidden).toBe(true);
 });
 
 // --- Easy start editing -----------------------------------------------------
@@ -783,7 +787,7 @@ test("easy tasks can be added, changed and deleted, and are saved through settin
   expect(settings.easy_start_tasks[2]).toEqual({ label: "Add tests", task: "Write tests for this branch", project: "p-keebye", autonomy: "edit" });
   expect(el("easy-label").value).toBe(""); expect(el("easy-status").textContent).toBe("Saved");
   expect(document.querySelectorAll("#easy-list button")).toHaveLength(3);
-  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edit files · keebye");
+  expect(document.querySelectorAll("#easy-list button")[2].textContent).toContain("Edits files · keebye");
 
   document.querySelector<HTMLButtonElement>('#easy-manage button[aria-label="Change easy task Review my changes"]')!.click();
   expect(el("easy-task").value).toBe(easy[0].task); expect(el("easy-project").value).toBe("p-site"); expect(el("easy-save").textContent).toBe("Save task");
@@ -854,16 +858,16 @@ const allStates = () => [
   job("needs", "needs_you", { updated_at: "2026-11-23T10:03:00Z" }), job("done", "done", { updated_at: "2026-11-23T10:02:00Z" }),
   job("failed", "failed", { updated_at: "2026-11-23T10:01:00Z" }), job("cancelled", "cancelled", { updated_at: "2026-11-23T10:00:00Z" }),
 ];
-async function openTasks(list: Job[]) { replies.tasks_list = () => list; await boot(); el("tab-factory").click(); await settle(); }
+async function openTasks(list: Job[]) { replies.tasks_list = () => list; await boot(); }
 
-test("the list shows all six states in words, with what each one needs", async () => {
+test("a task shows each of its six states in words, with what it needs", async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-23T10:07:00Z"));
   await openTasks(allStates());
-  const pills = [...document.querySelectorAll<HTMLElement>("#tasks-list .state-pill")];
-  expect(pills.map(pill => pill.textContent)).toEqual(["Queued", "Running", "?Needs you", "✓Done", "!Failed", "×Stopped"]);
-  expect(pills.map(pill => pill.dataset.state)).toEqual(["queued", "running", "needs_you", "done", "failed", "cancelled"]);
-  for (const pill of pills) expect(pill.querySelector('[aria-hidden="true"]')).not.toBeNull();
-  expect(row("queued").textContent).toContain("Task queued"); expect(row("queued").textContent).toContain("keebye");
+  const states = [...document.querySelectorAll<HTMLElement>("#tasks-list .task-row-state")];
+  expect(states.map(state => state.textContent)).toEqual(["Queued", "Running", "Needs you", "Done", "Failed", "Stopped"]);
+  expect(row("queued").textContent).toContain("Task queued");
+  expect(row("done").querySelector(".task-row-meta")!.textContent).toBe("Done5 min ago");
+  expect(row("running").querySelector(".task-row-meta")!.textContent).toBe("RunningLast change3 min ago");
   expect(row("queued").querySelector("time")!.textContent).toBe("2 min ago");
   expect(row("queued").querySelector("time")!.getAttribute("datetime")).toBe("2026-11-23T10:05:00Z");
   expect(row("needs").textContent).toContain("Should it also cover custom hotkeys?");
@@ -872,15 +876,13 @@ test("the list shows all six states in words, with what each one needs", async (
   for (const id of ["queued", "running", "needs"]) expect(part(id, "cancel")).not.toBeNull();
   for (const id of ["done", "failed", "cancelled"]) expect(part(id, "cancel")).toBeNull();
   for (const id of ["queued", "running", "done", "failed", "cancelled"]) expect(part(id, "answer")).toBeNull();
-  expect(el("tasks-message").hidden).toBe(true); expect(el("tasks-list").getAttribute("aria-busy")).toBe("false");
-  expect(el("tasks-badge").hidden).toBe(false); expect(el("tasks-badge").textContent).toBe("1"); expect(el("tasks-badge").title).toBe("1 task needs you");
-  expect(el("tab-factory").dataset.hover).toBe("Coding tasks: 2 running, 1 needs you.");
+  expect(el("tasks-message").hidden).toBe(true);
   vi.useRealTimers();
 });
 
 test("tasks are listed newest first whatever order they arrive in", async () => {
   await openTasks([...allStates()].reverse());
-  expect([...document.querySelectorAll<HTMLElement>("#tasks-list > li")].map(item => item.dataset.job)).toEqual(["queued", "running", "needs", "done", "failed", "cancelled"]);
+  expect(tasks.runs(Date.now(), new Map(), () => false).map(run => run.id)).toEqual(["queued", "running", "needs", "done", "failed", "cancelled"]);
 });
 
 test("task text is shown as text, never as markup", async () => {
@@ -903,10 +905,11 @@ test("a task, the agent's words and your answer take their direction from their 
 });
 
 test("every field for your own words takes its direction from them", () => {
-  for (const page of ["settings.html", "onboarding.html"]) {
+  // Setup asks for no words of its own any more. Only its practice box is left.
+  for (const [page, least] of [["settings.html", 5], ["onboarding.html", 1]] as const) {
     const { body } = new DOMParser().parseFromString(readFileSync(page, "utf8"), "text/html");
     const fields = [...body.querySelectorAll<HTMLElement>("textarea, input:not([type], [readonly]), input[type=text]:not([readonly]), #task-question-text")];
-    expect(fields.length).toBeGreaterThan(4);
+    expect(fields.length).toBeGreaterThanOrEqual(least);
     expect(fields.filter(field => field.dir !== "auto").map(field => field.id)).toEqual([]);
   }
 });
@@ -942,9 +945,9 @@ test("a long message that asks something is whole too, and opens where it asks",
   const box = part("long", "message");
   expect(box.textContent).toBe(question); expect(box.tabIndex).toBe(0); expect(box.getAttribute("aria-label")).toBe("Question: Task long");
   expect(part("long", "answer").getAttribute("aria-label")).toBe("Your answer");
-  const css = readFileSync("src/settings.css", "utf8");
+  const css = readFileSync("src/tasks.css", "utf8");
   const rule = (selector: string) => css.split("\n").find(line => line.startsWith(`${selector} {`)) ?? "";
-  expect(rule(".task-row-long")).toMatch(/max-height: \d+px; overflow: auto;/);
+  expect(rule(".task-row-long")).toMatch(/max-height: \d+vh; overflow: auto;/);
   // The browser keeps a reversed column at its end until someone scrolls up.
   expect(rule(".task-row-question .task-row-long")).toContain("flex-direction: column-reverse;");
   expect(rule(".task-row-question > p")).toContain("white-space: pre-wrap;");
@@ -959,9 +962,8 @@ test("answering a task that needs you sends the job id and the text", async () =
   const field = part("needs", "answer"); field.value = "  yes, custom ones too "; field.dispatchEvent(new Event("input", { bubbles: true }));
   part("needs", "respond").click(); await settle();
   expect(calls("tasks_respond")).toEqual([{ jobId: "needs", text: "yes, custom ones too" }]);
-  expect(row("needs").querySelector(".state-pill")!.textContent).toBe("Running");
-  expect(part("needs", "answer")).toBeNull(); expect(el("tasks-badge").hidden).toBe(true);
-  expect(el("tab-factory").dataset.hover).toBe("Coding tasks: 3 running.");
+  expect(row("needs").querySelector(".task-row-state")!.textContent).toBe("Running");
+  expect(part("needs", "answer")).toBeNull();
 });
 
 test("a task that can only read says so where it waits for an answer", async () => {
@@ -998,7 +1000,7 @@ test("Stop asks in the page first and only then sends the job id", async () => {
   replies.tasks_list = () => allStates().map(item => item.id === "running" ? job("running", "cancelled") : item);
   part("running", "cancel").click(); part("running", "cancel-confirm").click(); await settle();
   expect(calls("tasks_cancel")).toEqual([{ jobId: "running" }]);
-  expect(row("running").querySelector(".state-pill")!.textContent).toBe("×Stopped");
+  expect(row("running").querySelector(".task-row-state")!.textContent).toBe("Stopped");
   expect(part("running", "cancel")).toBeNull(); expect(confirm).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
 });
@@ -1081,13 +1083,13 @@ test("Run again puts a task that ended on the card for review", async () => {
   expect(calls("tasks_compose")).toEqual([{ again: "done" }]);
   expect(el("task-text").value).toBe("Task done"); expect(document.activeElement).toBe(el("task-text"));
   reply.resolve(draft({ task: "Task done", autonomy: "read", specialist: "Codex" })); await settle();
-  expect(el("task-card").dataset.state).toBe("ready"); expect(el("task-autonomy").textContent).toBe("Read only");
+  expect(el("task-card").dataset.state).toBe("ready"); expect(el("task-autonomy").textContent).toBe("Only reads");
   expect(el("task-card-agent").textContent).toBe("Codex"); expect(calls("tasks_start")).toHaveLength(0);
   // A draft under review is never replaced.
   el("task-text").value = "My own words";
   part("failed", "again").focus(); part("failed", "again").click(); await settle();
   expect(calls("tasks_compose")).toHaveLength(1); expect(el("task-text").value).toBe("My own words");
-  expect(row("failed").querySelector('[role="alert"]')!.textContent).toBe("Start or discard the draft above first.");
+  expect(row("failed").querySelector('[role="alert"]')!.textContent).toBe("Start or discard the draft of the new task first.");
   expect(document.activeElement).toBe(part("failed", "again"));
   // A refusal is told where the button is.
   el("task-discard").click();
@@ -1120,7 +1122,7 @@ test("a waiting task says until when, stops polling and offers Continue now and 
   const note = (id: string) => row(id).querySelector(".task-row-summary")!.textContent!.replace(/\u202f/g, " ");
   expect(note("known")).toBe("Waiting for your limit to reset at 3:45 AM.");
   expect(note("unknown")).toBe("Waiting for your limit to reset. The agent gave no time, so Keebye tries again at 10:30 PM.");
-  expect(row("known").querySelector(".state-pill")!.textContent).toBe("Waiting");
+  expect(row("known").querySelector(".task-row-state")!.textContent).toBe("Waiting");
   // Nothing happens in it now, so what it did is folded until someone wants to see it.
   expect(row("known").querySelector(".activity")).toBeNull(); expect(part("known", "activity-toggle").textContent).toBe("Show what it did");
   part("unknown", "activity-toggle").click(); await settle();
@@ -1173,14 +1175,12 @@ test("the keyboard stays with a task when the pressed control goes away", async 
   expect(document.activeElement).toBe(el("task-input"));
 });
 
-test("after Start the keyboard goes on at See tasks, which leads to the new task", async () => {
+test("after Start the window is told which task took the place of the draft", async () => {
   await boot(); await composeFromInput();
-  replies.tasks_list = () => [job("j9", "running")];
-  el("task-start").focus(); el("task-start").click(); await settle();
-  expect(el("task-card-body").hidden).toBe(true);
-  expect(document.activeElement).toBe(el("task-view-tasks"));
-  el("task-view-tasks").click();
-  expect(document.activeElement).toBe(row("j9"));
+  // The card is empty by then, and what the page would keep is gone: this task runs.
+  room.started.mockImplementation(() => { expect(el("task-card").dataset.state).toBe("empty"); expect(tasks.draftRun()).toBeNull(); });
+  el("task-start").click(); await settle();
+  expect(room.started).toHaveBeenCalledExactlyOnceWith("j9");
 });
 
 test("a rejected cancel leaves the task as it was and can be retried", async () => {
@@ -1188,7 +1188,7 @@ test("a rejected cancel leaves the task as it was and can be retried", async () 
   replies.tasks_cancel = () => { throw "not available"; };
   part("queued", "cancel").click(); part("queued", "cancel-confirm").click(); await settle();
   expect(row("queued").querySelector('[role="alert"]')!.textContent).toBe("Could not stop the task: not available");
-  expect(row("queued").querySelector(".state-pill")!.textContent).toBe("Queued");
+  expect(row("queued").querySelector(".task-row-state")!.textContent).toBe("Queued");
   expect(part("queued", "cancel-confirm").disabled).toBe(false);
 });
 
@@ -1199,58 +1199,42 @@ test("tasks-changed re-reads the list, keeps a half-typed answer and drops older
   events["tasks-changed"]({ payload: null }); await settle();
   replies.tasks_list = () => [job("new", "queued", { updated_at: "2026-11-23T10:06:00Z" }), ...allStates()];
   events["tasks-changed"]({ payload: null }); await settle();
-  expect(document.querySelectorAll("#tasks-list > li")).toHaveLength(7);
-  expect(document.querySelector<HTMLElement>("#tasks-list > li")!.dataset.job).toBe("new");
+  const listed = () => tasks.runs(Date.now(), new Map(), () => false).map(run => run.id);
+  expect(listed()).toHaveLength(7);
+  expect(listed()[0]).toBe("new");
   expect(part("needs", "answer").value).toBe("half an ans"); expect(document.activeElement).toBe(part("needs", "answer"));
   slow.resolve([]); await settle();
-  expect(document.querySelectorAll("#tasks-list > li")).toHaveLength(7);
+  expect(listed()).toHaveLength(7);
 });
 
-test("an empty list and a list that will not load each say what to do next", async () => {
+test("no tasks need no words, and a list that will not load says what to do next", async () => {
   await openTasks([]);
-  expect(el("tasks-list").hidden).toBe(true); expect(el("tasks-message").hidden).toBe(false);
-  expect(el("tasks-message-text").textContent).toContain("No tasks yet");
-  expect(el("tasks-message-action").textContent).toBe("Draft a task");
-  el("tasks-message-action").click();
-  expect(el("panel-factory").hidden).toBe(false); expect(document.activeElement?.id).toBe("task-input");
+  expect(el("tasks-message").hidden).toBe(true);
   replies.tasks_list = () => { throw "Factory is not running."; };
-  el("tab-factory").click(); await settle();
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(el("tasks-message").hidden).toBe(false);
   expect(el("tasks-message-text").textContent).toBe("Could not load your tasks: Factory is not running.");
   replies.tasks_list = () => [job("a", "running")];
   el("tasks-message-action").click(); await settle();
   expect(el("tasks-message").hidden).toBe(true); expect(row("a")).not.toBeNull();
 });
 
-test("the placeholder rows stay until the first answer, so nothing jumps", async () => {
-  const slow = deferred<Job[]>(); replies.tasks_list = () => slow.promise;
-  await boot();
-  expect(document.querySelectorAll("#tasks-list .skeleton-row")).toHaveLength(2); expect(el("tasks-list").getAttribute("aria-busy")).toBe("true");
-  slow.resolve([job("a", "done")]); await settle();
-  expect(document.querySelectorAll("#tasks-list .skeleton-row")).toHaveLength(0); expect(row("a")).not.toBeNull();
+test("without Pro the list is not requested and nothing of it stays", async () => {
+  await openTasks([job("a", "running")]);
+  expect(tasks.runs(Date.now(), new Map(), () => false)).toHaveLength(1);
+  tasks.setAccount("free", false);
+  expect(tasks.runs(Date.now(), new Map(), () => false)).toEqual([]); expect(tasks.allowed()).toBe(false);
+  const asked = calls("tasks_list").length;
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(calls("tasks_list")).toHaveLength(asked);
+  tasks.setAccount("free", true); await settle();
+  expect(tasks.runs(Date.now(), new Map(), () => false)).toHaveLength(1);
 });
 
-test("with Factory off the list is not requested and its box stays away", async () => {
-  await boot({ factory_target: false }); el("tab-factory").click(); await settle();
-  expect(calls("tasks_list")).toHaveLength(0);
-  expect(el("factory-jobs").hidden).toBe(true);
-  await apply(next => { next.factory_target = true; }); await settle();
-  expect(el("factory-jobs").hidden).toBe(false);
-});
-
-test("without an agent the box with the tasks does not send anyone to a field that is not there", async () => {
+test("earlier tasks can still be read when no agent is left to start one", async () => {
   replies.tasks_status = () => ({ available: false, name: null });
-  await openTasks([]);
-  expect(el("start-workspace").hidden).toBe(true); expect(el("factory-jobs").hidden).toBe(true);
-  // Earlier tasks can still be read.
-  replies.tasks_list = () => [job("a", "done")];
-  events["tasks-changed"]({ payload: null }); await settle();
-  expect(el("factory-jobs").hidden).toBe(false); expect(row("a")).not.toBeNull();
-  replies.tasks_list = () => [];
-  events["tasks-changed"]({ payload: null }); await settle();
-  expect(el("factory-jobs").hidden).toBe(true);
-  replies.tasks_status = () => ({ available: true, name: "Factory" });
-  el("start-notice-action").click(); await settle();
-  expect(el("factory-jobs").hidden).toBe(false); expect(el("tasks-message-text").textContent).toContain("Draft one above");
+  await openTasks([job("a", "done")]);
+  expect(el("start-workspace").hidden).toBe(true); expect(row("a")).not.toBeNull();
 });
 
 test("starting a task re-reads the list", async () => {
@@ -1306,7 +1290,7 @@ test("a draft that names a specialist, or says nothing about one, starts as befo
 
 test("a plan waiting for approval points at the agent instead of asking for an answer", async () => {
   await openTasks([job("plan", "needs_you", { question: null }), job("asks", "needs_you")]);
-  expect(row("plan").querySelector(".state-pill")!.textContent).toBe("?Needs you");
+  expect(row("plan").querySelector(".task-row-state")!.textContent).toBe("Needs you");
   expect(part("plan", "approve").textContent).toContain("Approve the plan where the agent runs");
   expect(part("plan", "answer")).toBeNull(); expect(part("plan", "respond")).toBeNull();
   expect(part("plan", "cancel")).not.toBeNull();
@@ -1317,16 +1301,23 @@ test("a plan waiting for approval points at the agent instead of asking for an a
 
 // --- Start: the Factory gesture ------------------------------------------
 
-test("Start shows the Factory gesture as keys, or says why there is none", async () => {
+test("typing a task does not wait for the second shortcut", async () => {
+  await boot({ factory_target: false });
+  expect(el("start-notice").hidden).toBe(true);
+  expect(el("start-workspace").hidden).toBe(false);
+  expect(el("task-input").disabled).toBe(false);
+});
+
+test("a new task names the keys that speak one, while they do so", async () => {
   await boot({ factory_modifier: "Option" } as Partial<Settings>);
-  expect(el("panel-factory").textContent).toContain("Choose a destination for your second shortcut.");
-  expect(el("start-shortcut").hidden).toBe(false);
-  expect([...el("start-shortcut").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
-  await apply(next => { next.hotkey = "Custom"; });
-  expect(el("start-shortcut").hidden).toBe(true);
-  expect(el("talk-help-hold-text").textContent).toContain("preset shortcut");
-  await apply(next => { next.factory_target = false; });
-  expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
+  const note = () => el("task-speak-note").textContent;
+  expect(note()).toBe("From any app, hold Option, then Right Command and say it.");
+  await apply(next => { next.factory_destination = "claude"; });
+  expect(note()).toBe("");
+  await apply(next => { next.factory_destination = "tasks"; next.hotkey = "Custom"; });
+  expect(note()).toBe("");
+  await apply(next => { next.hotkey = "RightCmd"; next.factory_target = false; });
+  expect(note()).toBe("");
 });
 
 test("the card names the agent the setting asks for until a draft names one", async () => {
@@ -1392,7 +1383,7 @@ test("a newer completion wins over a late restore and settled feeds stay asleep"
   vi.useRealTimers();
 });
 
-test("a hidden feed cannot restart on a stale account, delayed activity, or a different tab", async () => {
+test("a hidden feed cannot restart on a stale account, delayed activity, or while its pane is closed", async () => {
   vi.useFakeTimers();
   const hide = visibility();
   const pending = deferred<unknown>();
@@ -1400,7 +1391,7 @@ test("a hidden feed cannot restart on a stale account, delayed activity, or a di
   await openTasks([job("run", "running")]);
   hide(true);
   tasks.setAccount(null, false);
-  el("tab-home").click();
+  closed.add("run");
   tasks.setAccount("next", true);
   await settle();
   pending.resolve({ lines: [line(0, "say", "Old account")], next: 1, running: true });
@@ -1409,7 +1400,7 @@ test("a hidden feed cannot restart on a stale account, delayed activity, or a di
   expect(calls("tasks_activity")).toHaveLength(1);
   expect(document.body.textContent).not.toContain("Old account");
   replies.tasks_activity = () => ({ lines: [line(0, "say", "Current account")], next: 1, running: true });
-  el("tab-factory").click(); await settle();
+  closed.delete("run"); tasks.draw(true); await settle();
   expect(calls("tasks_activity").at(-1)).toEqual({ jobId: "run", since: 0 });
   expect(feedOf("run")!.textContent).toContain("Current account");
   vi.useRealTimers();
@@ -1467,7 +1458,7 @@ test("a feed reads once more after its task settles, then stops; a done card sho
   let state: Job["state"] = "running";
   replies.tasks_list = () => [job("a", state)];
   replies.tasks_activity = ({ since }) => ({ lines: since === 0 ? [line(0, "say", "Working")] : since === 1 ? [line(1, "say", "All done")] : [], next: since === 0 ? 1 : 2, running: state === "running" });
-  await boot(); el("tab-factory").click(); await settle();
+  await boot();
   state = "done"; events["tasks-changed"]({ payload: null }); await settle();
   // Settled: the card closes, and nothing is read while it is closed.
   expect(feedOf("a")).toBeNull();
@@ -1529,100 +1520,12 @@ test("a feed that rejects is hidden for that task only", async () => {
 
 // --- Spoken routing, help and supported targets --------------------------------
 
-test("legacy automatic routing events cannot take over a task or send a reply", async () => {
-  await boot();
-  expect(events["task-routed"]).toBeUndefined();
-  expect(calls("tasks_respond")).toHaveLength(0);
-  expect(calls("tasks_start")).toHaveLength(0);
-});
-
-test("How to talk to Factory shows the gesture keys, and the voice-command words only when they are on", async () => {
-  await boot({ factory_modifier: "Option" } as Partial<Settings>);
-  const help = el("talk-help");
-  expect(help.closest('[role="tabpanel"]')?.id).toBe("panel-factory");
-  expect([...el("talk-help-keys").querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["⌥ Option", "Right ⌘"]);
-  expect(el("talk-help-hold-text").textContent).toBe("Hold ⌥ Option+Right ⌘ and say a task.");
-  expect(help.textContent).toContain("Check the wording, agent and project");
-  expect(help.textContent).toContain("Press Start task");
-  expect(help.textContent).not.toContain("just answer");
-  expect(el("talk-help-commands").hidden).toBe(true);
-  await apply(next => { next.voice_commands = true; });
-  expect(el("talk-help-commands").hidden).toBe(false);
-  expect(el("talk-help-commands").textContent).toContain("never presses Return");
-  await apply(next => { next.factory_target = false; });
-  expect(el("talk-help-hold-text").textContent).toContain("Turn on Factory");
-  await apply(next => { next.factory_target = true; next.hotkey = "Custom"; });
-  expect(el("talk-help-hold-text").textContent).toContain("needs a preset shortcut");
-  await apply(next => { next.hotkey = "RightCmd"; });
-  expect(el("talk-help-keys").querySelectorAll("kbd")).toHaveLength(2);
-});
-
-test("How to talk to Factory names voice commands on Windows once they are on, with its own key", async () => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-  await boot({ voice_commands: true } as Partial<Settings>);
-  expect(el("talk-help-commands").hidden).toBe(false);
-  expect(el("talk-help-commands").textContent).toContain("A Factory draft never presses Enter.");
-  await apply(next => { next.voice_commands = false; });
-  expect(el("talk-help-commands").hidden).toBe(true);
-});
-
-test("Works with lists supported agents and terminals as chips", async () => {
-  replies.supported_targets = () => ({ terminals: ["Terminal", "iTerm2", "<b>x</b>"], agents: ["claude", "codex"] });
-  await boot();
-  expect(calls("supported_targets")).toHaveLength(1);
-  expect(el("works-with").hidden).toBe(false);
-  expect(el("works-with").closest('[role="tabpanel"]')?.id).toBe("panel-factory");
-  expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
-  expect([...el("works-with-terminals").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Terminal", "iTerm2", "<b>x</b>"]);
-  expect(el("works-with").querySelector("b")).toBeNull();
-  expect([...el("works-with").querySelectorAll('img')].map(img => img.getAttribute("src")?.split("/").pop())).toEqual(["claude-code.png", "codex.png", "terminal.png", "iterm.png"]);
-  expect(el("works-with-terminals").lastElementChild?.querySelector(".glyph")).not.toBeNull();
-});
-
-test("a task handed to the other agent is named by the request, without the note for the agent", async () => {
-  const note = "Another coding agent worked on this task in the same folder until it reached its usage limit, so look at the current state first and do not redo finished steps.";
-  await openTasks([job("a", "done", { task: `Sort the list.\n\nThen say why.\n\n${note}` })]);
-  expect(row("a").querySelector(".task-row-title")!.textContent).toBe("Sort the list.\n\nThen say why.");
-});
-
-test("Works with lists only the agents Factory runs, not every terminal-mode agent", async () => {
-  replies.supported_targets = () => ({ terminals: ["Terminal"], agents: ["Claude Code", "Codex", "Gemini CLI", "opencode", "Aider"] }); // the names the app really sends
-  await boot();
-  expect([...el("works-with-agents").querySelectorAll("li")].map(chip => chip.textContent)).toEqual(["Claude Code", "Codex"]);
-});
-
-test("Works with hides a group that is empty, and the whole panel when both are", async () => {
-  replies.supported_targets = () => ({ terminals: ["Terminal"], agents: [] });
-  await boot();
-  expect(el("works-with").hidden).toBe(false);
-  expect(el("works-with-agents-group").hidden).toBe(true); expect(el("works-with-terminals-group").hidden).toBe(false);
-  vi.resetModules(); removeWindowListeners();
-  document.documentElement.innerHTML = html;
-  replies.supported_targets = () => ({ terminals: [], agents: [] });
-  await boot();
-  expect(el("works-with").hidden).toBe(true);
-});
-
-test.each([
-  ["an older backend without the command", undefined],
-  ["a rejecting call", () => { throw "boom"; }],
-  ["an unreadable reply", () => null],
-])("Works with stays hidden, without console noise, for %s", async (_, reply) => {
-  if (reply) replies.supported_targets = reply; else delete replies.supported_targets;
-  await boot();
-  expect(el("works-with").hidden).toBe(true);
-  expect(console.error).not.toHaveBeenCalled();
-  expect(document.body.textContent).not.toContain("supported_targets");
-});
-
-test("a Free account's refusal reads as the Pro upsell, not an error", async () => {
+test("a refusal without Pro says what is needed, not an error", async () => {
   replies.tasks_compose = () => { throw "Factory needs Keebye Pro."; };
   await boot();
-  expect(el("factory-locked").hidden).toBe(true);
   await composeFromInput();
   expect(el("task-status").textContent).toBe("Coding tasks require Keebye Pro.");
   expect(el("task-status").dataset.tone).toBe("warn");
-  expect(el("factory-locked").hidden).toBe(false);
 });
 
 test("retries require one more explicit choice for this edit and re-arm Start", async () => {
@@ -1683,7 +1586,7 @@ test("pointing at a task says what its state means and what each button does", a
     job("waits", "running", { limit: { ...limit, retry_at: limit.resets_at, other_agent: "Codex" } }),
     job("stopped", "failed", { limit: { ...limit, other_agent: "Claude Code" } }), job("failed", "failed"),
   ]);
-  const state = (id: string) => row(id).querySelector<HTMLElement>(".state-pill")!.dataset.hover;
+  const state = (id: string) => row(id).querySelector<HTMLElement>(".task-row-state")!.dataset.hover;
   expect(state("runs")).toBe("The agent is working. Open the live activity to follow it.");
   expect(state("asks")).toBe("The agent stopped and waits for your answer");
   expect(state("plan")).toBe("The agent waits for you where it runs, not here");
@@ -1695,10 +1598,10 @@ test("pointing at a task says what its state means and what each button does", a
   expect(says("waits", "continue")).toBe("Goes on in the same conversation, with the same project and access");
   // Only a task that still waits is stopped by the one that takes over.
   expect(says("waits", "continue-other")).toBe("Drafts it for Codex. Once you start that draft, this task stops.");
-  expect(says("stopped", "continue-other")).toBe("Drafts it for Claude Code on the card above. Nothing starts yet.");
-  expect(says("failed", "again")).toBe("Puts the same task on the card above. Nothing starts yet.");
+  expect(says("stopped", "continue-other")).toBe("Drafts it for Claude Code. Nothing starts yet.");
+  expect(says("failed", "again")).toBe("Drafts the same task once more. Nothing starts yet.");
   expect(says("runs", "cancel")).toBe("Stops this task. Keebye asks once more first.");
-  for (const node of document.querySelectorAll<HTMLElement>("#factory-jobs [data-hover]")) {
+  for (const node of document.querySelectorAll<HTMLElement>("#tasks-list [data-hover]")) {
     expect(node.dataset.hover!.length, node.dataset.hover).toBeLessThanOrEqual(90);
     expect(node.dataset.hover).not.toBe(node.textContent);
   }
@@ -1717,17 +1620,67 @@ test("the card says what its access allows and what Start will do", async () => 
   expect(el("task-autonomy").dataset.hover).toBe("The agent may read files, but not change them");
 });
 
-test.each([true, false])("tasks glide when one is added, with motion allowed: %s", async allowed => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") === allowed, addEventListener: () => {} }));
-  const moves: string[] = [], list = () => [...document.querySelectorAll<HTMLElement>("#tasks-list > .task-row")];
-  const measure = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return { top: list().indexOf(this as HTMLElement) * 100 } as DOMRect; });
-  Element.prototype.animate = function (this: HTMLElement, frames: Keyframe[]) { moves.push(`${this.dataset.job} ${frames[0].transform ?? "opacity"}`); } as unknown as Element["animate"];
-  try {
-    await openTasks([job("a", "done"), job("b", "done")]);
-    moves.length = 0;
-    replies.tasks_list = () => [job("new", "queued"), job("a", "done"), job("b", "done")];
-    el("tasks-refresh").click(); await settle();
-    expect(list().map(node => node.dataset.job)).toEqual(["new", "a", "b"]);
-    expect(moves).toEqual(allowed ? ["new opacity", "a translateY(-100px)", "b translateY(-100px)"] : []);
-  } finally { measure.mockRestore(); delete (Element.prototype as { animate?: unknown }).animate; vi.unstubAllGlobals(); }
+// --- A draft outlives its page ------------------------------------------------------------
+
+test("everything chosen for a draft is kept, and the next page has it again", async () => {
+  replies.tasks_compose = () => draft({ autonomy: "edit", specialist: "Codex" });
+  replies.tasks_keep_review = () => null; replies.tasks_kept_review = () => null;
+  await boot(); await composeFromInput();
+  el("task-text").value = "Fix the pill, and only the pill"; el("task-text").dispatchEvent(new Event("input", { bubbles: true }));
+  el("task-project").value = "p-site"; el("task-project").dispatchEvent(new Event("change"));
+  el("task-read-only").click();
+  tasks.keepNow(); await settle();
+  const kept = calls("tasks_keep_review").at(-1)!.review as string;
+  expect(kept).toContain("only the pill");
+
+  vi.resetModules(); removeWindowListeners(); document.documentElement.innerHTML = html;
+  replies.tasks_kept_review = () => kept;
+  await boot();
+  expect(el("task-card").dataset.state).toBe("ready");
+  expect(el("task-text").value).toBe("Fix the pill, and only the pill");
+  expect(el("task-project").value).toBe("p-site");
+  expect(el("task-read-only").checked).toBe(true);
+  expect(calls("tasks_compose")).toHaveLength(1); expect(calls("tasks_start")).toHaveLength(0);
+});
+
+test("a draft that was started or thrown away is not kept", async () => {
+  replies.tasks_keep_review = () => null; replies.tasks_kept_review = () => null;
+  await boot(); await composeFromInput(); tasks.keepNow();
+  el("task-start").click(); await settle(); tasks.keepNow();
+  expect(calls("tasks_keep_review").at(-1)).toEqual({ review: null });
+  await composeFromInput(); tasks.keepNow();
+  expect(calls("tasks_keep_review").at(-1)!.review).toEqual(expect.any(String));
+  el("task-discard").click(); tasks.keepNow();
+  expect(calls("tasks_keep_review").at(-1)).toEqual({ review: null });
+});
+
+test("what an earlier page left is read before anything is kept or a spoken task is taken", async () => {
+  const slow = deferred<string | null>();
+  replies.tasks_keep_review = () => null; replies.tasks_kept_review = () => slow.promise;
+  replies.tasks_pending_draft = () => null;
+  await boot();
+  tasks.keepNow(); await settle();
+  expect(calls("tasks_keep_review")).toEqual([]); expect(calls("tasks_pending_draft")).toEqual([]);
+  slow.resolve(JSON.stringify({ draft: null, next: null, text: "Look at the import", source: "" })); await settle();
+  expect(el("task-input").value).toBe("Look at the import");
+  expect(calls("tasks_pending_draft")).not.toEqual([]);
+});
+
+test.each(["{", "[]", "{\"draft\":7}", "null"])("a kept draft that cannot be read is no reason to stop (%s)", async kept => {
+  replies.tasks_keep_review = () => null; replies.tasks_kept_review = () => kept;
+  await boot();
+  expect(el("task-card").dataset.state).toBe("empty"); expect(el("task-input").value).toBe("");
+  await composeFromInput();
+  expect(el("task-card").dataset.state).toBe("ready");
+});
+
+test("words handed over are drafted for the agent, project and access chosen with them", async () => {
+  await boot();
+  expect(tasks.hand("Explain the import", "codex", "p-site", "read")).toBe("");
+  await settle();
+  expect(calls("tasks_compose")).toEqual([{ text: "Explain the import", agent: "codex" }]);
+  expect(el("task-project").value).toBe("p-site"); expect(el("task-autonomy").textContent).toBe("Only reads");
+  // One draft at a time. The words stay with the one who wants to hand them over.
+  expect(tasks.hand("Another one", "claude", "", "edit")).toBe("Start or discard the draft of the new task first.");
+  expect(calls("tasks_compose")).toHaveLength(1);
 });

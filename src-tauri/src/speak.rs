@@ -5,40 +5,20 @@
 //! an environment variable. Neither goes through a shell and neither builds a
 //! script from the text. Nothing leaves the machine.
 //!
-//! [`say`] returns at once: a `keebye-speak` thread starts the voice and
-//! waits for it, holding a lock so two alerts never talk over each other.
-//! The text is never logged.
+//! [`start`] returns at once. When a line may be said, and that two never talk
+//! over each other, is up to `notices`. The text is never logged.
 
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, Command, Stdio};
 
-/// One line at a time.
-static SPEAKING: Mutex<()> = Mutex::new(());
-
-/// Speak `line` in the background. Fire and forget.
-pub fn say(line: String) {
-    let spawned = std::thread::Builder::new()
-        .name("keebye-speak".into())
-        .spawn(move || {
-            let _turn = SPEAKING.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(mut cmd) = command(&line) else {
-                return;
-            };
-            match cmd
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(mut child) => {
-                    let _ = child.wait();
-                }
-                Err(e) => eprintln!("keebye: could not start the system voice: {}", e.kind()),
-            }
-        });
-    if let Err(e) = spawned {
-        eprintln!("keebye: failed to spawn speech thread: {e}");
-    }
+/// Starts to say `line`. The voice stops when the returned program is ended.
+pub fn start(line: &str) -> Option<Child> {
+    command(line)?
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| eprintln!("keebye: could not start the system voice: {}", e.kind()))
+        .ok()
 }
 
 #[cfg(target_os = "macos")]

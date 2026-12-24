@@ -6,8 +6,8 @@ When you translate speech into English, Keebye lets you edit the translation
 before sending it.
 
 Ask by voice is an optional Pro integration. Turn it on only for agents you
-trust. You can dictate at the cursor and use [Factory](voice-tasks.md)
-without enabling it.
+trust. You can dictate at the cursor, make drafts and give
+agents work in the [Factory](terminals.md) without enabling it.
 
 ## How it fits together
 
@@ -80,9 +80,9 @@ A question that is refused for one of the last three reasons is never shown.
   reply or record another. If those run out too, the agent leaves or you
   quit Keebye, the draft is not sent. With history on, Keebye keeps its words
   there. If access changes or you pause dictation, Keebye discards the draft.
-- A [Factory shortcut](voice-tasks.md) still prepares a desktop draft or a
-  coding task and leaves the question unanswered. The built-in task runner
-  uses its own review and reply controls. You can use those without MCP.
+- The [second shortcut](voice-tasks.md) still prepares a draft or a coding
+  task and leaves the question unanswered. Tasks and terminals in the
+  Factory ask you in their own pane. They do not need this tool.
 - Cancelling a recording (Esc) discards that recording only. The question
   stays until it is answered, dismissed or timed out.
 - If the agent is stopped while its question is waiting, the question goes away.
@@ -148,6 +148,9 @@ revisions open with `initialize`, so both are served:
 | `initialize` with `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05` | Answers with that same version. |
 | `initialize` with anything else | Answers with `2025-11-25`; the client goes on or disconnects. |
 | No `initialize` and no version | Only `ping` is answered; the rest is `-32600` naming the supported versions. |
+
+`serverInfo` carries the version of the Keebye app, because the bridge is part
+of the app and is never released on its own.
 
 Implemented: `initialize`, `notifications/initialized`, `server/discover`,
 `ping`, `tools/list`, `tools/call`, `notifications/cancelled`. Malformed JSON

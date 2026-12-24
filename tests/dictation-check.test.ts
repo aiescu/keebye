@@ -114,7 +114,7 @@ test("the normal pipeline and a focused input are both required for dictation su
   expect(state()).toBe("warning");
   el("check-access").click();
   expect(panel.open).toBe(false);
-  expect(ipc.navigate).toHaveBeenCalledWith("account", "permissions-retry");
+  expect(ipc.navigate).toHaveBeenCalledWith("settings", "permissions-retry");
 });
 
 test("the test field explains secure input and recovers when the system clears it", async () => {

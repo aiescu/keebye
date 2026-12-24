@@ -7,16 +7,18 @@ import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { checkPermissions } from "./permissions";
-import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount, isPro } from "./dashboard";
+import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount } from "./dashboard";
+import { isPro, mayRunTasks } from "./pro";
 import { wireDictationCheck } from "./dictation-check";
 import { historyProblem } from "./history-problem";
 import { FormError, createSnippetEditor } from "./voice-snippets";
-import { createTasks } from "./tasks";
 import { createIntegrations } from "./integrations";
-import { wireRefer } from "./refer";
+import { createAccount } from "./account";
+import { createInvite } from "./refer";
 import { wireSearch } from "./search";
 import { LANGUAGES, speechLanguage } from "./onboarding-data";
 import { isCanary, type CanaryEngine } from "./canary";
+import { ENGINE_NAMES } from "./engine-names";
 import { canTranslate, sameSpeechSelection, selectSpeechEngine } from "./speech-language";
 import { AGENT_NAMES, agentName } from "./targets";
 import { appLabel } from "./app-icons";
@@ -99,6 +101,10 @@ const DEFAULT_SETTINGS: Settings = {
   task_review_by_default: false,
   task_keep_going: false,
   task_voice_alerts: true,
+  notices: "everything",
+  notice_figures: true,
+  notice_question: false,
+  notice_sound: false,
   voice_commands: false,
 };
 
@@ -107,12 +113,12 @@ const CLOUD_HINT =
   "Each dictation is sent to Keebye's servers and on to a speech provider to be transcribed. Keebye does not keep the audio or the text; the provider handles them under its own terms. It needs an internet connection: with no connection, or once the month's cloud minutes are used, dictation stops until you pick an on-device engine.";
 
 /** Local file actions need a named target, including an effective Free fallback. */
-const SPEECH_MODELS = new Map([
-  ["parakeet_int8", { name: "Parakeet Standard", size: "~671 MB" }],
-  ["parakeet_int8_202612", { name: "Parakeet · Dec 2026", size: "~660 MB" }],
-  ["parakeet_fp32", { name: "Parakeet Max", size: "~2.55 GB" }],
-  ["canary", { name: "Canary Multilingual", size: "~1 GB" }],
-  ["canary_202612", { name: "Canary · Dec 2026", size: "~1.05 GB" }],
+const SPEECH_MODELS = new Map<string, { name: string; size: string }>([
+  ["parakeet_int8", { name: ENGINE_NAMES.parakeet_int8, size: "~671 MB" }],
+  ["parakeet_int8_202612", { name: ENGINE_NAMES.parakeet_int8_202612, size: "~660 MB" }],
+  ["parakeet_fp32", { name: ENGINE_NAMES.parakeet_fp32, size: "~2.55 GB" }],
+  ["canary", { name: ENGINE_NAMES.canary, size: "~1 GB" }],
+  ["canary_202612", { name: ENGINE_NAMES.canary_202612, size: "~1.05 GB" }],
 ]);
 
 function flash(text: string, error = false): void {
@@ -144,7 +150,7 @@ function flash(text: string, error = false): void {
 function apply(mutate: (s: Settings) => void): Promise<boolean> {
   if (loadFailed) {
     flash(
-      "Settings could not be loaded — reopen the window before changing anything.",
+      "Settings could not be loaded. Reopen the window before changing anything.",
       true,
     );
     renderAll();
@@ -197,8 +203,7 @@ function apply(mutate: (s: Settings) => void): Promise<boolean> {
 }
 
 const snippets = createSnippetEditor(apply);
-const tasks = createTasks(apply);
-const factory = createFactory(apply, tasks);
+const factory = createFactory(apply);
 const openPricing = (): void => {
   void invoke("auth_open_site", { path: "/#pricing" }).catch(e => flash(`Could not open Pro: ${uiError(e)}`, true));
 };
@@ -225,7 +230,6 @@ function renderAll(): void {
   renderBehavior();
   renderFactory();
   renderControls();
-  tasks.render(pending);
   (document.getElementById("auto-gain") as HTMLInputElement).checked = pending.auto_gain;
   renderPolishSelection();
   renderLanguages();
@@ -250,6 +254,8 @@ interface AuthState {
 let capabilities: { canary: boolean; localLlm: boolean; cloudStt?: boolean } = { canary: false, localLlm: false };
 const cloudOption = document.querySelector('#stt-engine option[value="cloud"]') as HTMLOptionElement;
 let premiumVerificationRequired = false;
+const invite = createInvite(() => pending ? formatHotkey(pending) : "your key");
+const account = createAccount(message => flash(message, true), () => void loadAccount());
 let accountGeneration = 0;
 let shownStorageError: string | null = null;
 let accountRevision = -1;
@@ -276,36 +282,24 @@ function renderAccount(auth: AuthState): void {
   if (revision !== undefined) accountRevision = revision;
   accountSignedIn = auth.authenticated;
   accountEmail = email;
-  renderHomeAccount(auth);
+  renderHomeAccount(auth, account.paymentDue(auth));
   const owner = !auth.authenticated ? null : auth.session_revision === undefined
     ? auth.user?.email || "active" : String(auth.session_revision);
-  factory.setAccount(owner);
-  tasks.setAccount(owner, (auth.capabilities?.aiFactory ?? isPro(auth)) && !auth.premium_verification_required);
-  document.getElementById("account-loading")!.hidden = true;
-  document.getElementById("account-error")!.hidden = true;
+  factory.setAccount(owner, mayRunTasks(auth));
+  invite.setAccount(owner);
   premiumVerificationRequired = auth.authenticated && auth.premium_verification_required === true;
-  document.getElementById("account-verification")!.hidden = !premiumVerificationRequired;
-  document.getElementById("account-retry")!.hidden = !premiumVerificationRequired;
-  write(document.getElementById("account-retry")!, premiumVerificationRequired ? "Check Pro access online" : "Retry account");
+  account.render(auth, isPro(auth));
   document.getElementById("account-storage-error")!.hidden = !auth.storage_error;
   if (auth.storage_error) {
     console.error("Account storage failed", auth.storage_error);
-    document.getElementById("account-storage-message")!.textContent = "Keebye could not access secure sign-in storage. Your sign-in may not be retained correctly after restarting. You can sign out, then sign in again to retry.";
+    document.getElementById("account-storage-message")!.textContent = "Keebye could not use the protected storage of this computer. You may have to sign in again after a restart. Signing out and in again can fix it.";
     write(document.getElementById("storage-sign-out")!, "Sign out");
     if (shownStorageError !== auth.storage_error) document.querySelector<HTMLButtonElement>(".sidebar-account")?.click();
   }
   shownStorageError = auth.storage_error ?? null;
 
-  document.getElementById("account-signed-in")!.hidden = !auth.authenticated;
-  document.getElementById("account-signed-out")!.hidden = auth.authenticated;
   capabilities = auth.authenticated ? (auth.capabilities ?? { canary: false, localLlm: false }) : { canary: false, localLlm: false };
   integrations.setCapabilities(auth.authenticated ? auth.capabilities : null, premiumVerificationRequired);
-  document.getElementById("account-email")!.textContent = auth.user?.email ?? "Signed in";
-  document.getElementById("account-plan")!.textContent = auth.plan_label?.trim() || (premiumVerificationRequired ? "Pro · verification needed" : auth.entitlement?.status === "pro" ? "Pro" : "Free");
-  const pro = isPro(auth);
-  document.getElementById("upgrade")!.hidden = premiumVerificationRequired || pro;
-  document.getElementById("plan-base")!.textContent = pro ? "Included" : "Free";
-  document.getElementById("plan-extra")!.textContent = pro ? "Your Pro features" : "Pro adds";
   renderPremium();
   void renderPolishModelState();
   void renderEngineModelState();
@@ -335,7 +329,6 @@ function renderPremium(): void {
 }
 async function loadAccount(): Promise<void> {
   const generation = ++accountGeneration;
-  document.getElementById("account-loading")!.hidden = false;
   try {
     const auth = await invoke<AuthState>("auth_get_state");
     if (generation === accountGeneration) {
@@ -344,25 +337,12 @@ async function loadAccount(): Promise<void> {
     }
   } catch (e) {
     if (generation !== accountGeneration) return;
-    document.getElementById("account-loading")!.hidden = true;
-    document.getElementById("account-error")!.hidden = false;
-    document.getElementById("account-retry")!.hidden = false;
-    document.getElementById("account-error-message")!.textContent = `Could not check account: ${uiError(e)}`;
+    account.fail(e);
   }
 }
 function wireAccount(): void {
-  document.getElementById("account-retry")!.addEventListener("click", () => void loadAccount());
-  for (const id of ["sign-out", "storage-sign-out"]) document.getElementById(id)!.addEventListener("click", async () => {
-    const button = document.getElementById(id) as HTMLButtonElement;
-    button.disabled = true;
-    try { await invoke("auth_logout"); await loadAccount(); }
-    catch (e) { flash(`Could not sign out: ${uiError(e)}`, true); }
-    finally { button.disabled = false; }
-  });
-  document.getElementById("sign-in")!.addEventListener("click", () => {
-    void emit("open-login").catch(e => flash(`Could not open sign in: ${uiError(e)}`, true));
-  });
-  for (const id of ["upgrade", "speech-upgrade", "upgrade-plans"]) document.getElementById(id)!.addEventListener("click", openPricing);
+  account.wire();
+  document.getElementById("speech-upgrade")!.addEventListener("click", openPricing);
   void listen<AuthState>("auth-state-changed", event => { ++accountGeneration; renderAccount(event.payload); }).then(loadAccount).catch(e => { flash(`Account updates unavailable: ${uiError(e)}`, true); void loadAccount(); });
 }
 interface UpdateState { status: string; version: string | null; body: string | null; error: string | null }
@@ -461,7 +441,7 @@ async function renderPolishModelState(failure?: string): Promise<void> {
     if (model.status !== "ready") return showPolishStatus("Could not check AI polish.", "check");
     const engine = await invoke<string>("llm_polish_status");
     if (generation !== polishGeneration) return;
-    if (engine === "ready") showPolishStatus("AI cleanup ready.");
+    if (engine === "ready") showPolishStatus("AI polish ready.");
     else if (engine === "loading") showPolishStatus("Loading AI polish… You can keep dictating with standard cleanup.");
     else if (engine === "failed") showPolishStatus(failure ?? "AI polish couldn’t load. Dictation uses standard cleanup.", "load");
     else if (engine === "unsupported") showPolishStatus(POLISH_UNSUPPORTED);
@@ -511,7 +491,7 @@ let refreshPermissions: (() => void) | undefined;
 function wirePermissions(): void {
   const status = document.getElementById("permissions-status")!;
   const retry = document.getElementById("permissions-retry")!;
-  const panel = document.getElementById("panel-account")!;
+  const panel = document.getElementById("panel-settings")!;
   const windows = isWindows();
   if (windows) {
     // Omit this row from Settings search too. Windows has no Accessibility grant.
@@ -632,7 +612,6 @@ function showShortcutStatus({ requested, armed }: HotkeyStatus, fromEvent: boole
   if (loadFailed) return;
   renderHomeSettings(pending, false);
   renderFactory();
-  tasks.renderShortcut();
   if (requested !== pending.hotkey) return;
   if (armed === requested) {
     // The shortcut works again. Clear its own warning and no other message.
@@ -1014,7 +993,7 @@ function wirePerApp(): void {
     const bundle = await invoke<string | null>("current_frontmost_bundle");
     if (!bundle) {
       flash(
-        "No other app detected yet — use the target app briefly, then try again",
+        "No other app detected yet. Use the target app briefly, then try again.",
         true,
       );
       return;
@@ -1066,7 +1045,7 @@ function renderCanaryControls(): void {
   document.getElementById("canary-cancel")!.hidden = !choosingCanarySource;
   document.getElementById("source-hint")!.textContent = choosingCanarySource
     ? choosingCanarySource.engine === "canary_202612"
-      ? "Choose a spoken language for Canary (December 2026)."
+      ? `Choose a spoken language for ${ENGINE_NAMES.canary_202612}.`
       : "Choose the language you’ll speak to switch to Canary."
     : !source ? "Pick a supported language to resume dictation."
     : "Canary listens for one language at a time.";
@@ -1092,9 +1071,9 @@ function renderBuildHint(engine: string): void {
   document.getElementById("engine-build-hint")!.textContent = engine === "canary_202612"
     ? "This model downloads separately, only on request. Switching back keeps both models."
     : engine === "parakeet_int8_202612"
-      ? "This free on-device model installs separately. Switch back to Standard anytime."
+      ? `This free on-device model installs separately. Switch back to ${ENGINE_NAMES.parakeet_int8} anytime.`
       : engine === "parakeet_int8" && chosenLanguages().includes("ro")
-        ? "For Romanian, try the optional December build. It made fewer errors on our Romanian speech test."
+        ? `For Romanian, try ${ENGINE_NAMES.parakeet_int8_202612}. It made fewer errors on our Romanian speech test.`
         : "";
 }
 
@@ -1215,7 +1194,7 @@ async function renderEngineModelState(): Promise<void> {
     return;
   }
   if (engine === "native") {
-    speechHint.textContent = "Uses Apple Speech — nothing to download.";
+    speechHint.textContent = "Uses Apple Speech. Nothing to download.";
     setSpeechActions("hidden");
     return;
   }
@@ -1269,7 +1248,7 @@ async function renderEngineModelState(): Promise<void> {
     // The damage notification may precede the reply. Keep the keyboard on
     // Check files until the user can actually activate Repair.
     if (fileCheck === "checking") return;
-    const reason = failure ? "Repair failed. Try again." : `${files.name} files are damaged.`;
+    const reason = failure ?? `${files.name} files are damaged.`;
     speechHint.textContent = `${reason} Repair may download ${files.size}.`
       + (fallback ? " Your Canary preferences will stay saved." : "");
     download.dataset.repair = "true";
@@ -1289,14 +1268,14 @@ async function renderEngineModelState(): Promise<void> {
   }
   const size = SPEECH_MODELS.get(model)?.size ?? "size unknown";
   download.dataset.hover = downloading ? "" : "Downloads the model once. Your speech then stays on this device.";
-  const action = downloading ? "Downloading" : failure || !status ? "Retry" : "Download";
-  write(download, fallback
-    ? `${action} Parakeet Standard`
-    : `${downloading ? action : action === "Retry" ? "Retry download" : "Download model"} (${size})`);
+  const action = downloading ? "Downloading" : "Download";
+  write(download, !downloading && (failure || !status) ? `Try again (${size})`
+    : fallback ? `${action} Parakeet Standard`
+    : `${downloading ? action : "Download model"} (${size})`);
   if (downloading) speechHint.textContent = speechDownloadText(status?.pct);
   else if (failure) speechHint.textContent = failure;
   else if (fallback) speechHint.textContent = `Download Parakeet Standard (${size}) to dictate on Free. Your Canary preferences will stay saved.`;
-  else speechHint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Retry or select another engine.";
+  else speechHint.textContent = status ? "Download once to dictate on this device." : "Could not check the model. Try again or select another engine.";
   setSpeechActions(downloading ? "busy" : "available");
 }
 
@@ -1359,7 +1338,6 @@ function wireSttEngine(): void {
         renderCustomHotkey(pending);
         renderHomeSettings(pending, false);
         renderControls();
-        tasks.render(pending);
       }
       renderPremium();
       renderSttEngine();
@@ -1663,6 +1641,9 @@ const OPTIONAL_SWITCHES = [
   ["mic-idle-release", "mic_idle_release", true],
   ["task-review-default", "task_review_by_default", false],
   ["task-voice-alerts", "task_voice_alerts", true],
+  ["notice-figures", "notice_figures", true],
+  ["notice-question", "notice_question", false],
+  ["notice-sound", "notice_sound", false],
   ["voice-commands", "voice_commands", false],
 ] as const;
 
@@ -1674,6 +1655,8 @@ function renderControls(): void {
     pending.task_autonomy_cap;
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =
     pending.dictation_mode;
+  (document.getElementById("notices-level") as HTMLSelectElement).value =
+    pending.notices ?? "everything";
   for (const [id, field, fallback] of OPTIONAL_SWITCHES) {
     const input = document.getElementById(id) as HTMLInputElement | null;
     if (input) input.checked = pending[field] ?? fallback;
@@ -1689,19 +1672,16 @@ let agents: AgentsStatus | null = null;
 let agentsGeneration = 0;
 
 
-const agentPickers = () => document.querySelectorAll<HTMLSelectElement>("#task-agent, #coding-agent");
-
 function renderTaskAgent(): void {
   const choice = pending.task_agent ?? "auto";
-  for (const select of agentPickers()) {
-    for (const option of select.options) {
-      const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
-      option.disabled = !installed;
-      const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
-      option.textContent = installed ? name : name + " (not installed)";
-    }
-    select.value = choice;
+  const select = document.getElementById("task-agent") as HTMLSelectElement;
+  for (const option of select.options) {
+    const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
+    option.disabled = !installed;
+    const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
+    option.textContent = installed ? name : name + " (not installed)";
   }
+  select.value = choice;
   const hint = document.getElementById("task-agent-hint")!;
   const using = agentName(agents?.using);
   document.getElementById("factory-detect")!.textContent = agents && (agents.claude || agents.codex)
@@ -1714,7 +1694,6 @@ function renderTaskAgent(): void {
     : choice === "auto"
       ? using ? `Automatic uses ${using} unless you start with an agent’s name.` : "Start the prompt with an agent’s name, or let Keebye choose an installed agent."
       : `Keebye uses ${AGENT_NAMES[choice]} unless you explicitly request the other agent.`;
-  document.getElementById("coding-agent-hint")!.textContent = hint.textContent;
 }
 
 async function refreshTaskAgents(): Promise<void> {
@@ -1750,6 +1729,11 @@ function wireControls(): void {
     const value = mode.value as Settings["dictation_mode"];
     void apply((s) => (s.dictation_mode = value));
   });
+  const notices = document.getElementById("notices-level") as HTMLSelectElement;
+  notices.addEventListener("change", () => {
+    const value = notices.value as Settings["notices"];
+    void apply((s) => (s.notices = value));
+  });
   for (const [id, field] of OPTIONAL_SWITCHES) {
     const input = document.getElementById(id) as HTMLInputElement | null;
     input?.addEventListener("change", () => {
@@ -1757,13 +1741,12 @@ function wireControls(): void {
       void apply((s) => (s[field] = value));
     });
   }
-  for (const agent of agentPickers()) {
-    agent.addEventListener("change", () => {
-      const value = agent.value as NonNullable<Settings["task_agent"]>;
-      if (!value || agent.selectedOptions[0]?.disabled) { renderTaskAgent(); return; }
-      void apply(s => { s.task_agent = value; }).then(() => void refreshTaskAgents());
-    });
-  }
+  const agent = document.getElementById("task-agent") as HTMLSelectElement;
+  agent.addEventListener("change", () => {
+    const value = agent.value as NonNullable<Settings["task_agent"]>;
+    if (!value || agent.selectedOptions[0]?.disabled) { renderTaskAgent(); return; }
+    void apply(s => { s.task_agent = value; }).then(() => void refreshTaskAgents());
+  });
   // Installing or removing an agent happens outside Keebye.
   window.addEventListener("focus", () => void refreshTaskAgents());
   void refreshTaskAgents();
@@ -1854,7 +1837,7 @@ function showSpeechAdvice(): void {
   // a translation would turn off the user's English output.
   const suggest = pending.stt_engine?.startsWith("parakeet_") && !choosingCanarySource;
   const { device, label } = speechAdvice;
-  const text = [device, suggest && label && `Suggested model · ${label}`].filter(Boolean).join("   /   ");
+  const text = [device, suggest && label && `Suggested model: ${label}`].filter(Boolean).join(". ");
   if (node.textContent !== text) node.textContent = text;
   node.hidden = !text;
 }
@@ -1876,7 +1859,7 @@ async function renderSystemProfile(): Promise<void> {
     const label = typeof recommended?.label === "string" ? recommended.label : "";
     const hardware = [chip !== "Unknown" && chip, memory_gb > 0 && `${memory_gb} GB`].filter(Boolean).join(", ");
     const device = isWindows() ? "PC" : "Mac";
-    speechAdvice = { device: hardware && `This ${device} · ${hardware}`, label };
+    speechAdvice = { device: hardware && `This ${device}: ${hardware}`, label };
     showSpeechAdvice();
   } catch {
     if (request === suggestionRequest) {
@@ -1924,11 +1907,11 @@ async function boot(): Promise<void> {
   // window inert with nothing on screen to say why.
   const sections: [string, () => void][] = [
     ["dashboard", () => wireDashboard(message => flash(message, true), id => {
-      tasks.viewOpened(id);
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
-      if (id === "tab-account") refreshPermissions?.();
-      if (id === "tab-settings") resumeModelProgress();
+      if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }
+      if (id === "tab-account") account.opened();
+      if (id === "tab-invite") invite.opened();
     })],
     ["updates", wireUpdates],
     ["voice", wireVoice],
@@ -1946,11 +1929,9 @@ async function boot(): Promise<void> {
     ["behavior", wireBehavior],
     ["Factory", factory.wire],
     ["controls", wireControls],
-    ["tasks", tasks.wire],
     ["integrations", integrations.wire],
     ["languages", wireLanguages],
     ["setup", wireSetup],
-    ["refer", wireRefer],
     ["search", wireSearch],
   ];
   const broken: string[] = [];

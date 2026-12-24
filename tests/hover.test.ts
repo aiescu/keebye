@@ -102,6 +102,14 @@ test("the keyboard shows it, a click with its focus does not", () => {
   expect(text()).toBe("About the choice");
   expect(el("choice").getAttribute("aria-describedby")).toBe("hover-text");
 });
+test("the keyboard leaves the list on Home without it, because it would cover the scene that begins", () => {
+  document.body.insertAdjacentHTML("beforeend", `<div class="feature-list"><button id="line" data-hover="Plays a scene">Line</button></div>`);
+  key("Tab"); el("a").focus();
+  key("ArrowDown"); el("line").focus();
+  expect(text()).toBeNull();
+  point("line");
+  expect(text()).toBe("Plays a scene");
+});
 test("screen readers get it as a description, next to what was there and not twice", () => {
   point("hinted");
   expect(tip()!.getAttribute("role")).toBe("tooltip");
@@ -189,4 +197,9 @@ test("on something that is still moving it stands right once the movement ends",
     expect(text()).toBe("In the dialog");
     expect(tip()!.style.transform).toBe("translate(350px, 337px)");
   } finally { delete (document as unknown as Record<string, unknown>).getAnimations; }
+});
+test("beside the sidebar no text lies on a control that stands past its edge", () => {
+  const tip = { width: 150, height: 30 }, view = { width: 1000, height: 740 };
+  expect(place(box(10, 60, 52, 38), tip, view, -1, 72).x).toBe(79);
+  expect(place(box(90, 14, 28, 28), tip, view, -1, 72).x).toBe(125);
 });

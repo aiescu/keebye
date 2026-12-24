@@ -84,6 +84,28 @@ fn limit(case: &str, visits: usize, claude: bool) {
     process::exit(1);
 }
 
+/// Prints what a test wrote down, line by line. At its first "wait" it waits for
+/// the file "go-1", and so on, so that the test can see what each part leads to.
+fn play(script: &str) {
+    let mut waits = 0;
+    for line in script.lines() {
+        if line == "wait" {
+            waits += 1;
+            for _ in 0..10_000 {
+                if fs::metadata(format!("go-{waits}")).is_ok() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        } else if let Some(said) = line.strip_prefix("fails: ") {
+            eprintln!("{said}");
+            process::exit(1);
+        } else {
+            println!("{line}");
+        }
+    }
+}
+
 fn main() {
     let dir = env::current_dir().unwrap();
     assert!(dir.ends_with("reviewed repo"));
@@ -111,9 +133,16 @@ fn main() {
     writeln!(visits, "{turn}").unwrap();
     let visits = fs::read_to_string("visits").unwrap().lines().count();
     fs::write(format!("input-{visits}"), input).unwrap();
+    if scenario == "script" {
+        return play(&fs::read_to_string("script").unwrap());
+    }
     if scenario == "blocked" || resume && scenario == "blocked-review" {
         thread::sleep(Duration::from_secs(30));
         process::exit(2);
+    }
+    if scenario == "lost" && resume {
+        eprintln!("No conversation found with session ID: 019fe8f3");
+        process::exit(1);
     }
     if scenario == "failure" || resume && scenario == "review-failure" {
         eprintln!("Authentication required for example-private-address");
@@ -136,6 +165,17 @@ fn main() {
     }
     if let Some(case) = scenario.strip_prefix("limit-") {
         limit(case, visits, claude);
+    }
+    if scenario == "pieces" {
+        println!(
+            r#"{{"type":"stream_event","event":{{"type":"content_block_start","content_block":{{"type":"text"}}}}}}"#
+        );
+        for piece in ["Finished ", "the ", "request."] {
+            println!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{piece}"}}}}}}"#
+            );
+            thread::sleep(Duration::from_millis(250));
+        }
     }
     if scenario == "outside" || resume && scenario == "review-outside" {
         if claude {

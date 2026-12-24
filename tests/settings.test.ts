@@ -90,7 +90,6 @@ const controls = [
   ["#insert-mode", "type", "insert_mode"],
   ["#restore-clipboard", false, "restore_clipboard"],
   ["#terminal-mode", false, "terminal_mode"],
-  ["#factory-target", true, "factory_target"],
   ["#draft-enabled", true, "factory_target"],
   ["#task-autonomy-cap", "read", "task_autonomy_cap"],
   ["#agents-can-ask", true, "agents_can_ask"],
@@ -98,10 +97,13 @@ const controls = [
   ["#live-preview", false, "live_preview"],
   ["#recognition-hints", false, "recognition_hints"],
   ["#task-agent", "codex", "task_agent"],
-  ["#coding-agent", "claude", "task_agent"],
   ["#mic-idle-release", false, "mic_idle_release"],
   ["#task-review-default", true, "task_review_by_default"],
   ["#task-voice-alerts", false, "task_voice_alerts"],
+  ["#notices-level", "needs_me", "notices"],
+  ["#notice-figures", false, "notice_figures"],
+  ["#notice-question", true, "notice_question"],
+  ["#notice-sound", true, "notice_sound"],
   ["#voice-commands", true, "voice_commands"],
 ] as const;
 test.each(controls)("captures %s before an earlier save re-renders", async (selector, value, field) => {
@@ -462,7 +464,7 @@ test("the Romanian suggestion follows the selected languages without switching o
   const language = () => document.querySelector<HTMLButtonElement>('#language-chips [data-lang="ro"]')!;
   expect(el("#engine-build-hint").textContent).toBe("");
   language().click(); await settle();
-  expect(el("#engine-build-hint").textContent).toMatch(/Romanian.*December/);
+  expect(el("#engine-build-hint").textContent).toMatch(/^For Romanian, try Parakeet · Dec 2026\./);
   expect(backend.stt_engine).toBe("parakeet_int8");
   expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === "start_model_download")).toBe(false);
   language().click(); await settle();
@@ -483,7 +485,7 @@ test("the December build is a free, separate opt-in and switching back preserves
   expect(el("#engine-download").hidden).toBe(true);
   expect(el("#engine-hint").textContent).toBe("Model ready.");
   expect(selector.getAttribute("aria-describedby")).toContain("engine-build-hint");
-  expect(el("#engine-build-hint").textContent).toMatch(/free on-device.*separate.*switch back.*Standard/i);
+  expect(el("#engine-build-hint").textContent).toMatch(/free on-device.*separate.*switch back to Parakeet Standard/i);
   change("#stt-engine", "parakeet_int8"); await settle();
   expect(backend).toEqual(before);
   expect(el("#engine-build-hint").textContent).toBe("");
@@ -520,7 +522,7 @@ test("December download shows selected model progress, error, retry and completi
   status = { status: "error", message: "Model not downloaded." };
   (events["model-download-error"] as Function)({ payload: { model: build, message: "Download interrupted." } }); await settle();
   expect(button.disabled).toBe(false);
-  expect(button.textContent).toMatch(/Retry.*660 MB/);
+  expect(button.textContent).toBe("Try again (~660 MB)");
   expect(el("#engine-hint").textContent).toContain("Download interrupted.");
   (events["model-download-error"] as Function)({ payload: { model: "parakeet_int8", message: "Standard failed." } }); await settle();
   expect(el("#engine-hint").textContent).toContain("Download interrupted.");
@@ -541,7 +543,7 @@ test("a busy speech download can be retried and an external selection requires a
   const button = el("#engine-download");
   button.click(); await settle();
   expect(button.disabled).toBe(false);
-  expect(button.textContent).toMatch(/Retry.*660 MB/);
+  expect(button.textContent).toBe("Try again (~660 MB)");
   expect(el("#engine-hint").textContent).toContain("Another speech model is downloading.");
   backend.stt_engine = "parakeet_int8";
   (events["model-status"] as Function)({ payload: { model: backend.stt_engine } }); await settle();
@@ -574,7 +576,7 @@ test("settings events reconcile Native, Cloud and December without touching edit
   expect(writes).toHaveLength(0);
 });
 test("refreshes dependent cleanup and Factory indicators when setup changes speech settings", async () => {
-  change("#factory-target", true); await settle();
+  change("#draft-enabled", true); await settle();
   backend.stt_engine = "cloud";
   backend.polish_mode = "local_llm";
   events["settings-changed"](); await settle();
@@ -689,29 +691,6 @@ test("Capability switches render what the backend holds, not what was clicked", 
   expect(el("#live-preview").checked).toBe(false);
   expect(el("#agents-can-ask").checked).toBe(true);
 });
-test("the dashboard and Integrations share a single Factory choice", async () => {
-  expect(el("#draft-enabled").checked).toBe(false);
-  change("#factory-target", true); await settle();
-  expect(el("#draft-enabled").checked).toBe(true);
-  expect(backend.factory_destination).toBe("tasks");
-  change("#draft-enabled", false); await settle();
-  expect(el("#factory-target").checked).toBe(false);
-  expect(backend.factory_target).toBe(false);
-});
-test("Start offers to turn voice tasks on instead of showing a button that does nothing", async () => {
-  expect(el("#start-workspace").hidden).toBe(true);
-  expect(el("#start-notice").hidden).toBe(false);
-  expect(el("#start-notice-text").textContent).toContain("Turn on Factory");
-  const original = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation(async (command, args) => command === "tasks_status" ? { available: true, name: "Factory" }
-    : command === "tasks_projects" || command === "tasks_list" ? [] : original(command, args));
-  el("#start-notice-action").click(); await settle();
-  expect(backend.factory_target).toBe(true);
-  expect(el("#draft-enabled").checked).toBe(true);
-  expect(el("#start-notice").hidden).toBe(true);
-  expect(el("#start-workspace").hidden).toBe(false);
-});
-
 // Clicking a window that is not in front focuses it between press and release.
 // WebKit drops the click when the pressed label is written again in that moment.
 const account = (more: object) => ({ authenticated: true, user: null, entitlement: { status: "pro" }, capabilities: { canary: true, localLlm: true, aiFactory: true, terminalMode: true, agentTools: true }, ...more });
@@ -754,15 +733,15 @@ test.each<[string, Record<string, unknown>, Partial<Settings>]>([
   }
 });
 
-test("Factory is off by default and says no agent was found", async () => {
-  expect(el("#factory-target").checked).toBe(false);
+test("the draft shortcut is off by default and says no agent was found", async () => {
+  expect(el("#draft-enabled").checked).toBe(false);
   expect(el("#factory-modifier").disabled).toBe(true);
   expect(el("#factory-shortcut").textContent).toContain("regular dictation key stays the same");
   expect(el("#factory-detect").textContent).toBe("Desktop drafts work without a coding agent.");
 });
 
-test("turning Factory on saves it, shows the gesture and re-detects", async () => {
-  change("#factory-target", true);
+test("turning the draft shortcut on saves it, shows the gesture and re-detects", async () => {
+  change("#draft-enabled", true);
   await settle();
   expect(backend.factory_target).toBe(true);
   expect(el("#factory-modifier").disabled).toBe(false);
@@ -775,10 +754,10 @@ test("turning Factory on saves it, shows the gesture and re-detects", async () =
   expect(el("#factory-shortcut").textContent).toContain("⇧ Shift + Right ⌘");
 });
 
-test("Factory explains that a custom shortcut always dictates", async () => {
+test("Drafts explains that a custom shortcut always dictates", async () => {
   backend.hotkey = "Custom";
   backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
-  change("#factory-target", true);
+  change("#draft-enabled", true);
   await settle();
   expect(backend.factory_target).toBe(true);
   expect(el("#factory-shortcut").textContent).toContain("custom shortcut always dictates");
@@ -810,15 +789,15 @@ test("gain and polish autosaves preserve queued values", async () => {
   expect(backend.auto_gain).toBe(false); expect(backend.polish_mode).toBe('local_llm');
 });
 test("account failure can be retried and a newer event wins the query", async () => {
-  ipc.invoke.mockRejectedValueOnce('offline'); el('#account-retry').click(); await settle();
-  expect(el('#account-error').hidden).toBe(false);
-  expect(el('#account-error-message').textContent).toContain('offline');
+  ipc.invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce('offline'); el('#storage-sign-out').click(); await settle();
+  expect(el('#account-note').hidden).toBe(false);
+  expect(el('#account-note').textContent).toContain('offline');
   const reply = deferred(); ipc.invoke.mockReturnValueOnce(reply.promise);
   el('#account-retry').click(); await settle();
   (events['auth-state-changed'] as Function)({payload: {authenticated:false, user:null, entitlement:null}});
   reply.resolve({authenticated:true, user:{email:'old'}, entitlement:{status:'pro'}} as never); await settle();
-  expect(el('#account-signed-in').hidden).toBe(true);
-  expect(el('#account-error').hidden).toBe(true);
+  expect(el('#account-plan').textContent).toBe('Signed out');
+  expect(el('#account-note').hidden).toBe(true);
 });
 test("unrelated model events requery and do not mark the selected model ready", async () => {
   models = []; events['model-download-done'](); await settle();
@@ -868,7 +847,7 @@ test("bridge exceptions are actionable in account, permission and updater failur
   ipc.invoke.mockRejectedValue(failure);
   el('#account-retry').click(); el('#permissions-retry').click(); el('#update-check').click();
   await settle();
-  for (const selector of ['#account-error-message', '#permissions-status', '#update-state']) {
+  for (const selector of ['#account-note', '#permissions-status', '#update-state']) {
     expect(el(selector).textContent).toContain('Reopen this window');
     expect(el(selector).textContent).not.toMatch(/TypeError|transformCallback/);
   }
@@ -933,7 +912,7 @@ test("installed polish can retry a failed load once without a new download or re
   expect(engine).toHaveBeenCalledTimes(reads);
   engine.mockResolvedValue("ready");
   events["llm-polish-changed"](); await settle();
-  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("#polish-status").textContent).toBe("AI polish ready.");
   expect(writes).toHaveLength(1);
 });
 
@@ -981,7 +960,7 @@ test("a polish status read failure can be rechecked without downloading", async 
   expect(button.textContent).toBe("Check again");
   button.click(); await settle();
   expect(start).not.toHaveBeenCalled();
-  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("#polish-status").textContent).toBe("AI polish ready.");
 });
 
 test("starting a polish retry keeps keyboard focus on a visible control", async () => {
@@ -1006,7 +985,7 @@ test("unrelated autosaves leave a ready polish model alone", async () => {
   change("#history-enabled", false); await settle();
   expect(engine).toHaveBeenCalledTimes(1);
   expect(model).toHaveBeenCalledTimes(1);
-  expect(el("#polish-status").textContent).toBe("AI cleanup ready.");
+  expect(el("#polish-status").textContent).toBe("AI polish ready.");
 });
 
 test("a stale readiness answer cannot override a newer failure or standard cleanup selection", async () => {
@@ -1102,7 +1081,7 @@ test("speech progress uses authoritative query percentage", async () => {
 test("secure-storage failures remain visible after logout and expose retry", async () => {
   (events['auth-state-changed'] as Function)({payload:{authenticated:false,user:null,entitlement:null,storage_error:'keychain clear failed'}});
   expect(el('#account-storage-error').hidden).toBe(false);
-  expect(el('#account-storage-message').textContent).toContain('could not access secure sign-in storage');
+  expect(el('#account-storage-message').textContent).toContain('could not use the protected storage of this computer');
   expect(el('#storage-sign-out').textContent).toBe('Sign out');
   ipc.invoke.mockResolvedValueOnce(undefined);
   el('#storage-sign-out').click();await settle();
@@ -1111,8 +1090,8 @@ test("secure-storage failures remain visible after logout and expose retry", asy
 });
 test("secure-storage save failure does not falsely claim persistent sign-in", () => {
   (events['auth-state-changed'] as Function)({payload:{authenticated:true,user:null,entitlement:null,storage_error:'keychain write failed'}});
-  expect(el('#account-storage-message').textContent).toContain('could not access secure sign-in storage');
-  expect(el('#account-storage-message').textContent).toContain('may not be retained correctly');
+  expect(el('#account-storage-message').textContent).toContain('could not use the protected storage of this computer');
+  expect(el('#account-storage-message').textContent).toContain('may have to sign in again after a restart');
 });
 
 test("storage failures reveal Account without labeling an unknown operation", () => {
@@ -1280,12 +1259,9 @@ test('Vocabulary navigation preserves both unsaved editor drafts', async () => {
   expect(el('#dict-from').value).toBe('heard'); expect(el('#dict-to').value).toBe('written');
   expect(el('#snippet-expansion').value).toBe('draft text'); expect(writes).toHaveLength(0);
 });
-test('Account identifies included Pro features and app-wide snippet limits', () => {
-  const text = el('.plan-features').textContent;
-  expect(text).toContain('Local dictation'); expect(text).toContain('No monthly word or minute quota');
-  expect(text).toContain('Native and all Parakeet'); expect(text).toContain('Your Pro features'); expect(el('#plan-base').textContent).toBe('Included');
-  expect(text).toContain('All plans'); expect(text).toContain('100 snippets');
-  expect(text).toContain('5-minute safety cap per recording'); expect(text).toContain('30-day history');
+test('Account says what one has, and compares no plans', () => {
+  expect(document.querySelector('#panel-account ul')).toBeNull();
+  expect(el('#panel-account').textContent).not.toMatch(/In every plan|With your Pro|Pro adds/);
 });
 test('permission rows show granted states, needed actions and query recovery', async () => {
   expect(el('#permission-mic-state').textContent).toBe('Granted'); expect(el('#permission-mic-state').dataset.state).toBe('granted'); expect(el('#permission-mic').hidden).toBe(true);
@@ -1376,22 +1352,20 @@ test('a shortcut warning goes away once that shortcut works, and never clears an
 test('expired Pro verification has an online recovery action without an upgrade prompt', async () => {
   const expired = {authenticated:true, user:null, entitlement:{status:'pro'}, capabilities:{canary:false,localLlm:false}, premium_verification_required:true, premium_valid_until_ms:1};
   (events['auth-state-changed'] as Function)({payload:expired});
-  expect(el('#account-plan').textContent).toBe('Pro · verification needed');
-  expect(el('#sidebar-plan').textContent).toBe('Pro · verification needed');
+  expect(el('#account-until').textContent).toBe('Check needed');
+  expect(el('#sidebar-plan').textContent).toBe('Pro, check needed');
   // The sentence needs the whole line. The badge would stand on its last word.
   expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([false, true]);
-  expect(el('#account-verification').hidden).toBe(false); expect(el('#account-retry').hidden).toBe(false);
-  expect(el('#account-retry').textContent).toBe('Check Pro access online');
+  expect(el('#account-retry').hidden).toBe(false);
+  expect(el('#account-retry').textContent).toBe('Check now');
   expect(el('#upgrade').hidden).toBe(true); expect(el('#speech-upgrade').hidden).toBe(true);
   expect(el('#stt-engine option[value="canary"]').disabled).toBe(true);
-  const prior = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation((cmd,args) => cmd === 'auth_get_state' ? Promise.resolve(expired) : prior(cmd,args));
-  el('#account-retry').click(); await settle(); expect(ipc.invoke).toHaveBeenCalledWith('auth_get_state');
-  expect(el('#account-plan').textContent).toContain('verification needed');
+  el('#account-retry').click(); await settle(); expect(ipc.invoke).toHaveBeenCalledWith('account_plan_refresh');
+  expect(el('#account-until').textContent).toBe('Check needed');
   (events['auth-state-changed'] as Function)({payload:{...expired, premium_verification_required:false, capabilities:{canary:true,localLlm:true}}});
   expect(el('#account-plan').textContent).toBe('Pro'); expect(el('#sidebar-plan').textContent).toBe('Pro plan');
   expect([el('#sidebar-plan').hidden, el('#sidebar-pro').hidden]).toEqual([true, false]);
-  expect(el('#account-verification').hidden).toBe(true); expect(el('#account-retry').hidden).toBe(true);
+  expect(el('#account-until').textContent).toBe('Active'); expect(el('#account-retry').hidden).toBe(true);
   expect(el('#stt-engine option[value="canary"]').disabled).toBe(false);
 });
 
@@ -1415,12 +1389,10 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
   change("#task-agent", "claude"); await settle();
   expect(backend.task_agent).toBe("claude");
   expect(el("#task-agent-hint").textContent).toContain("Keebye uses Claude Code");
-  expect(el("#coding-agent").value).toBe("claude");
-  expect(el("#coding-agent-hint").textContent).toEqual(el("#task-agent-hint").textContent);
-  change("#coding-agent", "codex"); await settle();
+  change("#task-agent", "codex"); await settle();
   expect(backend.task_agent).toBe("claude");
-  expect(el("#coding-agent").value).toBe("claude");
-  change("#coding-agent", "auto"); await settle();
+  expect(el("#task-agent").value).toBe("claude");
+  change("#task-agent", "auto"); await settle();
   expect(el("#task-agent").value).toBe("auto");
   expect(backend.task_agent).toBe("auto");
 

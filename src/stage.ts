@@ -184,8 +184,13 @@ function away(on: boolean): void {
   }
 }
 
-/** Opens the terminals in the place of the dashboard. Rejects if that failed. */
-export async function giveWay(): Promise<void> {
+/** What is in front in the Factory when its page starts: "panes", "kee" for the first page, or the ID of a chat. */
+export const FRONT = "keebye.factory.front";
+
+/** Opens the Factory in the place of the dashboard, with `front` in front or else what was there last. Rejects if that failed. */
+export async function giveWay(front?: string): Promise<void> {
+  // Its page is a new one each time and reads this first.
+  if (front) try { localStorage.setItem(FRONT, front); } catch { /* Then it comes up as it was left. */ }
   away(true);
   try { await invoke("open_terminals"); }
   catch (error) { away(false); throw error; }

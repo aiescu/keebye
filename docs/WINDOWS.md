@@ -24,9 +24,9 @@ avoids linking the Visual Studio debug CRT into the development installer.
 The package check inspects the actual executable and opens it from a clean
 extraction directory.
 
-The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. While the update feed lists no Windows build, **Check for updates** in Settings says that updates are installed by hand and offers the download page. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
+The output includes an NSIS executable and an MSI. Look in the Cargo target directory under `debug\bundle` or `release\bundle`. The script prints the paths with their SHA-256 hashes and respects `CARGO_TARGET_DIR`. These local installers are unsigned and do not produce signed updater artifacts. While the update feed lists no Windows build, **Check for updates** in Settings says that updates are installed by hand and offers the download page. Windows may show a SmartScreen warning. Use a disposable machine for installation tests.
 
-On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, because the task would end with it.
+On Windows the installer has to close a running Keebye. Settings refuses to install an update while a coding task is running or waiting for an answer, or while a chat is not finished, because it would end halfway.
 
 For frontend development with hot reload, use a separate development profile. Quit any other running copy before testing global shortcuts or sign-in callbacks.
 
@@ -38,17 +38,17 @@ npm ci
 npm run tauri dev
 ```
 
-## Dictation and Factory
+## Dictation, drafts and tasks
 
-On first launch, sign in, allow microphone access in Windows and let your chosen local model finish downloading. Use a blank editor to check ordinary dictation first. Hold the selected key, speak and release. Tap mode and a custom key combination are available in Settings.
+On first launch, sign in, choose your languages and allow microphone access in Windows. The local speech model downloads meanwhile. Use a blank editor to check ordinary dictation first. Hold the selected key, speak and release. Tap mode and a custom key combination are available in Settings.
 
 If Windows blocks access, choose **Open settings** and check **Microphone access** and **Let desktop apps access your microphone**. A policy set by your organization can prevent changes. When Windows has no decision to report, Keebye checks the device when you first record. Windows has no separate macOS Accessibility grant. See [Microsoft’s microphone permissions guide](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows).
 
 | Saved preset | Windows key |
 | --- | --- |
-| `RightCmd` | Right Windows, the initial default |
+| `RightCmd` | Right Windows |
 | `LeftCmd` | Left Windows |
-| `Fn` | Right Ctrl |
+| `Fn` | Right Ctrl, the key of a new installation |
 | `RightOption` | Right Alt |
 | `LeftOption` | Left Alt |
 
@@ -56,7 +56,7 @@ While dictation is on, the preset key belongs to Keebye. A press that comes whil
 
 Keebye does not notice mouse clicks on Windows. If Alt is your dictation key, a quick Alt+click in Tap mode starts a recording that stays on. Tap again to end it and insert what it heard, or press Escape to discard it. The same happens in Hold mode if the press is shorter than 0.4 seconds.
 
-The optional [Factory preset](voice-tasks.md) uses **Right Ctrl** for ordinary dictation. For a draft, hold **Right Shift** first and then press **Right Ctrl**. The hook checks the physical side of each key. It ignores AltGr combinations and the keys that Keebye sends itself. Check the keys in your keyboard layout before relying on them.
+The optional [second shortcut](voice-tasks.md) drafts in ChatGPT or Claude, or gives a task to the Factory. With its preset, **Right Ctrl** alone still types at the cursor. For a draft or a task, hold **Right Shift** first and then press **Right Ctrl**. The hook checks the physical side of each key. It ignores AltGr combinations and the keys that Keebye sends itself. Check the keys in your keyboard layout before relying on them.
 
 A Right Windows or Right Ctrl key that PowerToys, AutoHotkey or the on-screen keyboard sends works like a real one, so you can remap another key if your keyboard has neither. Alt and Left Windows have to be real keys, because other programs send those for their own shortcuts. The Ctrl of such a shortcut can look like Right Ctrl. Keebye knows it by its missing scan code and ignores it. If your remapping tool leaves out the scan code as well, remap to Right Windows instead.
 
@@ -81,7 +81,7 @@ Dictated text and the item that Keebye puts back are marked so that Windows leav
 
 ## Verification
 
-The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine.
+The [native Windows workflow](../.github/workflows/windows-client.yml) exercises the following on a disposable GitHub-hosted Windows machine. A maintainer starts it by hand and gives it the whole number of one commit. It can only read the repository, and it neither signs nor publishes anything. At the end it notes the commit and the hashes of the installers it built.
 
 - Build the web UI, run its tests, and compile and test Rust code for x86-64 MSVC.
 - Run a local helper process that holds the standard error pipe open after the parent exits. Check that the job responds to its deadline and cancellation, and verify that the optional preview stores credentials separately.
@@ -91,4 +91,4 @@ The [native Windows workflow](../.github/workflows/windows-client.yml) exercises
 - Run Romanian dictation, English dictation, Romanian-to-English translation and Romanian dictation again on each loaded Canary model. Check the optimized path for the first export and the native 16-slice cache for December. Compare each turn with the corresponding reference decoder.
 - Build unsigned debug and optimized installers. Inspect the NSIS archive and extract the MSI without registering the client. A separate speech test executable runs beside the extracted DLLs, with Cargo output removed from PATH. Both installers must contain every Visual C++ runtime file that the app or a DLL beside it imports. The extracted app itself must list the voice tool over a redirected standard input and output connection and reach the sign-in window without importing a debug runtime.
 
-A native test runner cannot establish how a microphone, overlay or a signed-in third-party editor will behave on a particular PC. On a test desktop, check permissions, physical hotkeys and AltGr, focus during the overlay, the installer and uninstaller, and a draft in each intended chat app. Check that the selected chat receives text once and that the message stays unsent.
+A native test runner cannot establish how a microphone, overlay or a signed-in third-party editor will behave on a particular PC. On a test desktop, check permissions, physical hotkeys and AltGr, focus during the overlay, the installer and uninstaller, and a draft in each intended chat app. Check that the selected chat receives text once and that the message stays unsent. [Release checks](release-checks.md) has the table to fill in before a release.

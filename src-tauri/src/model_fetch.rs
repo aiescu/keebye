@@ -25,6 +25,8 @@ use futures_util::StreamExt;
 use reqwest::header::RANGE;
 use reqwest::StatusCode;
 
+use keebye_core::session::BadDownload;
+
 /// One file within a model bundle.
 pub struct ModelFile {
     /// Absolute URL the file is fetched from.
@@ -248,7 +250,8 @@ pub async fn download_model_with_read_timeout(
                 .with_context(|| format!("open {} for append", partial_path.display()))?;
         } else {
             if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
-                return Err(anyhow!("unexpected HTTP {status} for {}", file.rel_path));
+                return Err(anyhow::Error::new(BadDownload::Unavailable)
+                    .context(format!("unexpected HTTP {status} for {}", file.rel_path)));
             }
             // Either a fresh download, or the server ignored our Range (200):
             // restart from scratch.
@@ -269,7 +272,8 @@ pub async fn download_model_with_read_timeout(
                 // overrun the bundle or leave an unusable prefix on retry.
                 drop(fh);
                 std::fs::remove_file(&partial_path)?;
-                return Err(anyhow!("oversized response for {}", file.rel_path));
+                return Err(anyhow::Error::new(BadDownload::Damaged)
+                    .context(format!("oversized response for {}", file.rel_path)));
             }
             fh.write_all(&chunk)
                 .with_context(|| format!("write {}", partial_path.display()))?;
@@ -277,8 +281,10 @@ pub async fn download_model_with_read_timeout(
             file_bytes += chunk.len() as u64;
             emit(done_bytes + file_bytes, false);
         }
-        fh.flush()
-            .with_context(|| format!("flush {}", partial_path.display()))?;
+        // On the disk before it gets its final name, so that a power cut cannot
+        // leave a file of the right size with holes in it.
+        fh.sync_all()
+            .with_context(|| format!("sync {}", partial_path.display()))?;
         drop(fh);
         if file_bytes < file.size {
             // Keep the prefix for the next Range request. The final checksum
@@ -291,7 +297,8 @@ pub async fn download_model_with_read_timeout(
         if digest != file.sha256 {
             std::fs::remove_file(&partial_path).ok();
             std::fs::remove_file(&final_path).ok();
-            return Err(anyhow!("checksum mismatch for {}", file.rel_path));
+            return Err(anyhow::Error::new(BadDownload::Damaged)
+                .context(format!("checksum mismatch for {}", file.rel_path)));
         }
 
         rename_into_place(&partial_path, &final_path)?;

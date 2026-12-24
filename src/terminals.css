@@ -1,6 +1,7 @@
 @import './settings.css';
+@import './tasks.css';
 @import '@xterm/xterm/css/xterm.css';
-/* The Terminals window. Colors, buttons and the window frame come from
+/* The Factory. Colors, buttons and the window frame come from
    theme.css and settings.css. The terminals themselves are the loudest thing
    here, so everything around them stays quiet. */
 
@@ -33,14 +34,12 @@
 .dashboard-shell { background: var(--around); }
 .terms { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* The voice line stands in the middle of the window for as long as both sides leave it room. What goes first in a
-   narrow window: the summary, the words of "Send to several", of "New terminal", of the voice line, and of the way back. */
+   narrow window: the words of "Send to several", of "New terminal", of the voice line, and of the way back. */
 .term-bar { flex: none; display: grid; grid-template-columns: minmax(min-content, 1fr) minmax(var(--voice, 200px), 340px) minmax(min-content, 1fr); align-items: center; gap: 12px; height: 46px; padding: 0 8px 0 16px; user-select: none; -webkit-user-select: none; }
 .bar-side { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .bar-side.end { justify-content: flex-end; }
 .term-bar h1 { flex: none; margin: 0 0 0 10px; font: 650 13.5px/1 var(--font-text); letter-spacing: 0; }
 .term-back { flex: none; }
-/* No width of its own: it takes what is left and asks for nothing. */
-.term-summary { flex: 0 1 max-content; width: 0; margin: 0 0 0 4px; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .term-layout { flex: none; display: flex; gap: 2px; margin-right: 4px; }
 button.term-needs { flex: none; min-height: 24px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--amber); color: var(--amber-ink); font-size: 12px; font-weight: 650; }
 button.term-needs:hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 86%, var(--ink)); border: 0; }
@@ -48,9 +47,9 @@ button.term-action { flex: none; display: flex; align-items: center; gap: 6px; m
 button.term-action:not(.primary) { border-color: transparent; background: transparent; color: var(--muted); }
 button.term-action:not(.primary):hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 button.term-action.primary { padding-right: 14px; }
-/* With nothing open the start screen has the button to press. */
-.term-bar:has(~ .term-empty:not([hidden])) button.term-action.primary { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
-.term-bar:has(~ .term-empty:not([hidden])) button.term-action.primary:hover { background: var(--hover); color: var(--ink); }
+/* While Kee is in front, a terminal is the second thing to do. */
+.terms:has(.kee:not([hidden])) button.term-action.primary { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
+.terms:has(.kee:not([hidden])) button.term-action.primary:hover { background: var(--hover); color: var(--ink); }
 .term-action .glyph { width: 16px; height: 16px; }
 
 button.layout-choice { display: grid; place-items: center; width: 30px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--faint); }
@@ -59,18 +58,42 @@ button.layout-choice[aria-checked="true"] { background: var(--accent-soft); colo
 .layout-picture { display: grid; grid-auto-rows: 1fr; gap: 1.5px; width: 16px; height: 12px; }
 .layout-picture i { border-radius: 1px; background: currentColor; }
 
-/* --- The strip, when some terminals are out of sight ---------------------------- */
-.term-strip { flex: none; display: flex; gap: 4px; padding: 0 8px 6px; overflow-x: auto; scrollbar-width: none; }
-.term-strip::-webkit-scrollbar { display: none; }
-button.term-tab { flex: 0 1 190px; min-width: 104px; display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 10px 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 550; text-align: left; }
-button.term-tab:hover:not(:disabled) { border: 0; background: var(--hover); color: var(--ink); }
-button.term-tab[data-visible] { background: var(--hover); color: var(--ink); }
-button.term-tab[aria-current="true"] { background: var(--accent-soft); color: var(--ink); }
-button.term-tab:focus-visible { outline-offset: -2px; }
-.term-tab .app-icon { width: 16px; height: 16px; }
-.term-tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.term-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, transparent); }
-.term-dot[data-status="waiting"] { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
+/* --- The list and the panes ------------------------------------------------------ */
+.room { --list: clamp(232px, 21vw, 268px); position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: var(--list) minmax(0, 1fr); }
+.room:has(> .runs[hidden]) { grid-template-columns: minmax(0, 1fr); }
+.room-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.runs { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 0 6px 8px; }
+.runs-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 10px 0; }
+.runs h2 { display: flex; align-items: center; gap: 7px; margin: 0; padding: 12px 10px 5px; color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
+.runs section:first-child h2 { padding-top: 4px; }
+.runs h2::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--track)); }
+.runs [data-state="needs_you"] { --dot: var(--amber); }
+.runs [data-state="needs_you"] h2 { color: var(--amber); }
+.runs [data-state="ready"] { --dot: var(--success); }
+.runs [data-state="working"] { --dot: var(--teal); }
+.runs [data-state="waiting"] { --dot: var(--amber); }
+/* A ring stands still, unlike the full dot of an agent at work. */
+.runs [data-state="waiting"] h2::before { background: none; box-shadow: inset 0 0 0 2px var(--dot); }
+button:is(.run, .open-runs) { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: start; column-gap: 10px; width: 100%; min-height: 0; padding: 7px 10px 8px 8px; border: 0; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
+button:is(.run, .open-runs):hover:not(:disabled) { border: 0; background: var(--hover); }
+button.run[aria-current="true"] { background: var(--accent-soft); }
+button:is(.run, .open-runs):focus-visible { outline-offset: -2px; }
+.run-mark { display: grid; place-items: center; width: 28px; height: 28px; margin-top: 1px; }
+.run-mark .app-icon { width: 20px; height: 20px; }
+.run-text { display: block; min-width: 0; }
+/* One line high. A project with no room for a few letters wraps out of sight, so the name is the last to be cut. */
+.run-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; height: 18px; overflow: hidden; font-size: 13px; line-height: 18px; }
+.run-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.run-project { flex: 1 1 56px; min-width: 0; overflow: hidden; text-align: end; color: var(--faint); font-size: 12px; font-weight: 450; text-overflow: ellipsis; white-space: nowrap; }
+button.run:is([aria-current="true"], :hover) .run-project { color: var(--muted); }
+.run-line { display: block; overflow: hidden; color: var(--muted); font-size: 12.5px; font-weight: 450; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.run-line[hidden] { display: none; }
+button.run:has(.run-line[hidden]) { align-items: center; }
+.runs > button.open-runs { flex: none; width: calc(100% - 6px); margin-bottom: 4px; }
+button.open-runs .glyph { width: 18px; height: 18px; color: var(--accent); }
+.runs-message { padding: 10px 10px 12px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.runs-message p { margin: 0 0 8px; text-wrap: pretty; }
+[data-state="needs_you"] .run-line:not([hidden]) { display: -webkit-box; color: var(--ink); -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 
 /* --- Panes -------------------------------------------------------------------- */
 .term-grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 0 6px 6px; }
@@ -87,6 +110,7 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane[data-current] .pane-head { background: var(--accent-soft); color: var(--ink); }
 .pane-head .app-icon { width: 16px; height: 16px; }
 /* One line high. A title with no room for a few words wraps out of sight instead of showing one letter. */
+.pane-head .pane-mark .glyph { width: 15px; height: 15px; }
 .pane-names { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; overflow: hidden; font-size: 12.5px; line-height: 18px; }
 .pane-names strong { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; color: var(--ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .pane-title { flex: 1 1 56px; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -94,11 +118,13 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 .pane-buttons .icon-button { width: 26px; height: 26px; min-height: 26px; margin: 0; }
 .pane-buttons .glyph { width: 15px; height: 15px; }
 /* Nine rows of buttons are quiet until their pane is the one in use. */
-.pane:not([data-current], :hover, :focus-within) .pane-buttons button:not([data-on], [aria-expanded="true"]) { color: color-mix(in srgb, var(--faint) 76%, var(--term-bg)); }
+.pane:not([data-current], :hover, :focus-within) .pane-buttons button:not([data-on], [aria-expanded="true"], .pane-draft) { color: color-mix(in srgb, var(--faint) 76%, var(--term-bg)); }
 .pane-buttons [data-on] { color: var(--accent); background: var(--accent-soft); }
 .pane-buttons [data-on]:hover:not(:disabled) { color: var(--accent); }
 .pane-buttons [aria-expanded="true"] { background: var(--hover); color: var(--ink); }
 .pane-buttons button:focus-visible { outline-offset: -2px; }
+.pane .pane-buttons button.pane-draft { align-self: center; min-height: 20px; margin: 0 6px 0 0; padding: 0 9px; border: 0; border-radius: 999px; background: var(--amber); color: var(--amber-ink); font-size: 12px; font-weight: 650; line-height: 1; white-space: nowrap; }
+.pane .pane-buttons button.pane-draft:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* A dot and a word. Only the one that needs a person is filled. */
 .term-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 20px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -129,107 +155,27 @@ body[data-window-focused="false"] .pane[data-current]:not([data-status="needs"])
 @container (max-width: 380px) {
   .pane-title { display: none; }
   .pane-names strong { flex: 1; }
+  .chip-more { display: none; }
+  /* The button says more than the state next to it, and there is room for one of the two. */
+  .pane-head:has(.pane-draft) .term-chip { display: none; }
 }
 @container (max-width: 300px) { .pane-buttons .icon-button { width: 23px; } }
 
 .pane-ask { position: absolute; inset: auto 8px 8px; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 10px 14px; border-radius: 10px; background: var(--card); box-shadow: var(--shadow-pop); }
 .pane-ask p { flex: 1 1 180px; margin: 0; font-size: 13px; line-height: 1.4; }
 .pane-ended { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px 7px 14px; border-top: 1px solid var(--hairline); background: var(--hover); }
+/* What to do in this terminal, when it is there for one thing only. */
+.pane-guide { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 6px 5px 14px; border-bottom: 1px solid var(--hairline); background: var(--hover); }
+.pane-guide p { flex: 1 1 200px; margin: 0; font-size: 12.5px; line-height: 1.4; }
 .pane-ended p { flex: 1 1 120px; margin: 0; color: var(--muted); font-size: 12.5px; }
 .pane[data-status="ended"] .term-host { opacity: .85; }
 
 button.pane-spare { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 0; border: 1px dashed var(--line); border-radius: 10px; background: transparent; color: var(--muted); font-size: 13px; }
 button.pane-spare:hover:not(:disabled) { border-color: var(--faint); background: var(--hover); color: var(--ink); }
 
-/* --- Nothing open yet ------------------------------------------------------------
-   One evening sky, in the frame the first terminal will take. */
-.term-empty { flex: 1; min-height: 0; display: flex; margin: 0 6px 6px; overflow: auto; border-radius: 10px; background: var(--sky-wide); color: #fff; }
-.empty-stage {
-  --still: clamp(128px, 21.5vh, 208px);
-  display: grid; grid-template-columns: minmax(426px, 23fr) minmax(0, 30fr); column-gap: clamp(36px, 5.6vw, 96px);
-  width: 100%; max-width: 1360px; margin: auto; padding: 32px clamp(20px, 5vw, 72px);
-}
-/* As high as the picture: capitals level with its top, buttons with its bottom, and what follows on one line with its words. */
-.empty-main { display: flex; flex-direction: column; align-items: flex-start; min-height: calc(2 * var(--still) + 6px); }
-.empty-start h2 { max-width: 12ch; margin: -.15em 0 16px; font-size: clamp(30px, 3.9vw, 62px); font-weight: 700; line-height: 1.04; letter-spacing: -.042em; }
-.empty-text { max-width: 44ch; margin: 0; color: var(--sky-text); font-size: clamp(14px, 1.25vw, 18px); line-height: 1.7; }
-.empty-how { display: block; }
-.term-bar:has([data-look="blocked"]) ~ .term-empty .empty-how { display: none; }
-.term-empty:focus { outline: none; }
-.empty-text .keycap { display: inline-grid; min-width: 0; min-height: 26px; max-width: none; margin: 0 2px; padding: 0 9px; border: 0; border-radius: 8px; box-shadow: 0 2px 0 var(--sky-key-edge); line-height: 1; vertical-align: .08em; }
-.empty-go { margin-top: auto; }
-#empty-choose { width: 100%; padding-top: 22px; }
-.empty-project { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 14px; }
-.empty-project label { flex: none; color: var(--sky-text); }
-.empty-project select { --muted: var(--sky-text); flex: 0 1 auto; min-width: 0; min-height: 34px; padding-block: 4px; border-color: transparent; background-color: var(--sky-fill); color: #fff; font-weight: 600; }
-.empty-project option { background: var(--card); color: var(--ink); }
-.term-empty button.quiet { flex: none; color: var(--sky-text); font-size: 13px; }
-.term-empty .empty-more { margin: 9px 0 0 -11px; }
-.term-empty button.quiet:hover:not(:disabled) { background: var(--sky-fill); color: #fff; }
-.empty-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-button.empty-agent, button.empty-solve { min-height: 50px; border-color: transparent; border-radius: 10px; background: var(--sky-fill); color: #fff; font-size: 14px; font-weight: 600; }
-button.empty-agent { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 10px; text-align: left; }
-button.empty-agent:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--sky-fill), #0b1220 35%); }
-button:is(.empty-agent[data-usual], .empty-solve) { background: var(--sky-key); color: var(--sky-key-ink); }
-button:is(.empty-agent[data-usual], .empty-solve):hover:not(:disabled) { border-color: transparent; background: #fff; }
-button.empty-solve { padding-inline: 24px; }
-.empty-agent .app-icon { width: 22px; height: 22px; }
-.empty-agent strong { display: block; font-weight: inherit; line-height: 1.3; }
-.empty-agent small { display: block; color: var(--sky-text); font-size: 12px; font-weight: 450; line-height: 1.35; }
-.empty-agent small:empty { display: none; }
-.empty-agent:disabled { opacity: 1; background: none; border-color: #ffffff2e; }
-.empty-agent:disabled :is(.app-icon, strong) { opacity: .6; }
-.term-empty :is(button, select):focus-visible { outline: 2px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 4px #0b1a33; }
-
-/* Four terminals as they will look. Two of them need a word. */
-.empty-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
-.empty-notes li > p { margin: 13px 0 0; max-width: 36ch; padding-inline: 2px; color: var(--sky-text); font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
-.still { position: relative; height: var(--still); overflow: hidden; border-radius: 10px; background: var(--term-bg); color: var(--term-ink); cursor: default; user-select: none; -webkit-user-select: none; }
-.still[data-status="needs"]::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--amber); border-radius: inherit; }
-.still-head { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--hairline); font-size: 12.5px; }
-.still-head .app-icon { width: 16px; height: 16px; }
-.still-head strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.still-text { margin: 0; padding: 11px 12px; font: clamp(11px, .9vw, 13px)/1.6 var(--font-mono); white-space: pre; }
-.still-text i { font-style: normal; }
-.still-text .red { color: var(--term-red); }
-.still-text .green { color: var(--term-green); }
-.still-text .blue { color: var(--term-blue); }
-.still-text .dim { color: var(--faint); }
-
-/* Less room: only the two that need a word, one above the other. The warm light stays below their words. */
-@media (max-width: 1159px) {
-  .term-empty { background-size: 100% 118%; }
-  .empty-stage { grid-template-columns: minmax(426px, 1fr) minmax(0, 1fr); }
-  .empty-main { min-height: calc(2 * var(--still) + 72px); }
-  .empty-extra { display: none; }
-  .empty-notes { grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
-}
-/* Less still: their chips, as the start of a line. */
-@media (max-width: 859px) {
-  .term-empty { background-size: 100% 132%; }
-  .empty-stage { grid-template-columns: minmax(0, 1fr); row-gap: 18px; max-width: 600px; padding-block: 22px; }
-  .empty-start h2 { max-width: none; margin-bottom: 10px; font-size: 28px; }
-  .empty-main { min-height: 0; }
-  #empty-choose { padding-top: 16px; }
-  button.empty-solve { margin-top: 18px; }
-  .empty-notes { grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; }
-  .empty-notes li:not(.empty-extra) { display: contents; }
-  .empty-notes li > p { align-self: center; max-width: none; margin: 0; font-size: 13px; line-height: 1.4; }
-  .still { justify-self: start; align-self: center; height: auto; border-radius: 999px; }
-  .still-head { height: 26px; border: 0; }
-  .still[data-status="needs"] { background: none; }
-  .still[data-status="needs"] .still-head { padding: 0; }
-  .still[data-status="needs"] .term-chip { min-height: 26px; padding-inline: 12px; }
-  .still-head > :not(.term-chip), .still-text, .still::after { display: none; }
-}
-@media (max-width: 859px) and (max-height: 460px) {
-  .empty-stage { row-gap: 10px; padding-block: 14px; }
-  button.empty-agent, button.empty-solve { min-height: 44px; }
-  .term-empty .empty-more { margin-top: 3px; }
-}
-
 /* --- Sheets ------------------------------------------------------------------------ */
 .term-dialog { width: min(560px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); margin: auto; padding: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-pop); }
+#new-dialog { width: min(620px, calc(100vw - 24px)); }
 .term-dialog.small { width: min(420px, calc(100vw - 24px)); }
 .term-dialog::backdrop { background: #02091e7a; }
 body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; }
@@ -267,6 +213,20 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .new-agents .new-card { display: flex; align-items: center; gap: 10px; min-height: 48px; padding-block: 6px; }
 .new-agents .new-card > span { min-width: 0; }
 .new-agents .app-icon { width: 24px; height: 24px; }
+.new-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
+.new-two > :only-child, .new-two:not(:has(> :nth-child(n+2):not([hidden]))) { grid-template-columns: minmax(0, 1fr); }
+
+/* Two words of which one is chosen. */
+.new-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.new-seg label { position: relative; display: grid; }
+.new-seg input { position: absolute; opacity: 0; pointer-events: none; }
+.new-seg span { display: grid; place-items: center; min-height: 34px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 550; cursor: pointer; }
+.new-seg span:has(.app-icon) { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.new-seg .app-icon { width: 18px; height: 18px; }
+.new-seg label:hover span { color: var(--ink); }
+.new-seg :checked + span { background: var(--raised); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px #0000002e; }
+.new-seg :focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+:is(.new-how, .new-field) .hint { margin: 5px 0 0; font-size: 12px; }
 
 .new-project { display: flex; gap: 8px; }
 .new-project select { flex: 1; min-width: 0; }
@@ -288,11 +248,19 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 :is(.new-error, .send-result):empty { display: none; }
 .term-dialog-body > .new-blocked { padding: 10px 14px; border-radius: 10px; background: var(--accent-soft); color: var(--ink); }
 
+.open-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.open-list li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; margin-inline: -8px; padding: 9px 4px 9px 8px; border-radius: 10px; }
+.open-list li:hover { background: var(--hover); }
+.open-text { display: grid; }
+.open-name { overflow: hidden; font-size: 13.5px; font-weight: 600; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.open-text span { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.open-list .pill-button { align-self: center; }
+
 .send-list #send-to { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .send-row { display: flex; align-items: center; gap: 10px; min-height: 36px; margin-inline: -8px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
 .send-row:hover { background: var(--hover); }
 .send-row:has(:disabled) { cursor: default; background: none; }
-.send-row > span { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.send-row > .send-name { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .send-row strong { color: var(--ink); font-weight: 600; }
 .send-row small { flex: none; color: var(--muted); font-size: 12px; }
 
@@ -305,6 +273,9 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .plan-more { display: grid; gap: 6px; margin-top: -4px; }
 .plan-more label { font-size: 13px; }
 .plan-more textarea { width: 100%; min-height: 0; padding: 8px 10px; font-size: 13.5px; line-height: 1.45; resize: vertical; }
+.plan-limits .limit-check { width: 100%; min-height: 34px; padding: 4px 10px; font-size: 13.5px; }
+.plan-limits .hint { margin: 0; }
+.plan-tell { display: flex; align-items: center; gap: 8px; }
 .plan-times { display: flex; align-items: center; justify-content: space-between; }
 
 .term-popover { position: fixed; z-index: 30; overflow-y: auto; max-height: calc(100dvh - 16px); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-pop); }
@@ -322,6 +293,20 @@ body:not([data-maximized="true"]) .term-dialog::backdrop { border-radius: 16px; 
 .plan-log li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 3px 0; font-size: 12.5px; line-height: 1.45; }
 .plan-log time { color: var(--muted); white-space: nowrap; }
 
+.draft-words { margin: 0 0 12px; font-size: 13px; line-height: 1.45; }
+.draft-panel textarea { width: 100%; min-height: 0; max-height: 40vh; padding: 8px 10px; font-size: 13.5px; line-height: 1.45; resize: vertical; }
+.draft-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.draft-buttons .primary { min-height: 30px; padding: 3px 16px; font-size: 12.5px; }
+.report-line { display: flex; align-items: baseline; gap: 9px; width: 100%; min-height: 0; margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 450; line-height: 1.4; text-align: left; white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; }
+button.report-line { color: var(--ink); }
+.report-line strong { font-weight: 650; }
+button.report-line:hover:not(:disabled) { border: 0; background: var(--hover); }
+.report-line::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--track)); translate: 0 -1px; }
+.report-line[data-state="needs_you"] { --dot: var(--amber); }
+.report-line[data-state="ready"] { --dot: var(--success); }
+.report-line[data-state="working"] { --dot: var(--teal); }
+/* A ring, as in the list and on the chip. */
+.report-line[data-state="waiting"]::before { background: none; box-shadow: inset 0 0 0 2px var(--amber); }
 .pane-menu { width: 268px; padding: 5px; }
 button.menu-item { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; font-weight: 500; text-align: left; }
 button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 0; background: var(--hover); }
@@ -338,11 +323,30 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   button.term-action:not(.primary) { width: 32px; padding: 0; justify-content: center; }
   .term-action:not(.primary) .term-action-text { display: none; }
 }
-@media (max-width: 1279px) { .term-summary { display: none; } }
 @media (max-width: 959px) {
   .term-bar { --voice: 128px; }
   button.term-action.primary { width: 30px; padding: 0; justify-content: center; }
   .term-action .term-action-text { display: none; }
+}
+/* Room for a rail of marks, then for none. The list says who needs a person as long as it can be read. */
+.term-bar .list-open { display: none; }
+@media (min-width: 900px) { .terms:has(.runs:not([hidden])) .term-needs { display: none; } }
+@media (max-width: 899px) and (min-width: 640px) {
+  .room { --list: 60px; }
+  .runs { padding-left: 6px; }
+  .runs-scroll { padding-right: 4px; scrollbar-width: none; }
+  .runs h2 { justify-content: center; padding: 10px 0 3px; font-size: 0; }
+  button:is(.run, .open-runs) { grid-template-columns: 1fr; justify-items: center; padding: 6px 0; }
+  .run-text { display: none; }
+  .runs-message { padding: 8px 0; text-align: center; }
+  .runs-message p { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+  .runs-message button { padding: 5px 4px; font-size: 11.5px; line-height: 1.25; white-space: normal; }
+}
+@media (max-width: 639px) {
+  .room { grid-template-columns: minmax(0, 1fr); }
+  .term-bar .list-open:not([hidden]) { display: flex; }
+  .runs { display: none; position: absolute; inset: 0 auto 6px 6px; z-index: 20; width: min(300px, calc(100% - 12px)); padding: 8px 2px 6px 8px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow-pop); }
+  .runs[data-open]:not([hidden]) { display: flex; }
 }
 @media (max-width: 560px) {
   .term-bar { --voice: 38px; }
@@ -351,11 +355,12 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .term-dialog header { padding: 12px 10px 8px 16px; }
   .term-dialog-body { padding: 4px 16px 14px; }
   .term-dialog footer { padding: 10px 16px 12px; }
+  .new-two { grid-template-columns: minmax(0, 1fr); }
   .new-agents .new-card { flex-direction: column; justify-content: center; gap: 4px; padding: 8px 4px; text-align: center; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .term-dialog[open], .plan-panel, .pane-ask, .term-notice:not([hidden]) { animation: term-in var(--t-2) var(--ease-out); }
+  .term-dialog[open], .runs[data-open], .plan-panel, .pane-ask, .term-notice:not([hidden]) { animation: term-in var(--t-2) var(--ease-out); }
   .term-dialog[open]::backdrop { animation: term-fade var(--t-2, 160ms) var(--ease-out); }
   .pane-menu { animation: term-in var(--t-1) var(--ease-out); }
   .pane[data-status="needs"]:not([data-current])::after { transition: opacity var(--t-3) var(--ease-out); }
@@ -368,15 +373,13 @@ button.menu-item:hover:not(:disabled), button.menu-item:focus-visible { border: 
   .pane[data-current] { --frame: Highlight; }
   .pane[data-status="needs"]:not([data-current]) { --frame: CanvasText; }
   .pane::after { border-width: 3px; }
-  .term-dot, .term-chip::before, .layout-picture i { background: CanvasText; }
-  .term-dot:is([data-status="ready"], [data-status="ended"], [data-status="starting"]) { background: Canvas; }
-  .term-chip[data-status="needs"], button.term-needs { border: 1px solid; }
-  .term-chip[data-status="waiting"]::before, .term-dot[data-status="waiting"] { border: 2px solid; background: Canvas; }
+  .runs h2::before, .term-chip::before, .layout-picture i { background: CanvasText; }
+  button.run[aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .term-chip[data-status="needs"], button.term-needs, .pane .pane-buttons button.pane-draft { border: 1px solid; }
+  .term-chip[data-status="waiting"]::before, .runs [data-state="waiting"] h2::before, .report-line[data-state="waiting"]::before { border: 2px solid; background: Canvas; }
   .layout-choice[aria-checked="true"] { outline: 2px solid Highlight; }
   .layout-choice[aria-checked="true"] i { background: Highlight; }
-  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice, .still { border: 1px solid; }
-  .empty-text .keycap { border: 1px solid; }
-  button:is(.empty-agent[data-usual], .empty-solve) { border: 3px double; }
-  .new-choice :checked + .new-card { outline: 3px solid Highlight; outline-offset: -3px; }
+  .new-card, .plan-now, .term-popover, .pane-ask, .term-notice { border: 1px solid; }
+  .new-choice :checked + .new-card, .new-seg :checked + span { outline: 3px solid Highlight; outline-offset: -3px; }
   .pane-buttons [data-on] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

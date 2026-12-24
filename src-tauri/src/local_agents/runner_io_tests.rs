@@ -236,7 +236,7 @@ fn bounded_exchange_preserves_oversized_event_and_diagnostic_flags() {
         },
     )
     .unwrap();
-    assert!(ready && end.finished && end.incomplete && end.failure.contains("Sign in"));
+    assert!(ready && end.finished && end.incomplete && end.printed.hint().contains("Sign in"));
     // The job has settled. A stale cancellation handle no longer has a target.
     stale.stop();
 }
