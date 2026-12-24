@@ -49,8 +49,6 @@ export interface Start {
   focus(): void;
 }
 
-/** What `factory_terminals.rs` answers a free account, and what the chats say. */
-const PRO = /\bneeds? Keebye Pro\b/;
 const GET: [name: string, url: string][] = [["Get Claude Code", "https://claude.com/product/claude-code"], ["Get Codex", "https://openai.com/codex/"]];
 
 /** Sentences that show what one can ask. Without a folder nothing is about files. */
@@ -170,13 +168,13 @@ export function wireStart(owner: StartOwner): Start {
 
   return {
     draw({ name, blocked }, hurdle, awake) {
-      const pro = PRO.test(blocked ?? "");
+      const pro = blocked?.why === "pro";
       const [title, text] = {
         start: ["What should get done?", ""],
         choose: [`Which one should ${name} work with?`, "Both are on this computer, each with your own sign-in. You can change it at any time."],
         none: [`${name} works with Claude Code or Codex`, "Neither is on this computer yet. Get one of them, sign in there once, and come back."],
         blocked: pro ? ["The Factory is part of Pro", `${name} works for you here, and so do your own terminals, up to nine side by side. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`]
-          : ["The Factory is not ready yet", blocked ?? ""],
+          : ["The Factory is not ready yet", blocked?.text ?? ""],
       }[hurdle];
       write(el("kee-title"), title);
       write(el("kee-text"), text);

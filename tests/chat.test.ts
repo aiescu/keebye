@@ -339,8 +339,9 @@ test("Check again shows that it looks, and says when nothing has changed", async
 });
 
 test("without Pro the page says what the Factory is and leads to the plans", async () => {
-  const [, blocked] = readFileSync("src-tauri/src/factory_terminals.rs", "utf8").match(/NEED_PRO: &str = "(.+)"/)!;
-  app.kee.setup.blocked = app.agents.blocked = blocked;
+  const needs = (file: string) => readFileSync(`src-tauri/src/${file}.rs`, "utf8").match(/NEED_PRO: &str = "(.+)"/)![1];
+  app.kee.setup.blocked = { why: "pro", text: needs("agent_chat") };
+  app.agents.blocked = needs("factory_terminals");
   await start();
   expect($("#kee-title").textContent).toBe("The Factory is part of Pro");
   expect($("#kee-text").textContent).toContain("up to nine");
@@ -357,13 +358,21 @@ test("without Pro the page says what the Factory is and leads to the plans", asy
   expect([view(), $("#new-open").hidden]).toEqual(["start", false]);
 });
 
+test("a plan that has to be checked again is not taken for none", async () => {
+  app.kee.setup.blocked = { why: "paused", text: "Keebye Pro is paused. Connect to the internet." };
+  await start();
+  expect([$("#kee-title").textContent, $("#kee-text").textContent]).toEqual(["The Factory is not ready yet", "Keebye Pro is paused. Connect to the internet."]);
+  expect([named("See plans"), !!named("Open Keebye")]).toEqual([undefined, true]);
+});
+
 test("signed out, the chats are gone from the page and it leads back to Keebye", async () => {
   app.kee.add([{ kind: "you", text: "Secret" }], { title: "Secret plans" });
   await start();
   await click(".run[data-kind=chat]");
   expect($("#chat-title").textContent).toBe("Secret plans");
   await type("#kee-input", "Not sent yet");
-  app.kee.setup.blocked = app.agents.blocked = "Sign in to Keebye first.";
+  app.kee.setup.blocked = { why: "signedOut", text: "Sign in to Keebye first." };
+  app.agents.blocked = "Sign in to Keebye first.";
   app.auth = { authenticated: false, session_revision: 2 };
   window.dispatchEvent(new Event("focus"));
   await settle(50);

@@ -188,7 +188,7 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   async function load(): Promise<void> {
-    const who = account, answer = await chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: uiError(error) });
+    const who = account, answer = await chatCalls.setup().catch((error): AgentSetup => setup ?? { name: "Kee", note: "", works: null, found: [], blocked: { why: "other", text: uiError(error) } });
     if (who !== account) return;
     setup = answer;
     await readRows();
