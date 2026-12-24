@@ -2,7 +2,6 @@
 //! the account that opened it, and goes when that account does.
 
 use anyhow::{Context, Result};
-use keebye_core::crew::CrewId;
 use keebye_core::run_record::Record;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -29,18 +28,6 @@ pub(super) const TABLES: &str = "
         note    TEXT NOT NULL,
         PRIMARY KEY (account, crew)
     );";
-
-/// What a person changed about a crew member. Empty where they did not.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OwnCrew {
-    pub name: String,
-    pub note: String,
-}
-
-fn key(id: CrewId) -> String {
-    let id = serde_json::to_value(id).unwrap_or_default();
-    id.as_str().unwrap_or_default().to_owned()
-}
 
 /// Whose a row is. An account is known by its email address, which has no place
 /// in a file that the person may leave without encryption.
@@ -113,37 +100,6 @@ impl Db {
         self.forget("DELETE FROM factory_runs WHERE account = ?1", &[&account])
     }
 
-    /// The person's own name and notes for a crew member.
-    pub fn own_crew(&self, account: &str, id: CrewId) -> Result<OwnCrew> {
-        let account = &owner(account);
-        let conn = self.lock();
-        let mut stmt =
-            conn.prepare("SELECT name, note FROM factory_crew WHERE account = ?1 AND crew = ?2")?;
-        let mut rows = stmt.query_map([account, &key(id)], |row| {
-            Ok(OwnCrew {
-                name: row.get(0)?,
-                note: row.get(1)?,
-            })
-        })?;
-        Ok(rows.next().transpose()?.unwrap_or_default())
-    }
-
-    pub fn save_own_crew(&self, account: &str, id: CrewId, own: &OwnCrew) -> Result<()> {
-        let account = &owner(account);
-        // Nothing of the words before stays in the file.
-        self.forget(
-            "DELETE FROM factory_crew WHERE account = ?1 AND crew = ?2",
-            &[&account, &key(id)],
-        )?;
-        if *own != OwnCrew::default() {
-            self.lock().execute(
-                "INSERT INTO factory_crew (account, crew, name, note) VALUES (?1, ?2, ?3, ?4)",
-                [account, &key(id), &own.name, &own.note],
-            )?;
-        }
-        Ok(())
-    }
-
     /// Forgets runs that nobody has touched for as long as the history lasts.
     pub(super) fn prune_runs(&self) -> Result<()> {
         self.forget(
@@ -176,7 +132,6 @@ mod tests {
     use super::super::{apply_key, decrypt_in_place, encrypt_in_place, RETENTION_MS};
     use super::*;
     use keebye_core::autonomy::{Access, Agent, Plan};
-    use keebye_core::crew::CrewId;
     use keebye_core::run_record::State;
 
     fn run(id: &str, last_at: i64) -> Record {
@@ -245,21 +200,13 @@ mod tests {
     #[test]
     fn the_email_address_of_an_account_is_not_in_the_file() {
         let db = mem_db();
-        let (me, own) = ("me@example.com", OwnCrew::default());
+        let me = "me@example.com";
         db.save_run(me, &run("a", now_ms())).unwrap();
-        let named = OwnCrew {
-            name: "Owl".into(),
-            ..own
-        };
-        db.save_own_crew(me, CrewId::Reader, &named).unwrap();
         assert_eq!(ids(&db, me), ["a"]);
-        assert_eq!(db.own_crew(me, CrewId::Reader).unwrap(), named);
-        for table in ["factory_runs", "factory_crew"] {
-            let query = format!("SELECT account FROM {table}");
-            let conn = db.lock();
-            let account: String = conn.query_row(&query, [], |row| row.get(0)).unwrap();
-            assert!(!account.contains("me") && !account.contains('@'));
-        }
+        let query = "SELECT account FROM factory_runs";
+        let conn = db.lock();
+        let account: String = conn.query_row(query, [], |row| row.get(0)).unwrap();
+        assert!(!account.contains("me") && !account.contains('@'));
     }
 
     #[test]
@@ -274,35 +221,6 @@ mod tests {
         assert_eq!(ids(&db, "me"), ["a", "c"]);
         db.remove_runs("me", &["a".into(), "c".into()]).unwrap();
         assert!(ids(&db, "me").is_empty());
-    }
-
-    #[test]
-    fn a_persons_own_words_for_the_crew_belong_to_their_account() {
-        let db = mem_db();
-        let own = |name: &str, note: &str| OwnCrew {
-            name: name.into(),
-            note: note.into(),
-        };
-        let reader = |account| db.own_crew(account, CrewId::Reader).unwrap();
-        assert_eq!(reader("me"), OwnCrew::default());
-        for (account, name) in [("me", "Owl"), ("me", "Old owl"), ("other", "Hawk")] {
-            db.save_own_crew(account, CrewId::Reader, &own(name, "Look twice."))
-                .unwrap();
-        }
-        assert_eq!(reader("me"), own("Old owl", "Look twice."));
-        assert_eq!(reader("other").name, "Hawk");
-        assert_eq!(
-            db.own_crew("me", CrewId::Writer).unwrap(),
-            OwnCrew::default()
-        );
-        db.save_own_crew("other", CrewId::Reader, &OwnCrew::default())
-            .unwrap();
-        assert_eq!(reader("other"), OwnCrew::default());
-        db.save_run("me", &run("a", now_ms())).unwrap();
-        db.remove_runs("me", &["a".into()]).unwrap();
-        assert_eq!(reader("me").name, "Old owl");
-        db.forget_runs("me").unwrap();
-        assert_eq!(reader("me").name, "Old owl");
     }
 
     #[test]

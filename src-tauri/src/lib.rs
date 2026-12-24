@@ -276,8 +276,6 @@ pub fn run() {
             factory_tasks::tasks_kept_review,
             factory_tasks::tasks_activity,
             factory_tasks::tasks_agents,
-            factory_runs::crew_list,
-            factory_runs::crew_save,
             factory_runs::runs_open,
             factory_runs::runs_continue,
             factory_runs::runs_limits,
