@@ -1,6 +1,7 @@
 //! What a terminal runs: a program that is really installed, in a checked
 //! folder, with the person's own surroundings and nothing of Keebye's.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -316,9 +317,9 @@ fn shell() -> Result<CommandBuilder, String> {
         .ok_or_else(|| "No shell was found on this computer.".into())
 }
 
-/// The variables of Keebye itself, minus what belongs to Keebye or to the
-/// program that started it. The person's own keys and settings stay.
-fn surroundings(command: &mut CommandBuilder) {
+/// The names of what belongs to Keebye itself or to the program that started
+/// it. No agent gets these variables, in a terminal or in a chat.
+pub(crate) fn foreign_variables() -> impl Iterator<Item = OsString> {
     let keebyes = std::env::vars_os()
         .map(|(name, _)| name)
         .filter(|name| name.to_string_lossy().starts_with("KEEBYE_"));
@@ -326,7 +327,13 @@ fn surroundings(command: &mut CommandBuilder) {
         .iter()
         .chain(&TERMINAL_MARKERS)
         .chain(&INHERITED_GIT);
-    for name in keebyes.chain(markers.map(Into::into)) {
+    keebyes.chain(markers.map(Into::into))
+}
+
+/// The variables of Keebye itself, minus the foreign ones. The person's own
+/// keys and settings stay.
+fn surroundings(command: &mut CommandBuilder) {
+    for name in foreign_variables() {
         command.env_remove(name);
     }
     command.env("TERM", "xterm-256color");
