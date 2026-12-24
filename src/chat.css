@@ -1,7 +1,7 @@
 /* The chats with Kee (chat.ts). A page to read and to write on: one column of
    text, one field, and as little around them as possible. */
 
-.kee { --column: 722px; --side: 24px; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; margin: 0 6px 6px; overflow: hidden auto; border-radius: 10px; }
+.kee { --column: 722px; --side: 24px; --hare: 132px; --beside: 28px; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; margin: 0 6px 6px; overflow: hidden auto; border-radius: 10px; }
 .kee:focus { outline: none; }
 .kee [hidden] { display: none; }
 
@@ -10,7 +10,7 @@
 .kee-hello { display: grid; grid-template: 1fr auto / auto minmax(0, 1fr); column-gap: 18px; width: 100%; max-width: var(--column); margin-top: auto; }
 .kee-hello .figure { grid-row: 1 / 3; align-self: end; position: relative; z-index: 1; margin: 0 0 -9px 10px; pointer-events: none; }
 .kee-hello h2 { align-self: end; margin: 0; padding-bottom: 20px; font-size: clamp(27px, 3.5vw, 42px); line-height: 1.08; text-wrap: balance; }
-.kee-hello p { grid-column: 2; max-width: 58ch; margin: -8px 0 20px; color: var(--sky-text); font-size: 14px; line-height: 1.6; text-wrap: pretty; }
+.kee-hello > p { grid-column: 2; max-width: 58ch; margin: -8px 0 20px; color: var(--sky-text); font-size: 14px; line-height: 1.6; text-wrap: pretty; }
 .kee-below { width: 100%; max-width: var(--column); margin-bottom: auto; }
 .kee-examples { margin: 14px 0 0; padding: 0; list-style: none; }
 button.kee-example { max-width: 100%; min-height: 32px; padding: 4px 18px; border: 0; border-radius: 8px; background: transparent; color: var(--sky-text); font-size: 14px; font-weight: 450; text-align: start; white-space: normal; }
@@ -25,13 +25,13 @@ button.kee-link:hover:not(:disabled) { border: 0; background: none; text-decorat
 .kee:not([data-view="chat"]) :is(.kee-example, .kee-link, .report-line, .kee-solve button):focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 
 /* While Kee cannot work yet, or somebody has to choose first. */
-.kee:is([data-view="none"], [data-view="blocked"]) .kee-foot { padding: 0; }
+.kee:is([data-view="none"], [data-view="blocked"]) .kee-foot { margin-top: 12px; padding: 0 0 0 calc(var(--hare) + var(--beside)); }
 .kee-solve { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 button.kee-key { min-height: 38px; padding: 4px 18px; border: 0; border-radius: 10px; background: var(--sky-key); color: var(--sky-key-ink); font-size: 13.5px; font-weight: 600; }
 button.kee-key:hover:not(:disabled) { border: 0; background: #fff; }
 .kee-solve button.quiet { color: var(--sky-text); font-size: 13px; }
 .kee-solve button.quiet:hover:not(:disabled) { background: var(--sky-fill); color: #fff; }
-.kee-still { flex-basis: 100%; margin: 4px 0 0; color: var(--sky-text); font-size: 13.5px; }
+.kee-still { flex-basis: 100%; min-height: 1.5em; margin: 6px 0 0; line-height: 1.5; color: var(--sky-text); font-size: 13.5px; }
 .kee-choose { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 6px; }
 .kee-choose fieldset { flex: 1; display: flex; min-width: 0; margin: 0; padding: 0; border: 0; }
 .kee-choose label { display: flex; align-items: center; gap: 9px; padding: 10px 18px 10px 14px; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; }
@@ -181,16 +181,17 @@ button.run-more:hover:not(:disabled) { border: 0; background: var(--hover); colo
   button.run[data-kind="chat"]:not([data-state="resting"])::after, button.run[data-kind="chat"][data-state="resting"]:not([aria-current="true"]) { display: none; }
 }
 @media (max-width: 639px) {
-  .kee { --side: 16px; }
+  .kee { --side: 16px; --hare: 84px; --beside: 18px; }
   .kee-hello { column-gap: 12px; }
-  .kee-hello .figure { width: 84px; height: 84px; margin: 0 0 -6px 6px; }
+  .kee-hello .figure { width: var(--hare); height: var(--hare); margin: 0 0 -6px 6px; }
   .kee-hello h2 { padding-bottom: 14px; }
   .reply { padding-left: 38px; }
   .reply > .figure { left: 0; }
 }
 /* In a low window the field and what one can press come before the figure. */
 @media (max-height: 560px) {
-  .kee-hello .figure { width: 84px; height: 84px; margin-bottom: -6px; }
+  .kee { --hare: 84px; }
+  .kee-hello .figure { width: var(--hare); height: var(--hare); margin-bottom: -6px; }
   .kee-field textarea { min-height: 62px; }
 }
 

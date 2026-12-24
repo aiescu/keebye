@@ -145,7 +145,7 @@ export function wireStart(owner: StartOwner): Start {
       one.onclick = run;
       return one;
     };
-    const again = button("Check again", "quiet", "Looks again whether Kee can work", () => void look()), still = make("p", "kee-still");
+    const again = button("Check again", "quiet", "", () => void look()), still = make("p", "kee-still");
     still.setAttribute("role", "status");
     const look = async () => {
       again.disabled = true;

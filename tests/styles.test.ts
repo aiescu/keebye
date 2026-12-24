@@ -229,6 +229,13 @@ test("in the sidebar only Home and the Factory stand in a field, and that of the
   for (const name of ["home", "home-edge", "factory", "factory-edge"]) expect(theme.match(new RegExp(`--nav-${name}: `, "g")), name).toHaveLength(2);
   expect(factory).toContain("color: var(--ink)");
 });
+test("what stands under the text of a hurdle keeps its own margins, and the last line begins where the text does", () => {
+  const css = read("chat.css");
+  // The rule for the text would push the answer of "Check again" into the buttons.
+  expect(css).toContain(".kee-hello > p {");
+  expect(css).not.toContain(".kee-hello p {");
+  expect(rule(css, '.kee:is([data-view="none"], [data-view="blocked"]) .kee-foot {')).toContain("calc(var(--hare) + var(--beside))");
+});
 test("the pill rises from below, sinks again and is not there in between", () => {
   const css = read("pill.css");
   const block = (text: string, selector: string) => text.split(`${selector} {`)[1]?.split("}")[0] ?? "";
