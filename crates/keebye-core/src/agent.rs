@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 const CORE: &str = include_str!("agent/core.md");
 
 /// How Kee does each kind of work, in the order it is told.
-const SKILLS: &[&str] = &[include_str!("agent/write.md")];
+const SKILLS: &[&str] = &[
+    include_str!("agent/write.md"),
+    include_str!("agent/design.md"),
+];
 
 /// What the agent is called until the person gives it another name.
 pub const NAME: &str = "Kee";
@@ -347,6 +350,19 @@ mod tests {
                 "The voice is the person's.",
                 "Never invent a number, a quote, a customer or a review.",
                 "`[check: …]`",
+            ],
+        );
+    }
+
+    #[test]
+    fn designing_looks_first_and_says_what_it_did_not_see() {
+        keeps(
+            "## Design",
+            &[
+                "You do not see the person's screen. If you only read code, say so.",
+                "take away before you add",
+                "4.5 to 1 for text",
+                "Whether it looks right, the person decides.",
             ],
         );
     }
