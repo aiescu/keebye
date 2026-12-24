@@ -2,7 +2,6 @@
 // answers it, without a single program. For tests and for pictures of the page.
 
 import type { Agents, AtWork, OpenRequest, OpenRun, Project } from "../src/terminal-calls";
-import type { CrewAnswer } from "../src/crew";
 import type { Draft, Job } from "../src/tasks";
 import type { News, RunState } from "../src/room-state";
 import { AGENTS, NO_PLAN, unsettled, type LogEntry, type Phase, type Plan, type Terminal } from "../src/terminal-state";
@@ -17,8 +16,6 @@ export class FakeTerminals {
   ];
   /** What the folder dialog answers. Null is Cancel. */
   picked: Project | null = null;
-  /** Who can be asked for help. Null: this version of the app has nobody yet. */
-  crew: CrewAnswer[] | null = null;
   /** What was open when Keebye ended. Null: this version of the app keeps nothing. */
   left: OpenRun[] | null = null;
   terminals: Terminal[] = [];
@@ -67,12 +64,6 @@ export class FakeTerminals {
       case "terminals_list": return answer(this.terminals);
       case "terminals_agents": return answer(this.agents);
       case "terminals_projects": return answer(this.projects);
-      case "crew_list": if (this.crew) return answer(this.crew); break;
-      case "crew_save": {
-        const member = this.crew!.find(one => one.id === args.id)!;
-        this.crew = this.crew!.map(one => one === member ? { ...one, ownName: args.name && args.name !== one.name ? args.name : null, note: args.note } : one);
-        return answer(this.crew.find(one => one.id === args.id));
-      }
       case "runs_open": if (this.left) return answer(this.left); break;
       case "runs_continue": return answer(this.goOn(args.id));
       case "runs_remove": this.left = this.left!.filter(run => run.id !== args.id); return this.changed();
@@ -149,7 +140,6 @@ export class FakeTerminals {
     const project = this.projects.find(p => p.id === request.project);
     if (!project && (request.project || request.agent !== "shell")) throw "Choose a project first.";
     const terminal = this.add({ agent: request.agent, access: request.access, project: project?.detail ?? "", projectName: project?.name ?? "", prompt: request.prompt ?? null });
-    if (request.crew) Object.assign(terminal, { crew: request.crew, name: this.crew!.find(one => one.id === request.crew)!.name });
     this.changed();
     return terminal;
   }

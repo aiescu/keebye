@@ -2,7 +2,6 @@
 // The crew: asking one of them for help.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CrewAnswer } from "../src/crew";
 import { FakeTerminals } from "./fake-terminals";
 import { made } from "./fake-xterm";
 
@@ -32,16 +31,6 @@ const shown = (id: string) => !document.getElementById(id)!.closest("[hidden]");
 
 /** An event of the app, for everyone on the page who listens. */
 const tell = (name: string, payload: unknown = null) => { for (const [listens, hear] of bridge.listeners) if (listens === name) hear({ payload }); };
-const both = ["claude", "codex"] as const;
-/** What `crew_list` answers. */
-const CREW: CrewAnswer[] = [
-  { id: "lookout", name: "Lookout", ownName: null, line: "Says what happened", agents: [], onlyReads: true },
-  { id: "reader", name: "Second Reader", ownName: null, line: "Checks finished work", agents: [...both], onlyReads: true },
-  { id: "planner", name: "Planner", ownName: null, line: "Turns an idea into a plan", agents: [...both], onlyReads: true },
-  { id: "designer", name: "Designer", ownName: null, line: "Makes a screen calmer", agents: ["claude"], onlyReads: false },
-  { id: "writer", name: "Writer", ownName: null, line: "Drafts posts and pages", agents: [...both], onlyReads: false },
-].map(one => ({ ...one, instructions: `# ${one.name}\n\nYou check work that you did not do.\n\n## Never\n\n- Never change a file.\n`, note: "" }) as CrewAnswer);
-
 /** Loads the page as the app does when the window opens. The app itself goes on. */
 async function start() {
   [window.innerWidth, window.innerHeight] = [1280, 800];
@@ -168,63 +157,7 @@ test("the panels of a terminal say who works there and with which program", asyn
   expect($(".draft-panel .plan-where").textContent).toBe("Second Reader in keebye, with Claude Code");
 });
 
-test("one of the crew starts from the dialog, with no more access than it needs", async () => {
-  app.crew = CREW;
-  app.add();
-  await start();
-  await click("#new-open");
-  await choose("agent", "reader");
-  expect(["new-access", "new-task-access", "new-how", "new-many", "new-safety"].filter(shown)).toEqual([]);
-  expect($("#new-reads").textContent).toBe("Checks finished work. Only reads.");
-  expect(calls("terminals_open")).toEqual([]);
-  $<HTMLSelectElement>("#new-doer").value = "codex";
-  await type("#new-prompt", "Check what changed on this branch.");
-  expect($("#new-submit").textContent).toBe("Start Second Reader");
-  await click("#new-submit");
-  expect(open()).toBe(false);
-  expect(calls("terminals_open").map(call => call.request)).toEqual([
-    { agent: "codex", crew: "reader", project: "p1", access: "read", prompt: "Check what changed on this branch.", cols: 80, rows: 24 },
-  ]);
-  expect(labels()).toHaveLength(2);
-  expect(row("terminal:t2")!.textContent).toContain("Second Reader");
-  // The next sheet starts with the usual agent again.
-  await click("#new-open");
-  expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("claude");
-});
-
-test("a click on one of the crew in the dialog leads on to the prompt, the arrows stay among the names", async () => {
-  app.crew = CREW;
-  await start();
-  await click("#new-open");
-  await choose("agent", "reader");
-  expect(document.activeElement).toBe($("#new-prompt"));
-  // With the arrows the keyboard stands on the name first.
-  const planner = $<HTMLInputElement>('#new-form input[value="planner"]');
-  planner.focus();
-  planner.click();
-  await settle();
-  expect(document.activeElement).toBe(planner);
-  // An agent may start without a word.
-  await choose("agent", "claude");
-  expect(document.activeElement).toBe(planner);
-});
-
-test("one that edits files asks how far it may go, and works only with an agent it was prepared for", async () => {
-  app.crew = CREW;
-  app.agents.claude = false;
-  app.add();
-  await start();
-  await click("#new-open");
-  await choose("agent", "writer");
-  expect(shown("new-access")).toBe(true);
-  expect([...$<HTMLSelectElement>("#new-doer").options].map(option => option.value)).toEqual(["codex"]);
-  expect(document.querySelector('#new-form input[value="designer"]')).toBeNull();
-  await click("#new-submit");
-  expect(calls("terminals_open")[0].request).toMatchObject({ agent: "codex", crew: "writer", access: "ask" });
-});
-
-test("with nine terminals open there is still room for a task in the background, and for nobody else", async () => {
-  app.crew = CREW;
+test("with nine terminals open there is still room for a task in the background", async () => {
   for (let i = 0; i < 9; i++) app.add();
   await start();
   expect($<HTMLButtonElement>("#new-open").disabled).toBe(false);
@@ -234,40 +167,6 @@ test("with nine terminals open there is still room for a task in the background,
   await choose("how", "terminal");
   expect($("#new-blocked").textContent).toContain("9 terminals are open");
   expect($<HTMLButtonElement>("#new-submit").disabled).toBe(true);
-});
-
-test("one reads how a member works, and gives it a name and notes before it starts", async () => {
-  app.crew = CREW;
-  await start();
-  await click("#new-open");
-  expect(shown("new-about")).toBe(false);
-  await choose("agent", "reader");
-  expect(shown("new-about")).toBe(true);
-  expect([...$("#new-method").children].map(part => [part.tagName, part.textContent])).toEqual([
-    ["H3", "Second Reader"], ["P", "You check work that you did not do."], ["H3", "Never"], ["P", "- Never change a file."]]);
-  await type("#new-prompt", "Read the login");
-  await type("#new-own-note", "Answer in Romanian.");
-  await fill("#new-own-name", "Ada");
-  expect(calls("crew_save")).toEqual([{ id: "reader", name: "Ada", note: "Answer in Romanian." }]);
-  expect($("#new-submit").textContent).toBe("Start Ada");
-  // What is typed last counts too, although the field was never left.
-  await type("#new-own-note", "Answer in English.");
-  await press("Enter", { metaKey: true });
-  expect(app.called.map(({ command }) => command).filter(name => name === "crew_save" || name === "terminals_open")).toEqual(["crew_save", "crew_save", "terminals_open"]);
-  expect(calls("crew_save")[1]).toEqual({ id: "reader", name: "Ada", note: "Answer in English." });
-});
-
-test("nobody starts without the notes that could not be saved", async () => {
-  app.crew = CREW;
-  app.refuse.crew_save = "The notes are too long.";
-  await start();
-  await click("#new-open");
-  await choose("agent", "writer");
-  await fill("#new-own-note", "Short sentences.");
-  await click("#new-submit");
-  expect($("#new-error").textContent).toBe("The notes are too long.");
-  expect(calls("terminals_open")).toEqual([]);
-  expect($<HTMLTextAreaElement>("#new-own-note").value).toBe("Short sentences.");
 });
 
 // --- The other agent goes on --------------------------------------------------
@@ -280,22 +179,7 @@ const atLimit = async (more: object) => {
   await click($(".pane .term-chip"));
 };
 
-test("the other agent takes the work over in the same role, and only reads as before", async () => {
-  app.crew = CREW;
-  await atLimit({ crew: "reader", name: "Second Reader", access: "read" });
-  await click(button($(".plan-panel"), "Continue with Codex"));
-  expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("reader");
-  expect($<HTMLSelectElement>("#new-doer").value).toBe("codex");
-  expect($("#new-reads").textContent).toContain("Only reads.");
-  expect($<HTMLSelectElement>("#new-project").value).toBe("p2");
-  expect($<HTMLTextAreaElement>("#new-prompt").value).toMatch(/^Check the import\.\n\nAnother agent worked on this/);
-  expect($("#new-submit").textContent).toBe("Start Second Reader");
-  await click("#new-submit");
-  expect(calls("terminals_open").map(({ request }) => request)).toMatchObject([{ agent: "codex", crew: "reader", access: "read", project: "p2" }]);
-});
-
 test("the limits go along to the other agent, and can be changed before it starts", async () => {
-  app.crew = CREW;
   const limits = { hours: 4, rounds: 6, check: "npm test", tellAgent: true };
   await atLimit({ limits });
   await click(button($(".plan-panel"), "Continue with Codex"));
@@ -310,35 +194,11 @@ test("the limits go along to the other agent, and can be changed before it start
   expect(until("#new-plan").checked).toBe(false);
 });
 
-test("another like one of the crew is one of the crew, also in a project that is not in the list", async () => {
-  app.crew = CREW;
-  Object.assign(app.add({ project: "/Users/ada/gone", projectName: "gone" }), { crew: "reader", name: "Second Reader", access: "read" });
-  await start();
-  await click($(".pane [aria-label='More']"));
-  await click(button($(".pane-menu"), "Open another like this"));
-  expect($<HTMLInputElement>("#new-form input[name=agent]:checked").value).toBe("reader");
-  expect($<HTMLSelectElement>("#new-project").value).toBe("");
-});
-
-test("nobody is offered an agent that the member of the crew cannot work with", async () => {
-  app.crew = CREW;
-  await atLimit({ crew: "designer", name: "Designer" });
-  expect($(".plan-panel").textContent).toContain("Continue now");
-  expect(button($(".plan-panel"), "Continue with Codex")).toBeUndefined();
-});
-
 // --- How long it may go on --------------------------------------------------
 
 const until = (within: string) => $<HTMLInputElement>(within + " .plan-until input[role=switch]");
 
-test("without the app's word for it, no one is offered a limit of their own", async () => {
-  await start();
-  await click("#new-open");
-  expect($("#new-plan .plan-until").hidden).toBe(true);
-});
-
 test("a run may go on until a time, a number of prompts or a check that passes", async () => {
-  app.crew = CREW;
   await start();
   await click("#new-open");
   await type("#new-prompt", "Fix the tests");
@@ -355,7 +215,6 @@ test("a run may go on until a time, a number of prompts or a check that passes",
 });
 
 test("a check that cannot run is said, and the terminal is open all the same", async () => {
-  app.crew = CREW;
   app.refuse.runs_limits = "Keebye cannot run this check. Write one command, like npm test.";
   await start();
   await click("#new-open");
@@ -368,7 +227,6 @@ test("a check that cannot run is said, and the terminal is open all the same", a
 });
 
 test("the limits of an open terminal change in its panel, and stay when only the plan changes", async () => {
-  app.crew = CREW;
   Object.assign(app.add(), { limits: { hours: null, rounds: 5, check: null, tellAgent: true } });
   await start();
   await click($(".pane [aria-label^='Autonomous mode']"));

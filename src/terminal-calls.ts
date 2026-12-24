@@ -1,7 +1,6 @@
 // The commands of src-tauri/src/factory_terminals.rs, with their types.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { CrewAnswer } from "./crew";
 import type { FigureId } from "./figures";
 import type { News } from "./room-state";
 import type { Access, Agent, Limits, Plan, Terminal } from "./terminal-state";
@@ -10,7 +9,7 @@ import type { Access, Agent, Limits, Plan, Terminal } from "./terminal-state";
 export interface Project { id: string; name: string; detail: string }
 /** `blocked` is the sentence why nothing can be opened: signed out, or no Pro. */
 export interface Agents { claude: boolean; codex: boolean; blocked: string | null }
-export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; crew?: FigureId; cols: number; rows: number }
+export interface OpenRequest { agent: Agent; project: string; access: Access; prompt?: string; cols: number; rows: number }
 /** What quitting Keebye would end. `waiting` terminals wait for a usage limit. */
 export interface AtWork { working: number; waiting: number; tasks: number; chats?: number }
 /** A run that was open when Keebye ended, as it was last seen. */
@@ -56,13 +55,10 @@ export const calls = {
   target: () => invoke<string | null>("notice_target"),
   /** How everything stands now. After that the event `factory-state` tells each change. */
   states: () => invoke<News[]>("factory_states"),
-  crew: () => invoke<CrewAnswer[]>("crew_list"),
   openRuns: () => invoke<OpenRun[]>("runs_open"),
   goOn: (id: string, size: Size) => invoke<Terminal>("runs_continue", { id, ...size }),
   forget: (id: string) => invoke<void>("runs_remove", { id }),
   forgetAll: () => invoke<void>("runs_remove_all"),
-  /** An empty name is its own name again. */
-  saveCrew: (id: FigureId, name: string, note: string) => invoke<CrewAnswer>("crew_save", { id, name, note }),
   quitQuestion: () => invoke<AtWork | null>("terminals_quit_question"),
   quit: (quit: boolean) => invoke<void>("terminals_quit", { quit }),
 };

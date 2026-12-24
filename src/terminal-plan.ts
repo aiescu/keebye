@@ -97,7 +97,6 @@ export class PlanFields {
     this.limits.append(timesRow("Hours", this.hours, id + "-hours"), timesRow("Prompts from Keebye", this.rounds, id + "-rounds"), check, this.check,
       make("p", "hint", "Keebye runs this in the project folder, outside the agent's own safety rules."), told);
     this.until.row.classList.add("plan-until");
-    this.until.row.hidden = true;
     this.root.append(this.going.row, this.again.row, this.more, this.until.row, this.limits);
     // A repeat can start the moment it is saved, so half a prompt is not.
     this.root.addEventListener("input", () => { this.edited = true; this.sync(); });
@@ -125,7 +124,7 @@ export class PlanFields {
   sync(): void {
     const { missing } = this, writing = this.again.input.checked && this.edited && !this.firstPrompt;
     this.more.hidden = !this.again.input.checked;
-    this.limits.hidden = this.until.row.hidden || !this.until.input.checked;
+    this.limits.hidden = !this.until.input.checked;
     this.tell.closest("label")!.hidden = !this.check.value.trim();
     write(this.again.hint, missing ? (this.firstPrompt ? "Write a first prompt to repeat it." : "Write the prompt to send.")
       : writing ? "Starts when you close this panel." : "Each time the agent has finished.");
@@ -143,8 +142,6 @@ export class PlanFields {
     };
   }
 
-  /** Limits are offered when the app knows them. */
-  offerLimits(on: boolean): void { this.until.row.hidden = !on; this.sync(); }
   readLimits(): Limits | null {
     if (this.limits.hidden) return null;
     const number = (field: HTMLInputElement) => Number(field.value) || null;
@@ -185,8 +182,6 @@ export interface PlanOwner {
   /** The other agent, when it is installed and could take over. */
   other: Exclude<Agent, "shell"> | null;
   handOver(pane: Pane): void;
-  /** Whether the app knows limits. */
-  limits: boolean;
 }
 
 /** The panel that hangs from a pane's autonomous mode button. */
@@ -212,7 +207,6 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
   const fields = new PlanFields(() => void save());
   fields.write(pane.terminal!.plan);
   fields.suggest(pane.terminal!.prompt ?? "");
-  fields.offerLimits(owner.limits);
   fields.writeLimits(pane.terminal!.limits);
   panel.append(title, where, now, fields.root, words, status, heading, log);
 
@@ -234,7 +228,7 @@ export function openPlanPanel(pane: Pane, owner: PlanOwner): PlanPanel {
       owner.saved(saved);
       write(status, "");
       // The app forgets the limits with a plan that has nothing switched on.
-      if (owner.limits && !sameLimits(saved.limits, limits)) {
+      if (!sameLimits(saved.limits, limits)) {
         await calls.limits(id, limits).then(owner.saved, error => { write(status, uiError(error)); if (!panel.isConnected) owner.notSaved(); });
       }
     } catch {

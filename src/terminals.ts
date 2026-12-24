@@ -13,7 +13,6 @@ import { installed, wireNewSheet, type Offer, type Wish } from "./terminal-new";
 import { Pane, type PaneOwner } from "./terminal-pane";
 import { openPlanPanel, type PlanPanel } from "./terminal-plan";
 import { wireQuitDialog } from "./terminal-quit";
-import { crewFrom, doers } from "./crew";
 import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
 import { handover, NO_PLAN, placeName, planned, workerName, type Agent, type Terminal } from "./terminal-state";
@@ -64,7 +63,7 @@ let offer: Offer | null = null;
 let plan: { pane: Pane; panel: PlanPanel } | null = null;
 let closeMenu: (() => void) | null = null;
 const nobody: Agents = { claude: false, codex: false, blocked: null };
-const offered = (): Offer => offer ?? { agents: nobody, projects: [], crew: crewFrom(null), limits: false, talk: null };
+const offered = (): Offer => offer ?? { agents: nobody, projects: [], talk: null };
 /** A phone-sized window shows one terminal whatever was chosen. */
 const room = () => roomFor(window.innerWidth - besides(window.innerWidth), window.innerHeight);
 const atOnce = () => Math.min(shown || MOST, room());
@@ -150,7 +149,7 @@ function layout(): void {
   drawBar();
 }
 
-const NEW_HINT = `A terminal, a task or help from the crew (${keys("T")})`;
+const NEW_HINT = `A terminal or a task in the background (${keys("T")})`;
 const spare = make("button", "pane-spare");
 spare.type = "button";
 spare.append(symbol("add"), make("span", "", "New"));
@@ -408,7 +407,7 @@ function announceTasks(): void {
 
 // --- Opening, starting again, closing ----------------------------------------
 
-const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...(wish.crew ? { crew: wish.crew } : {}), ...size });
+const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ agent: wish.agent, project: wish.project, access: wish.access, ...(wish.prompt ? { prompt: wish.prompt } : {}), ...size });
 
 /**
  * Open `count` terminals and answer with a sentence if that did not work. All
@@ -416,9 +415,7 @@ const fresh = (wish: Wish) => (size: Size): Promise<Terminal> => calls.open({ ag
  */
 async function open(wish: Wish, count: number, begin = fresh(wish)): Promise<string> {
   opening++;
-  const member = offered().crew.find(one => one.id === wish.crew);
-  const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder", member?.name ?? null));
-  for (const pane of made) pane.stand(member?.id ?? null, "resting");
+  const made = Array.from({ length: count }, () => addPane(wish.agent, wish.projectName || "Home folder", null));
   current = made[0];
   layout();
   for (const pane of made) pane.view.fit();
@@ -485,22 +482,19 @@ function togglePlan(pane: Pane): void {
     if (same) return;
   }
   if (!pane.terminal) return;
-  const other = pane.agent === "claude" ? "codex" : "claude", { crew } = pane.terminal, member = offered().crew.find(one => one.id === crew);
-  // Whoever of the crew is at it goes on in the same role.
-  const able = crew ? !!member && doers(member, offered().agents).includes(other) : installed(offered(), other);
+  const other = pane.agent === "claude" ? "codex" : "claude";
   plan = { pane, panel: openPlanPanel(pane, {
     saved: terminal => pane.update(terminal),
     closed: () => { plan = null; },
-    limits: offered().limits,
     notSaved: () => notice("Could not change autonomous mode. Try again."),
-    other: able && panes.length < MOST ? other : null,
+    other: installed(offered(), other) && panes.length < MOST ? other : null,
     handOver: from => {
       const { id, project, access, prompt, limits } = from.terminal!;
       plan?.panel.close();
       // Once the other agent is at it, this one must not go on with the same work at its reset.
       sheet.show({ agent: other, folder: project, access, prompt: handover(prompt), limits }, () => {
         if (panes.includes(from)) void calls.plan(id, NO_PLAN).then(answer => from.update(answer), error => notice(uiError(error)));
-      }, member?.id);
+      });
     },
   }) };
 }
@@ -523,8 +517,8 @@ function openMenu(pane: Pane, anchor: HTMLElement): void {
   };
   const again = add("Open another like this", () => {
     const project = offered().projects.find(p => p.detail === terminal.project);
-    if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" }, undefined, terminal.crew ?? undefined);
-    void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN, ...(terminal.crew ? { crew: terminal.crew } : {}) });
+    if (terminal.project && !project) return sheet.show({ agent: terminal.agent, folder: terminal.project, access: terminal.access, prompt: "" });
+    void openOne({ agent: terminal.agent, project: project?.id ?? "", projectName: terminal.projectName, access: terminal.access, prompt: "", plan: NO_PLAN });
   });
   hover(again, "Same agent, project and access");
   (again as HTMLButtonElement).disabled = panes.length >= MOST;
@@ -602,13 +596,12 @@ function take(list: Terminal[]): void {
 function restoreLooks(): void { [shown = 0, before = 0] = lastLooks.map(n => Number(n) < tiles().length ? Number(n) : 0); }
 
 async function loadOffer(): Promise<void> {
-  const [agents, projects, crew, talk] = await Promise.all([
+  const [agents, projects, talk] = await Promise.all([
     calls.agents().catch(error => ({ ...nobody, blocked: uiError(error) })),
     calls.projects().catch(() => offered().projects),
-    calls.crew().catch(() => null),
     readTalk(),
   ]);
-  offer = { agents, projects, crew: crewFrom(crew), limits: crew !== null, talk };
+  offer = { agents, projects, talk };
   drawBar();
   sheet.refresh();
 }
@@ -750,7 +743,6 @@ const save = wireAccount({
 const newTask = () => show(addTask(DRAFT));
 const sheet = wireNewSheet({
   offer: offered, room: () => MOST - panes.length, open, tasks: tasks.allowed,
-  own: (id, name, note) => calls.saveCrew(id, name, note).then(loadOffer).then(() => "", uiError),
   draft(text, agent, project, access) {
     const problem = tasks.hand(text, agent, project, access);
     if (!problem) newTask();
@@ -760,7 +752,7 @@ const sheet = wireNewSheet({
 const empty = wireEmpty({ offer: offered, load: loadOffer, open: wish => open(wish, 1), more: () => sheet.show(), task: newTask, tasks: tasks.allowed, back, notice: text => notice(text) });
 const left = wireOpenRuns({
   full: () => offered().agents.blocked ?? (panes.length >= MOST ? `${MOST} terminals are open, which is the most at once.` : ""),
-  goOn: run => open({ agent: run.agent, project: "", projectName: run.projectName, access: run.access, prompt: "", plan: NO_PLAN, ...(run.crew ? { crew: run.crew } : {}) }, 1, size => calls.goOn(run.id, size)),
+  goOn: run => open({ agent: run.agent, project: "", projectName: run.projectName, access: run.access, prompt: "", plan: NO_PLAN }, 1, size => calls.goOn(run.id, size)),
   changed: () => { drawBar(); drawList(); },
   // What opened the dialog may be gone by now.
   closed: () => requestAnimationFrame(() => {

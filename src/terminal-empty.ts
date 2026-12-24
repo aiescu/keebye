@@ -86,7 +86,7 @@ export function wireEmpty(owner: EmptyOwner): Empty {
 
   /** "Click one, hold Right ⌘ and speak." The key looks like the one on Home. */
   function drawAbout(): void {
-    sayTalk(how, "Click one,", owner.offer().talk, "keycap");
+    sayTalk(how, "Click one,", owner.offer().talk);
     if (how.parentNode !== text) text.replaceChildren(ABOUT + " ", how);
   }
 
