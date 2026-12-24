@@ -162,10 +162,10 @@ export function wireKee(owner: KeeOwner): Kee {
     el("term-announce").textContent = (note ? "" : called() + ": ") + (text.length > ALOUD ? text.slice(0, ALOUD) + "…" : text);
   }
 
-  async function read(id: string): Promise<void> {
+  async function read(id: string, seen = id === current && !root.hidden && document.hasFocus()): Promise<void> {
     const who = account;
     try {
-      const chat = await chatCalls.chat(id);
+      const chat = await chatCalls.chat(id, seen);
       if (who !== account) return;
       take(chat);
       if (id === current) draw();
@@ -195,12 +195,12 @@ export function wireKee(owner: KeeOwner): Kee {
     draw();
   }
 
-  /** The person has the answer in front of them. */
+  /** The person has the chat in front of them, with whatever is new in it. */
   function seen(): void {
     clearTimeout(seeing);
     const chat = row();
-    if (chat?.state !== "ready" || root.hidden || !document.hasFocus()) return;
-    seeing = setTimeout(() => { if (row()?.state === "ready" && row()!.id === chat.id) void read(chat.id); }, SEEN);
+    if (!chat || chat.seen || root.hidden || !document.hasFocus()) return;
+    seeing = setTimeout(() => { if (row()?.id === chat.id && !row()!.seen) void read(chat.id); }, SEEN);
   }
 
   // --- Moving between chats ------------------------------------------------------
@@ -220,7 +220,8 @@ export function wireKee(owner: KeeOwner): Kee {
   function openChat(id: string): boolean {
     if (!rows.some(one => one.id === id)) return false;
     if (id !== current) move(id);
-    void read(id);
+    // The page may still be on its way to the front.
+    void read(id, document.hasFocus());
     return true;
   }
 

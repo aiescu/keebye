@@ -21,6 +21,8 @@ export interface ChatRow {
   /** Go on by itself once the limit has reset, and when that is. */
   keepGoing: boolean;
   retryAt: string | null;
+  /** False from the end of a turn until the person has had the chat in front of them. */
+  seen: boolean;
   /** Grows with every change. Answers and events can overtake each other, and the row with the larger number is the later one. */
   change: number;
 }
@@ -43,8 +45,8 @@ export const chatCalls = {
   save: (name: string, note: string) => invoke<AgentSetup>("agent_save", { name, note }),
   choose: (works: Works) => invoke<AgentSetup>("agent_choose", { works }),
   chats: () => invoke<ChatRow[]>("agent_chats"),
-  /** It also says that the person has seen it. */
-  chat: (id: string) => invoke<Chat>("agent_chat", { id }),
+  /** `seen`: the person has it in front of them. Then nothing in it is new any more. */
+  chat: (id: string, seen: boolean) => invoke<Chat>("agent_chat", { id, seen }),
   send: (message: Message) => invoke<Chat>("agent_send", { ...message }),
   stop: (id: string) => invoke<ChatRow>("agent_stop", { id }),
   /** The last message again, with the other agent when `works` names it. */

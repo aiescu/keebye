@@ -59,12 +59,16 @@ export function worked({ you, work, answer, over }: Turn): string {
   return [took >= 0 ? "Worked for " + lasted(took) : "", steps ? count(steps, "step") : ""].filter(Boolean).join(", ") || "On the way";
 }
 
-const STANDS: Record<ChatRow["state"], FigureState> = { resting: "resting", working: "working", ready: "ready", needs: "needs_you", limit: "waiting" };
-export const stands = (state: ChatRow["state"]): FigureState => STANDS[state];
+const STANDS: Record<ChatRow["state"], FigureState> = { resting: "resting", working: "working", ready: "ready", needs: "needs_you", limit: "needs_you" };
+/** A chat stays on the list for weeks, so what is asked in it needs the person only until they have seen it. */
+export const stands = ({ state, seen, retryAt }: ChatRow): FigureState =>
+  state === "limit" && retryAt ? "waiting" : seen && state !== "working" ? "resting" : STANDS[state];
 
 /** A chat as the list and "What needs me?" show it. */
-export const chatRun = ({ id, title, project, works, state, line }: ChatRow): Run =>
-  ({ key: "chat:" + id, kind: "chat", id, name: title.trim() || "New chat", project: project?.name ?? "", agent: works, state: stands(state), line: flat(line) });
+export const chatRun = (row: ChatRow): Run => {
+  const { id, title, project, works, line } = row;
+  return { key: "chat:" + id, kind: "chat", id, name: title.trim() || "New chat", project: project?.name ?? "", agent: works, state: stands(row), line: flat(line) };
+};
 
 export const REPORT = "What needs me?";
 export const asksForReport = (text: string): boolean => /^what needs me\s*\?*$/i.test(text.trim());

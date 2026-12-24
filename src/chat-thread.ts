@@ -121,7 +121,7 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
   }
 
   function fillTurn(root: HTMLElement, turn: Turn, chat: Chat, name: string, last: boolean): void {
-    const from = [name, turn.over, turn.you, turn.answer, ...turn.work, ...turn.now, ...turn.notes, ...(last ? [last, chat.state, chat.works, chat.keepGoing, chat.retryAt] : [])], old = drawn.get(root);
+    const from = [name, turn.over, turn.you, turn.answer, ...turn.work, ...turn.now, ...turn.notes, ...(last ? [last, chat.state, chat.seen, chat.works, chat.keepGoing, chat.retryAt] : [])], old = drawn.get(root);
     if (old && old.length === from.length && from.every((one, i) => one === old[i])) return;
     drawn.set(root, from);
     const part = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
@@ -129,7 +129,7 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
     root.querySelector("h3")!.hidden = part(".said").hidden = !turn.you;
     write(part(".said"), turn.you?.text ?? "");
     write(part(".reply > h3"), name);
-    setFigure(part(".figure"), last ? stands(chat.state) : "resting");
+    setFigure(part(".figure"), last ? stands(chat) : "resting");
     part(".work").hidden = !work.length;
     write(part(".work-name"), worked({ ...turn, work }));
     drawSteps(part(".work > .steps"), work);

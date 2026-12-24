@@ -10,6 +10,8 @@ export class FakeKee {
   setup: AgentSetup = { name: "Kee", note: "", works: "claude", found: ["claude", "codex"], blocked: null };
   /** The newest first. */
   chats: Chat[] = [];
+  /** What the page says that the person has in front of them. */
+  front: string | null = null;
   private next = 1;
   private changes = 0;
   /** Each row as it was given away last. */
@@ -21,16 +23,18 @@ export class FakeKee {
   add(items: NewItem[] = [], more: Partial<ChatRow> = {}): Chat {
     const chat: Chat = {
       id: "c-" + this.next++, title: "A chat", project: null, works: this.setup.works ?? "claude", access: "read", state: "resting", line: "",
-      updatedAt: this.at(), keepGoing: false, retryAt: null, change: 0, items: [], ...more,
+      updatedAt: this.at(), keepGoing: false, retryAt: null, seen: !["ready", "needs", "limit"].includes(more.state ?? ""), change: 0, items: [], ...more,
     };
     this.put(chat, items);
     this.chats.unshift(chat);
     return chat;
   }
 
-  /** The agent goes on: new items at the end, or a known `seq` again. */
+  /** The agent goes on: new items at the end, or a known `seq` again. What ends in front of the person has been seen. */
   does(id: string, items: NewItem[], row: Partial<ChatRow> = {}): void {
-    const chat = Object.assign(this.get(id), row, { updatedAt: this.at() });
+    const chat = this.get(id), ends = chat.state === "working" && !!row.state && row.state !== "working", seen = this.front === id;
+    Object.assign(chat, ends ? { seen } : {}, row, { updatedAt: this.at() });
+    if (ends && seen && chat.state === "ready") chat.state = "resting";
     this.emit("agent-chat", structuredClone({ row: this.row(chat), items: this.put(chat, items) }));
   }
 
@@ -42,8 +46,8 @@ export class FakeKee {
       case "agent_chats": return this.setup.blocked ? [] : this.chats.map(chat => this.row(chat));
       case "agent_chat": {
         const chat = this.get(args.id);
-        if (chat.state === "ready") chat.state = "resting";
-        this.row(chat);
+        if (!args.seen || chat.seen) this.row(chat);
+        else this.does(chat.id, [], { seen: true, state: chat.state === "ready" ? "resting" : chat.state });
         return chat;
       }
       case "agent_send": return this.send(args);
@@ -79,7 +83,7 @@ export class FakeKee {
 
   private begin(chat: Chat): ChatRow {
     const retired = chat.items.filter(item => item.kind === "note" && item.action).map(item => ({ ...item, action: null }) as ChatItem);
-    this.does(chat.id, [...retired, { kind: "step", icon: "think", text: "Thinking", detail: null, state: "running" }], { state: "working", line: "Thinking" });
+    this.does(chat.id, [...retired, { kind: "step", icon: "think", text: "Thinking", detail: null, state: "running" }], { state: "working", line: "Thinking", seen: true });
     this.emit("agent-chats-changed");
     return this.row(chat);
   }

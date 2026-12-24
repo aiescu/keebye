@@ -10,7 +10,7 @@ const says = (seq: number, text: string, done = true, seconds = 40): ChatItem =>
 const step = (seq: number, text: string, state: "running" | "done" | "failed" = "done", detail: string | null = null): ChatItem => ({ seq, kind: "step", icon: "read", text, detail, state });
 const note = (seq: number, text: string, action: Extract<ChatItem, { kind: "note" }>["action"]): ChatItem => ({ seq, kind: "note", tone: "problem", text, action });
 const chat = (items: ChatItem[], row: Partial<ChatRow> = {}): Chat =>
-  ({ id: "c-1", title: "The slow page", project: null, works: "claude", access: "read", state: "resting", line: "", updatedAt: at(0), keepGoing: false, retryAt: null, items, ...row });
+  ({ id: "c-1", title: "The slow page", project: null, works: "claude", access: "read", state: "resting", line: "", updatedAt: at(0), keepGoing: false, retryAt: null, seen: true, change: 0, items, ...row });
 
 let box: HTMLElement, thread: Thread;
 const act = vi.fn(async () => {}), open = vi.fn(), copy = vi.fn();
@@ -37,7 +37,7 @@ test("the figure of the last turn does what the chat does, and the ones before i
   thread.draw(chat(items, { state: "working" }), "Kee");
   const figures = all(".figure");
   expect(figures.map(one => one.dataset.state)).toEqual(["resting", "working"]);
-  thread.draw(chat(items, { state: "needs" }), "Kee");
+  thread.draw(chat(items, { state: "needs", seen: false }), "Kee");
   expect(all(".figure")).toEqual(figures);
   expect(figures[1].dataset.state).toBe("needs_you");
 });

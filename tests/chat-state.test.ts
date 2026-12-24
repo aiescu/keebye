@@ -7,7 +7,7 @@ const you = (seq: number, seconds = 0): You => ({ seq, kind: "you", text: "Quest
 const says = (seq: number, text: string, seconds = 0, done = true): Answer => ({ seq, kind: "agent", text, at: at(seconds), done });
 const step = (seq: number, state: Step["state"] = "done"): Step => ({ seq, kind: "step", icon: "read", text: "Read settings.css", detail: null, state });
 const note = (seq: number, action: Note["action"] = null): Note => ({ seq, kind: "note", tone: "info", text: "Stopped.", action });
-const row = (more: Partial<ChatRow> = {}): ChatRow => ({ id: "c-1", title: "Fix the login test", project: null, works: "claude", access: "read", state: "resting", line: "", updatedAt: at(0), keepGoing: false, retryAt: null, ...more });
+const row = (more: Partial<ChatRow> = {}): ChatRow => ({ id: "c-1", title: "Fix the login test", project: null, works: "claude", access: "read", state: "resting", line: "", updatedAt: at(0), keepGoing: false, retryAt: null, seen: true, change: 0, ...more });
 
 test("an item that comes again takes the place it had, whatever it was, and a new one goes where its number says", () => {
   const before: ChatItem[] = [you(1), step(2, "running")];
@@ -66,15 +66,22 @@ test("the work is told in one line: how long, and how many steps", () => {
   expect(worked(turns([you(1), says(2, "First."), says(3, "It", 40, false)], true)[0])).toBe("On the way");
 });
 
-test("the figure stands as the chat does", () => {
-  expect((["resting", "working", "ready", "needs", "limit"] as const).map(stands)).toEqual(["resting", "working", "ready", "needs_you", "waiting"]);
-});
-
 test("a chat has a row in the list, with one line without marks", () => {
-  expect(chatRun(row({ state: "needs", line: "**Which** of the `two`?", project: { id: "p1", name: "keebye", path: "/x" } }))).toEqual({
+  expect(chatRun(row({ state: "needs", seen: false, line: "**Which** of the `two`?", project: { id: "p1", name: "keebye", path: "/x" } }))).toEqual({
     key: "chat:c-1", kind: "chat", id: "c-1", name: "Fix the login test", project: "keebye", agent: "claude", state: "needs_you", line: "Which of the two?",
   });
   expect(chatRun(row({ title: " " })).name).toBe("New chat");
+});
+
+test("a chat needs the person until they have seen it, and one that goes on by itself never does", () => {
+  const how = (state: ChatRow["state"], more: Partial<ChatRow> = {}) => [false, true].map(seen => stands(row({ state, seen, ...more })));
+  expect(how("needs")).toEqual(["needs_you", "resting"]);
+  // It stands still until somebody decides.
+  expect(how("limit")).toEqual(["needs_you", "resting"]);
+  expect(how("limit", { keepGoing: true, retryAt: at(60) })).toEqual(["waiting", "waiting"]);
+  expect(how("ready")).toEqual(["ready", "resting"]);
+  expect(how("working")).toEqual(["working", "working"]);
+  expect(how("resting")).toEqual(["resting", "resting"]);
 });
 
 test("only the question itself is answered by Keebye", () => {

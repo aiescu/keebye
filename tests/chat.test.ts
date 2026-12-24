@@ -524,6 +524,8 @@ test("a turn that ends in a chat that is not in front is not taken for seen", as
 test("the answer has been seen after a moment, but not behind another window", async () => {
   const chat = await working();
   const count = calls("agent_chat").length, front = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  await settle(50);
   app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "Done.", done: true }], { state: "ready" });
   await settle(10_000);
   expect(calls("agent_chat")).toHaveLength(count);
@@ -531,8 +533,48 @@ test("the answer has been seen after a moment, but not behind another window", a
   front.mockReturnValue(true);
   window.dispatchEvent(new Event("focus"));
   await settle(5000);
-  expect(calls("agent_chat")).toHaveLength(count + 1);
+  expect(calls("agent_chat").slice(count)).toEqual([{ id: chat.id, seen: true }]);
   expect($(".turn .figure").dataset.state).toBe("resting");
+});
+
+for (const [what, state] of [["a question", "needs"], ["a limit", "limit"]] as const) test(`${what} needs the person until they have come back to it`, async () => {
+  const chat = await working(), front = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  await settle(50);
+  const count = calls("agent_chat").length;
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "Which one?", done: true }], { state, line: "Which one?" });
+  await settle(10_000);
+  expect([calls("agent_chat").length, $("#term-needs").textContent]).toEqual([count, "1 needs you"]);
+  front.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  await settle(20_000);
+  expect(calls("agent_chat").slice(count)).toEqual([{ id: chat.id, seen: true }]);
+  expect($("#term-needs").hidden).toBe(true);
+});
+
+test("a chat that is opened needs the person no more, and What needs me? agrees", async () => {
+  for (const title of ["One", "Two"]) app.kee.add([{ kind: "you", text: "Hello" }, { kind: "agent", text: "Which one?", done: true }], { title, state: "needs", line: "Which one?" });
+  await start();
+  expect($("#term-needs").textContent).toBe("2 need you");
+  await click(named("One. Needs you. Which one?") ?? all(".run[data-kind=chat]")[1]);
+  await settle(50);
+  expect(calls("agent_chat")).toEqual([{ id: "c-1", seen: true }]);
+  expect($("#term-needs").textContent).toBe("1 needs you");
+  await click("#chat-new");
+  await click(named("What needs me?"));
+  expect(all(".report-line").map(one => one.textContent)).toEqual(["Two needs you: Which one?"]);
+});
+
+test("reading a chat again behind another window does not say that somebody has seen it", async () => {
+  const chat = await working();
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  window.dispatchEvent(new Event("blur"));
+  await settle(50);
+  // The step with the number 3 never arrived.
+  app.kee.does(chat.id, [{ seq: 4, kind: "agent", text: "Which one?", done: true }], { state: "needs" });
+  await settle(10_000);
+  expect(calls("agent_chat").pop()).toEqual({ id: chat.id, seen: false });
+  expect($("#term-needs").textContent).toBe("1 needs you");
 });
 
 test("the app knows which chat is in front, so it sends no notice about it", async () => {
