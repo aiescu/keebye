@@ -79,7 +79,7 @@ test("the scenes on Home get their look: a part is unseen until its beat, and no
   expect(css.replace(moving, "")).not.toMatch(/animation|transition/);
 });
 test("the stage on Home gets higher where its two halves stand one below the other", () => {
-  const css = read("features.css"), narrow = /@container features \(max-width: 440px\) \{\n([^]*?)\n\}/.exec(css)?.[1] ?? "";
+  const css = read("features.css"), narrow = /@media \(max-width: 546px\) \{\n([^]*?)\n\}/.exec(css)?.[1] ?? "";
   const height = (part: string) => Number(/grid-template(?:-rows)?: (\d+)px/.exec(rule(part, ".feature {"))?.[1]);
   expect(rule(narrow, ".fs-beside {")).toMatch(/grid-template: auto [\w ]+ \/ minmax\(0, \d+px\)/);
   expect(height(narrow)).toBeGreaterThan(height(css) + 40);

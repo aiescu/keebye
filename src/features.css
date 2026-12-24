@@ -1,6 +1,5 @@
 /* What else Keebye does, on Home (features.ts): a list, and beside it a stage with
    one line and one button below. */
-.features { container: features / inline-size; }
 .features-card { display: grid; grid-template-columns: 196px minmax(0, 1fr); border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--card); overflow: hidden; }
 .feature-list { display: grid; grid-auto-rows: 1fr; gap: 2px; padding: 8px; }
 .feature-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 33px; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 550; line-height: 1.3; text-align: start; white-space: normal; }
@@ -13,7 +12,8 @@
 .feature > button { margin-right: 4px; }
 
 /* --- The stage --------------------------------------------------------------- */
-.feature-stage { container: stage / inline-size; grid-column: 1 / -1; position: relative; display: grid; align-items: center; justify-items: center; height: 100%; padding: 0 16px; border-radius: 10px; background: var(--window); overflow: hidden; font-size: 12.5px; line-height: 1.45; pointer-events: none; user-select: none; }
+/* A scene is as wide as beside the open sidebar (settings.css), so folding that breaks none of its lines. */
+.feature-stage { container: stage / inline-size; grid-column: 1 / -1; position: relative; display: grid; align-items: center; justify-items: center; height: 100%; padding: 0 calc(16px + var(--spare, 0px) / 2); border-radius: 10px; background: var(--window); overflow: hidden; font-size: 12.5px; line-height: 1.45; pointer-events: none; user-select: none; }
 .feature-stage :is(p, pre) { margin: 0; }
 .feature-stage .app-icon { width: 16px; height: 16px; }
 
@@ -101,13 +101,14 @@
 .fs-pane pre i { color: var(--success); font-style: normal; }
 
 /* --- Narrow window ------------------------------------------------------------ */
-@container features (max-width: 620px) {
+/* The window says how the list stands, because the page changes its width while the sidebar folds. */
+@media (max-width: 880px) {
   .features-card { grid-template-columns: minmax(0, 1fr); }
-  .feature-list { display: flex; flex-wrap: wrap; padding: 8px 8px 0; }
+  .feature-list { display: flex; flex-wrap: wrap; padding: 8px calc(8px + var(--spare, 0px)) 0 8px; }
   .feature { padding: 8px 8px 0; }
 }
 /* Here the app stands below the keys and not beside them. The stage has one height for all scenes, so the page stays still. */
-@container features (max-width: 440px) {
+@media (max-width: 546px) {
   .feature { grid-template-rows: 192px minmax(68px, auto); }
   .fs-beside { grid-template: auto 36px auto / minmax(0, 312px); align-content: center; row-gap: 2px; }
   .fs-hands { grid-area: 1 / 1; }

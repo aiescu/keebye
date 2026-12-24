@@ -114,12 +114,18 @@ test("the texts of Home keep their lines while the sidebar folds, so nothing und
   const less = px(".sidebar", "width") + 2 * px(".page", "--gutter") + 2 + 16;
   expect(lines()).toContain(`#panel-home { --spare: max(0px, 100cqw - 100vw + ${less}px); }`);
   // A dictation, the line under the coding task, the first steps and the figures of today.
-  for (const text of [".recent-text", ".talk-copy", ".first-steps li > div", ".today-stats", ".today-note"]) expect(keeps()).toContain(text);
+  for (const text of [".recent-text", ".first-steps li > div", ".today-stats", ".today-note", ".feature > p"]) expect(keeps()).toContain(text);
   // The blue banner is none of them. It looks as it always did.
   expect(lines()).not.toMatch(/home-head|ready-|home-greeting|home-speech/);
 });
-test("the pass in Account keeps its parts while the sidebar folds", () => {
-  expect(readFileSync("src/account.css", "utf8")).not.toContain("data-collapsed");
+test("the scenes on Home and the pass in Account keep their arrangement while the sidebar folds", () => {
+  const features = readFileSync("src/features.css", "utf8"), account = readFileSync("src/account.css", "utf8");
+  // The stage grows on both sides of a scene, which keeps its width and so its lines.
+  expect(/\n\.feature-stage \{([^}]*)/.exec(features)![1]).toContain("padding: 0 calc(16px + var(--spare, 0px) / 2)");
+  // The list stands beside or above the stage by the window, which stays the same, and above it no name goes to another row.
+  expect(features).not.toContain("@container features");
+  expect(/@media \(max-width: 880px\) \{\n([^]*?)\n\}/.exec(features)![1]).toContain("padding: 8px calc(8px + var(--spare, 0px)) 0 8px");
+  expect(account).not.toContain("data-collapsed");
 });
 test("the other pages keep their lines too, and the chips of the languages stay on theirs", () => {
   // These columns end at 880px. A page that has more room than that has nothing to spare.
