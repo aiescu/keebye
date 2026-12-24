@@ -30,7 +30,7 @@ import { needing, overview, terminalRun, type News, type Run, type RunState } fr
 import { wireAccount } from "./room-account";
 import { TaskPane } from "./task-pane";
 import { createTasks, DRAFT, type Job } from "./tasks";
-import { enter, leave as goBack, stay } from "./stage";
+import { enter, FRONT, leave as goBack, stay } from "./stage";
 import { wireVoiceLine } from "./voice-line";
 
 const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
@@ -38,8 +38,6 @@ const READER = "keebye.terminals.screen-reader", TOLD = "keebye.terminals.told";
 const VIEW = "keebye.terminals.view";
 /** The tasks that have a pane, and the finished ones whose pane was closed. */
 const OPEN = "keebye.factory.tasks", SEEN = "keebye.factory.seen";
-/** What was in front: "panes", "kee" for the first page, or the ID of a chat. */
-const FRONT = "keebye.factory.front";
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* Asked again next time. */ } };
 const recall = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 

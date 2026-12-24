@@ -134,12 +134,16 @@ test("the Factory opens from here as from the sidebar, and a failure is said", a
   expect(report).toHaveBeenCalledWith("Could not open the Factory. Try again.");
 });
 
-test("a button that opens the Factory promises no more than that window", () => {
-  // The window comes up as it was left. Whoever left terminals in front there does not see Kee first.
+test("a button that opens the Factory leads to what it names, whatever was in front there last", async () => {
+  features.wireFeatures(report);
   const buttons = [...document.querySelectorAll<HTMLElement>("#features [data-open-factory]")];
-  expect(buttons.map(button => button.textContent)).toEqual(["Open the Factory", "Open the Factory"]);
-  expect(buttons[0].dataset.hover).toContain("New chat");
-  expect(readFileSync("terminals.html", "utf8")).toMatch(/id="chat-new"[^]*?>New chat</);
+  expect(buttons.map(button => button.textContent)).toEqual(["Open Kee", "Open the terminals"]);
+  for (const [i, front, last] of [[0, "kee", "panes"], [1, "panes", "c-1"]] as const) {
+    localStorage.setItem("keebye.factory.front", last);
+    buttons[i].click();
+    await settle();
+    expect(localStorage.getItem("keebye.factory.front")).toBe(front);
+  }
 });
 
 test("the buttons for names and texts lead to the field where one begins", () => {

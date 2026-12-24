@@ -268,7 +268,7 @@ export function wireFeatures(reportError: (message: string) => void): void {
     });
   }
   for (const button of all("#features [data-open-factory]")) {
-    button.addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the Factory. Try again.")); });
+    button.addEventListener("click", () => { void giveWay(button.dataset.openFactory).catch(() => reportError("Could not open the Factory. Try again.")); });
   }
 
   document.addEventListener("visibilitychange", look);
