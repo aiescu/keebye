@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,8 @@ struct Stage {
     installed: Mutex<Vec<Works>>,
     front: Mutex<Option<String>>,
     told: Mutex<Vec<(Instant, Row, Vec<Item>)>>,
+    /// The database is not open yet.
+    closed: AtomicBool,
     /// Moves only while a chat waits, and not beyond `stop`.
     clock: AtomicI64,
     stop: AtomicI64,
@@ -66,7 +68,8 @@ impl Around for Seen {
     }
 
     fn db(&self) -> Option<Arc<Db>> {
-        Some(self.0.db.clone())
+        let closed = self.0.closed.load(Ordering::SeqCst);
+        (!closed).then(|| self.0.db.clone())
     }
 
     fn program(&self, works: Works) -> Option<Program> {
@@ -129,6 +132,7 @@ impl Stage {
             installed: Mutex::new(vec![Works::Claude, Works::Codex]),
             front: Mutex::default(),
             told: Mutex::default(),
+            closed: AtomicBool::new(false),
             clock: AtomicI64::new(RESET - 3_600),
             stop: AtomicI64::new(0),
             root,
@@ -593,6 +597,19 @@ fn an_answer_is_new_until_the_person_sees_it() {
     *stage.front.lock().unwrap() = Some(id.clone());
     desk.send(again(&id, &stage, "More")).unwrap();
     assert_eq!(settled(&desk, &id).state, State::Resting);
+}
+
+#[test]
+fn chats_come_as_soon_as_the_database_is_open() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    let id = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &id);
+    stage.closed.store(true, Ordering::SeqCst);
+    let later = stage.desk();
+    assert!(later.rows().unwrap().is_empty());
+    stage.closed.store(false, Ordering::SeqCst);
+    assert_eq!(later.rows().unwrap().len(), 1);
 }
 
 #[test]

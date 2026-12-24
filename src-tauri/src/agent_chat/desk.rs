@@ -100,6 +100,8 @@ pub(super) struct Desk {
 #[derive(Default)]
 pub(super) struct Inner {
     owner: Option<Account>,
+    /// What the database has of them is here. It opens a moment after the app.
+    loaded: bool,
     /// The latest first.
     chats: Vec<Chat>,
     own: OwnAgent,
@@ -277,18 +279,24 @@ impl Desk {
 
     /// Makes sure that the chats here belong to `who`.
     pub fn follow(&self, who: Option<&Account>) {
-        {
+        let same = {
             let mut inner = self.inner();
-            match (who, &inner.owner) {
-                (None, None) => return,
-                (Some(who), Some(_)) if inner.belongs_to(who) => {
-                    inner.owner = Some(who.clone());
-                    return;
-                }
-                _ => {}
+            let same = match who {
+                Some(who) => inner.belongs_to(who),
+                None => inner.owner.is_none(),
+            };
+            if same {
+                inner.owner = who.cloned();
             }
-        }
+            if same && (inner.loaded || who.is_none()) {
+                return;
+            }
+            same
+        };
         let db = self.around.db();
+        if same && db.is_none() {
+            return;
+        }
         let renamed = who.is_some_and(|who| self.rename_owner(who, db.as_deref()));
         if !renamed {
             self.leave(Cut::SignedOut);
@@ -326,6 +334,7 @@ impl Desk {
                 return;
             }
             inner.owner = Some(who.clone());
+            inner.loaded = db.is_some();
             inner.own = own.unwrap_or_default();
             let name = inner.name();
             for mut head in kept.unwrap_or_default() {
