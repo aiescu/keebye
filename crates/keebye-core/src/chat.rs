@@ -69,6 +69,8 @@ pub enum Tone {
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     SignIn,
+    /// The page of the program's maker about updating it.
+    Update,
     Retry,
     KeepGoing,
     OtherAgent,

@@ -44,6 +44,7 @@ Your own settings, rules and connected services for these agents do not count in
 ## When it cannot go on
 
 - **Signed out.** If Claude Code or Codex asks for a sign-in, the chat says so. **Sign in** opens it in a terminal, where you sign in. Keebye never sees that login. **Back to the chat**, over that terminal, leads back. Then choose **Try again**.
+- **Too old.** If Claude Code or Codex does not know what Keebye asks it for, the chat says so and leads you to its maker's page about updates. Update it, then choose **Try again**.
 - **Usage limit.** The chat says when the limit resets, if the agent named a time. **Keep going after the reset** lets Keebye wait and go on by itself. It is off until you choose it, Keebye has to stay open, and it gives up when the limit comes back three times in a row with nothing done in between. **Continue with Codex** or **Continue with Claude Code** hands your last message to the other one, together with what was said in the chat. That goes to its provider then. Keebye never switches between accounts.
 - **After a restart.** If you quit Keebye or sign out while Kee works, the work ends there. The chat says so and offers **Try again**. Nothing starts by itself.
 

@@ -99,10 +99,14 @@ pub fn after(log: &mut Log, end: &End, next: Option<Next>, who: Who, now: &Momen
             &format!("{agent} could not open this conversation again."),
             Some(Action::Retry),
         ),
-        End::TooOld => problem(
-            &format!("This {agent} is too old for Keebye. Update it, then try again."),
-            Some(Action::Retry),
-        ),
+        End::TooOld => {
+            let line = format!("{agent} needs an update");
+            let text = format!("This {agent} is too old for Keebye.");
+            problem(&text, Some(Action::Update));
+            let then = "When you have updated it, try again.";
+            log.note(Tone::Info, then, Some(Action::Retry));
+            return Standing::new(State::Needs, &line);
+        }
         End::Failed(None) => problem(
             &format!("{agent} stopped before it finished."),
             Some(Action::Retry),
@@ -366,9 +370,9 @@ mod tests {
             ),
             (
                 End::TooOld,
-                "Did not finish",
-                "This Claude Code is too old for Keebye. Update it, then try again.",
-                &[Action::Retry],
+                "Claude Code needs an update",
+                "This Claude Code is too old for Keebye.",
+                &[Action::Update, Action::Retry],
             ),
             (
                 End::Failed(None),
