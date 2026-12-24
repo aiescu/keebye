@@ -3430,6 +3430,7 @@ fn try_spawn_tap(
     let armed_auth = Arc::clone(auth_ok);
     let admission = Arc::clone(admission);
     let armed_admission = Arc::clone(&admission);
+    let note_admission = Arc::clone(&admission);
     // Whether the hotkey should be *captured* at all. The tap consults this
     // between gestures and passes the key through to the focused app when it is
     // closed, so a disabled or unentitled Keebye never sits on the user's key —
@@ -3515,13 +3516,18 @@ fn try_spawn_tap(
     // What the tap noticed besides commands goes to the gate, which the
     // recorder reads when the recording ends: a hotkey used as a modifier
     // makes a recording that gave nothing say nothing, and the press that
-    // ends a tap recording marks where its key click begins.
+    // ends a tap recording marks where its key click begins. A refused press
+    // goes to the pill, which knows why, unless Settings asked for that key.
     let note_app = app.clone();
     let on_note = move |note| {
         if let Some(state) = note_app.try_state::<AppState>() {
             match note {
                 Note::Chord => state.mic_gate.chord(),
                 Note::StopPress => state.mic_gate.stop_pressed(audio::clock_ms()),
+                Note::Refused if note_admission.gesture_claimed(false) => {
+                    let _ = note_app.emit_to(crate::windows::PILL, "press-refused", ());
+                }
+                Note::Refused => {}
             }
         }
     };
