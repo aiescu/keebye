@@ -315,6 +315,10 @@ test("signed out the page leads to what is still here and to help, and to nothin
   expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(false);
   account.fail("offline"); await settle();
   expect(el("account-away").hidden).toBe(false);
+  // Another try that fails leaves in sight what already stands there.
+  el("panel-account").removeAttribute("data-waiting");
+  account.fail("offline");
+  expect("waiting" in el("panel-account").dataset).toBe(false);
   expect([text("account-away-title"), text("away-trouble")]).toEqual(["Until your account can be read", "Still no answer?"]);
   expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
 });

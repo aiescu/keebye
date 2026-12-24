@@ -353,8 +353,9 @@ export function createAccount(report: (message: string) => void, reload: () => v
       for (const id of ["account-name", "account-email", "account-when", "account-more"]) line(id, "");
       silence();
       askToLeave(false);
+      if (byId("account-away").hidden) wait(true);
       away(true, "Until your account can be read", "Still no answer?");
-      wait(true); countShown();
+      countShown();
       for (const id of ["account-month", "account-computer", "account-words", "account-billing", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
