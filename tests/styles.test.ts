@@ -93,9 +93,9 @@ test("a Windows contrast theme keeps the icons, the switches and what is chosen"
   expect(rule(contrast("icons.css"), ".glyph {")).toContain("background-color: CanvasText");
   expect(rule(contrast("settings.css"), "input.switch::after {")).toContain("background: CanvasText");
   expect(rule(contrast("onboarding.css"), ".ob-switch span::after {")).toContain("background: CanvasText");
-  // The K of the mark is white, and so can the page be. The pill at rest is nothing but its microphone.
+  // The K of the mark is white, and so can the page be.
   expect(rule(contrast("theme.css"), ".brand::before {")).toContain("background: CanvasText");
-  expect(contrast("pill.css")).toMatch(/\.mic[^{]*\{\s*forced-color-adjust: none;\s*background: CanvasText/);
+  expect(contrast("pill.css")).toMatch(/\.dot[^{]*\{\s*forced-color-adjust: none;\s*background: CanvasText/);
   const chosen = {
     "settings.css": ['[aria-selected="true"]', '[aria-current="true"]', '[aria-pressed="true"]', "#hotkey-group label:has(:checked)"],
     "factory.css": [".draft-modes input:checked + span"],
@@ -199,4 +199,20 @@ test("the buttons at the top of Home have the round ends of every other button",
 test("in a narrow window no wave lies behind the controls at the top of Home", () => {
   const css = read("settings.css");
   expect(rule(css.slice(css.indexOf("@media (max-width: 700px)")), ".home-head::before")).toContain("display: none");
+});
+test("the pill rises from below, sinks again and is not there in between", () => {
+  const css = read("pill.css");
+  const block = (text: string, selector: string) => text.split(`${selector} {`)[1]?.split("}")[0] ?? "";
+  const away = block(css, "\n.pill");
+  expect(away).toContain("visibility: hidden");
+  expect(away).toContain("opacity: 0");
+  expect(away).toMatch(/translate\(-50%, calc\(-50% \+ \d+px\)\)/);
+  const there = block(css, "\n.pill.visible");
+  expect(there).toContain("translate(-50%, -50%)");
+  expect(there).toMatch(/transition:[^;]*transform 260ms cubic-bezier\(/);
+  // Nothing keeps turning on a pill that is away.
+  expect(block(css, "\n.pill:not(.visible) .dot")).toContain("animation-play-state: paused");
+  // Whoever asked for less motion sees it fade in its place.
+  const calm = css.split("@media (prefers-reduced-motion: reduce) {")[1];
+  expect(block(calm, ".pill, .pill.visible")).toMatch(/transform: translate\(-50%, -50%\);\s*transition: opacity \d+ms[^;]*, visibility \d+ms !important/);
 });

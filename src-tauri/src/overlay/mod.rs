@@ -1,10 +1,10 @@
 //! Non-activating floating pill overlay.
 //!
-//! A small transparent, borderless window (560x108) holding the status pill,
-//! pinned near the bottom-center of the primary screen. The window is wider
-//! than the pill usually is: while recording the pill grows to show the last
-//! words heard, and the click-through window around it is invisible. Its one non-negotiable property is that
-//! it **never** steals focus from the app the user is dictating into:
+//! A small transparent, borderless window (560x108) for the status pill, near
+//! the bottom-center of the primary screen. It is empty until there is
+//! something to say. Then the pill rises into the middle of it from below, and
+//! it can grow to show the last words heard. Its one non-negotiable property is
+//! that it **never** steals focus from the app the user is dictating into:
 //!
 //! - **macOS** ([`macos`]): an `NSPanel` (via `tauri-nspanel`) with a
 //!   `nonactivating` style mask.
@@ -12,9 +12,10 @@
 //!   `focusable(false)` (tao maps this to `WS_EX_NOACTIVATE`) + always-on-top +
 //!   transparent + skip-taskbar + click-through.
 //!
-//! Both create the pill hidden-but-present at launch; the pill's own JS drives
-//! show/hide via CSS fades reacting to `pill-state` / `audio-level` events (see
-//! `src/pill.ts`), so there is no launch flash and no per-state Rust IPC.
+//! Both create the window at launch, empty and out of the way of every click.
+//! The pill's own JS brings the pill and takes it away, reacting to `pill-state`
+//! and the other events (see `src/pill.ts`), so there is no launch flash and no
+//! per-state Rust IPC.
 
 use tauri::AppHandle;
 
@@ -108,6 +109,16 @@ fn place(origin: (f64, f64), screen: (f64, f64), reserved: f64) -> (f64, f64) {
 mod tests {
     use super::*;
 
+    const PILL: &str = include_str!("../../../src/pill.css");
+
+    /// The number after `before` in the rule of the pill itself.
+    fn css(before: &str) -> f64 {
+        let (_, rule) = PILL.split_once("\n.pill {").expect("its rule");
+        let (_, rest) = rule.split_once(before).expect(before);
+        let end = rest.find("px").expect("a length");
+        rest[..end].parse().expect("a number")
+    }
+
     #[test]
     fn the_pill_stands_in_the_middle_of_its_window() {
         // Where `notices::place` expects it: 982 - 96 - 22 = 864.
@@ -116,5 +127,13 @@ mod tests {
         // On another display, over a taskbar taller than the usual gap.
         let (x, y) = place((-1920.0, -200.0), (1920.0, 1080.0), 120.0);
         assert_eq!((x, y + WINDOW_HEIGHT / 2.0), (-1240.0, 730.0));
+    }
+
+    #[test]
+    fn the_window_has_room_for_the_way_up() {
+        assert!(PILL.contains(&format!("window of {PILL_WIDTH} × {WINDOW_HEIGHT}")));
+        // From the middle to the lowest pixel of the pill and its shadow.
+        let lowest = css("calc(-50% + ") + css("\n  height: ") / 2.0 + 7.0;
+        assert!(lowest <= WINDOW_HEIGHT / 2.0, "{lowest}");
     }
 }

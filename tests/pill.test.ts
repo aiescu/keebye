@@ -72,11 +72,13 @@ test.each(['signed_out', 'permissions', 'disabled', 'shortcut'])(
   },
 );
 
-test('a secure input pause has a readable resting label and hides active previews', async () => {
+test('secure input is explained when it is in the way and hides active previews', async () => {
   await boot();
   const secure = { payload: { available: false, reason: 'secure_input' } };
   events['dictation-availability'](secure);
-  expect(document.querySelector('.label')?.textContent).toMatch(/secure input/i);
+  expect(shown()).toBe(false);
+  events['press-refused']({ payload: null });
+  expect(label()).toMatch(/secure input/i);
   events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
   events['pill-state']({ payload: 'recording' });
   events['live-preview']({ payload: { text: 'Before pause' } });
@@ -120,6 +122,7 @@ test('a preview arriving outside a recording is dropped, and an empty one clears
 
 const pill = () => document.getElementById('pill') as HTMLElement;
 const label = () => pill().querySelector('.label')?.textContent;
+const shown = () => pill().classList.contains('visible');
 const state = (payload: unknown) => events['pill-state']({ payload });
 const announcement = () => document.getElementById('pill-status')!;
 
@@ -190,8 +193,8 @@ test('a recording snapshot restores the caption across a temporary warning and r
   await vi.advanceTimersByTimeAsync(3000);
   expect(label()).toBe('Task for review 0:03');
   state({ state: 'idle' });
-  expect(label()).toBe('');
-  expect(announcement().textContent).toBe('Ready to dictate');
+  expect(shown()).toBe(false);
+  expect(announcement().textContent).toBe('');
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -290,19 +293,18 @@ test('a slow microphone says it is connecting until sound can be recorded', asyn
   expect(label()).toBe('Listening 0:00');
   state('idle');
   events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
-  expect(label()).toBe('');
+  expect(shown()).toBe(false);
 });
 
-test('a microphone that cannot connect gives its reason and then rests', async () => {
+test('a microphone that cannot connect gives its reason and then goes', async () => {
   await boot();
   state({ state: 'connecting' });
   events['session-error']({ payload: { message: 'The microphone is still connecting. Wait a moment and try again.' } });
   state('idle');
   expect(label()).toBe('The microphone is still connecting. Wait a moment and try again.');
   await vi.advanceTimersByTimeAsync(4000);
-  expect(label()).toBe('');
-  expect(pill().dataset.rest).toBe('mic');
-  expect(announcement().textContent).toBe('Ready to dictate');
+  expect(shown()).toBe(false);
+  expect(announcement().textContent).toBe('');
 });
 
 test('an audio sample catches up a delayed clock without creating a second timer', async () => {
@@ -360,9 +362,7 @@ test('pipeline listener recovery reconciles a recording that ended during discon
   expect(label()).toContain('status unavailable');
   connected = true;
   await vi.advanceTimersByTimeAsync(1000);
-  expect(pill().dataset.state).toBe('idle');
-  expect(pill().dataset.rest).toBe('mic');
-  expect(label()).toBe('');
+  expect(shown()).toBe(false);
 });
 
 const meter = () => [...document.querySelectorAll<HTMLElement>('.bars span')].map(
@@ -403,7 +403,7 @@ test('a late sample or interrupted input cannot leave a previous recording on th
   expect(meter()).toEqual(blank);
 });
 
-test.each(['updating', 'transcribing'])('a snapshot-only %s state clears when availability returns', async (phase) => {
+test.each(['updating', 'transcribing'])('a snapshot-only %s state is known and clears when availability returns', async (phase) => {
   let current = 'idle';
   ipc.invoke.mockImplementation(async (cmd) => {
     if (cmd === 'pipeline_snapshot') return { state: current };
@@ -414,20 +414,25 @@ test.each(['updating', 'transcribing'])('a snapshot-only %s state clears when av
   current = phase;
   events['dictation-availability']({ payload: { available: false, reason: 'busy' } });
   await settle();
-  expect(pill().dataset.state).toBe(phase);
+  // An update is only said to a person who wants to dictate meanwhile.
+  expect(shown()).toBe(phase === 'transcribing');
+  events['press-refused']({ payload: null });
+  expect(label()).toBe(phase === 'transcribing' ? 'Transcribing…' : 'Installing update…');
+  await vi.advanceTimersByTimeAsync(3000);
   // The updater never sends a pill-state event. The session worker may also
   // have sent idle just before releasing its busy reservation.
   current = 'idle';
   events['dictation-availability']({ payload: { available: true, reason: 'ready' } });
   await settle();
-  expect(pill().dataset.state).toBe('idle');
-  expect(pill().dataset.rest).toBe('mic');
+  expect(shown()).toBe(false);
+  events['press-refused']({ payload: null });
+  expect(shown()).toBe(false);
 });
 
 test('status changes are announced once, without the running clock or dictated words', async () => {
   await boot();
   const status = document.querySelector('[role="status"]') as HTMLElement;
-  expect(status?.textContent).toBe('Ready to dictate');
+  expect(status?.textContent).toBe('');
   state('recording');
   expect(status.textContent).toBe('Listening. Press Escape to cancel.');
   const announcement = status.firstChild;
@@ -445,7 +450,7 @@ test('status changes are announced once, without the running clock or dictated w
   events['inject-fallback']({ payload: { rest: true } });
   expect(status.textContent).toBe('The rest is on clipboard. Paste manually.');
   await vi.advanceTimersByTimeAsync(3000);
-  expect(status.textContent).toBe('Dictation is busy');
+  expect(status.textContent).toBe('');
 });
 
 test('the widget gives a warning near the five-minute recording limit', async () => {
@@ -469,7 +474,7 @@ test('a dropped meter or preview registration recovers without blocking the stat
     return () => {};
   });
   await boot();
-  expect(pill().dataset.rest).toBe('mic');
+  expect(shown()).toBe(false);
   state('recording');
   await vi.advanceTimersByTimeAsync(500);
   expect(meterAttempts).toBe(2);
@@ -500,10 +505,10 @@ test('one minute of parallel download progress updates the pill without rechecki
   speech = { ...speech, status: 'ready', pct: 100 };
   events['model-download-done']({ payload: speech });
   await settle();
-  expect(pill().dataset.rest).toBe('mic');
+  expect(shown()).toBe(false);
 });
 
-test('only the effective download updates a resting label and it cannot cover a recording', async () => {
+test('only the effective download is on the screen and it cannot cover a recording', async () => {
   let speech = { model: 'canary', status: 'downloading', pct: 19 };
   ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? speech
     : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: true, reason: 'ready' });
@@ -511,6 +516,7 @@ test('only the effective download updates a resting label and it cannot cover a 
   state('recording');
   events['model-progress']({ payload: { model: 'canary', pct: 22 } });
   expect(label()).toBe('Listening 0:00');
+  expect(pill().dataset.rest).toBeUndefined();
   state('idle');
   expect(label()).toContain('22%');
   speech = { ...speech, model: 'parakeet_int8', pct: 7 };
@@ -560,7 +566,7 @@ test('model setup completing during listener registration cannot leave a stale p
   ready = true;
   connect();
   await settle();
-  expect(pill().dataset.rest).toBe('mic');
+  expect(shown()).toBe(false);
 });
 
 test('the model is pending rather than failed until the first status query returns', async () => {
@@ -572,13 +578,15 @@ test('the model is pending rather than failed until the first status query retur
     return { available: true, reason: 'ready' };
   });
   await boot();
+  expect(shown()).toBe(false);
+  events['press-refused']({ payload: null });
   expect(label()).toContain('Checking');
   state('recording');
   finish({ status: 'ready' });
   await settle();
   expect(label()).toBe('Listening 0:00');
   state('idle');
-  expect(pill().dataset.rest).toBe('mic');
+  expect(shown()).toBe(false);
 });
 
 test('a blocked translation needs configuration, not another model download', async () => {
@@ -589,17 +597,17 @@ test('a blocked translation needs configuration, not another model download', as
     return { available: true, reason: 'ready' };
   });
   await boot();
-  expect(label()).toContain('Settings → Speech');
+  expect(await answer()).toContain('Settings → Speech');
   expect(label()).not.toContain('download');
   reason = 'damaged';
   events['model-status']({ payload: null });
   await settle();
-  expect(label()).toContain('Repair');
+  expect(await answer()).toContain('Repair');
   expect(label()).toContain('Settings → Speech');
   reason = 'missing';
   events['auth-state-changed']({ payload: null });
   await settle();
-  expect(label()).toContain('download');
+  expect(await answer()).toContain('download');
 });
 
 test('blocked cloud access calls for a local choice and clears on engine change', async () => {
@@ -610,33 +618,40 @@ test('blocked cloud access calls for a local choice and clears on engine change'
     return { available: true, reason: 'ready' };
   });
   await boot();
-  expect(label()).toContain('Choose an on-device engine');
+  expect(await answer()).toContain('Choose an on-device engine');
   expect(label()).not.toContain('download');
   speech = { model: 'parakeet_int8', status: 'error' };
   events['settings-changed']({ payload: null });
   await settle();
-  expect(label()).toContain('download');
+  expect(await answer()).toContain('download');
   speech = { model: 'cloud', status: 'ready' };
   events['auth-state-changed']({ payload: null });
   await settle();
-  expect(pill().dataset.rest).toBe('mic');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(shown()).toBe(false);
 });
 
 test('a long failure stays long enough to read, and a short one does not linger', async () => {
   await boot();
-  const label = () => document.querySelector('.label')?.textContent;
   const reason = 'Keebye couldn’t verify the same terminal session and command access. No key was pressed. Keep one terminal tab open and try again.';
   events['inject-refused']({ payload: { reason } });
   await vi.advanceTimersByTimeAsync(5000);
   expect(label()).toContain(reason);
+  expect(shown()).toBe(true);
   await vi.advanceTimersByTimeAsync(5000);
-  expect(label()).not.toContain(reason);
+  expect(shown()).toBe(false);
   events['inject-refused']({ payload: { reason: 'Try again.' } });
+  expect(label()).toContain('Try again.');
   await vi.advanceTimersByTimeAsync(2700);
-  expect(label()).not.toContain('Try again.');
+  expect(shown()).toBe(false);
 });
 
-const shown = () => pill().classList.contains('visible');
+/** What a key press is told now, once any earlier answer is gone. */
+async function answer() {
+  await vi.advanceTimersByTimeAsync(10_000);
+  events['press-refused']({ payload: null });
+  return label();
+}
 const available = (reason: string) => events['dictation-availability']({ payload: { available: reason === 'ready', reason } });
 
 test.each([
@@ -685,7 +700,7 @@ test('when dictation stops working the pill says so once, if it lasts', async ()
   await vi.advanceTimersByTimeAsync(1000);
   available('ready');
   await vi.advanceTimersByTimeAsync(5000);
-  expect(pill().dataset.mode).toBe('status');
+  expect(shown()).toBe(false);
   // Access was taken away. No key press reaches Keebye any more.
   available('permissions');
   await vi.advanceTimersByTimeAsync(2000);
@@ -694,7 +709,7 @@ test('when dictation stops working the pill says so once, if it lasts', async ()
   await vi.advanceTimersByTimeAsync(3000);
   available('permissions');
   await vi.advanceTimersByTimeAsync(5000);
-  expect(pill().dataset.mode).toBe('status');
+  expect(shown()).toBe(false);
   available('ready');
   // A download that failed is not simply over.
   speech = { ...speech, status: 'error' };
@@ -710,7 +725,7 @@ test.each(['permissions', 'signed_out'])('what was never set up (%s) is left to 
     : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: false, reason });
   await boot();
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(pill().dataset.mode).toBe('status');
+  expect(shown()).toBe(false);
 });
 
 test('a dictation that is cut off says why, whichever arrives first', async () => {
@@ -728,5 +743,58 @@ test('a dictation that is cut off says why, whichever arrives first', async () =
   // A password field long after a dictation is nobody's news.
   available('secure_input');
   events['secure-input-active']({ payload: { culprit: null } });
-  expect(pill().dataset.mode).toBe('status');
+  expect(shown()).toBe(false);
+});
+
+test('at rest nothing is on the screen and a screen reader hears nothing', async () => {
+  expect(shown()).toBe(false);
+  expect(announcement().textContent).toBe('');
+  await boot();
+  for (const reason of ['ready', 'busy', 'signed_out', 'disabled', 'insertion', 'ready']) {
+    available(reason);
+    await settle();
+    expect(shown(), reason).toBe(false);
+    expect(announcement().textContent, reason).toBe('');
+  }
+});
+
+test('the pill comes with the dictation, stays for the result and goes as it was', async () => {
+  await boot();
+  state({ state: 'connecting' });
+  expect(shown()).toBe(true);
+  for (const phase of ['recording', 'transcribing', 'injecting']) {
+    state(phase);
+    expect(shown(), phase).toBe(true);
+  }
+  state('idle');
+  expect(shown()).toBe(false);
+  // It sinks with its last words. An empty or another pill would flash.
+  expect(label()).toBe('Inserting…');
+  expect(pill().dataset.state).toBe('injecting');
+  expect(announcement().textContent).toBe('');
+  events['factory-sent']({ payload: { message: 'Sent to Factory' } });
+  expect(shown()).toBe(true);
+  expect(pill().dataset.state).toBe('idle');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(shown()).toBe(false);
+  expect(label()).toBe('Sent to Factory');
+  expect(pill().dataset.tone).toBe('ok');
+});
+
+test('the download that dictation waits for is on the screen until it ends', async () => {
+  let speech = { model: 'canary', status: 'downloading', pct: 19 };
+  ipc.invoke.mockImplementation(async cmd => cmd === 'effective_model_status' ? speech
+    : cmd === 'pipeline_snapshot' ? { state: 'idle' } : { available: true, reason: 'ready' });
+  await boot();
+  expect(shown()).toBe(true);
+  expect(announcement().textContent).toBe('Downloading speech model.');
+  // Signed out, the download is not what one waits for.
+  available('signed_out');
+  expect(shown()).toBe(false);
+  available('ready');
+  expect(shown()).toBe(true);
+  speech = { ...speech, status: 'ready' };
+  events['model-download-done']({ payload: speech });
+  await settle();
+  expect(shown()).toBe(false);
 });

@@ -11,6 +11,9 @@ async function settle() { for(let i=0;i<50;i++) await Promise.resolve(); }
 function deferred<T>() { let resolve!: (value:T)=>void; let reject!: (reason:unknown)=>void; const promise = new Promise<T>((a,b)=>{resolve=a;reject=b;}); return {resolve,reject,promise}; }
 beforeEach(() => { vi.resetModules(); vi.useFakeTimers(); ipc.invoke.mockReset(); ipc.close.mockReset(); events={}; ipc.listen.mockImplementation(async (name, fn)=>{events[name]=fn; return ()=>{};}); });
 afterEach(() => {vi.clearAllTimers();vi.useRealTimers();});
+const shown = () => el('pill').classList.contains('visible');
+/** What a key press is told while the pill is away. */
+function answer() { expect(shown()).toBe(false); events['press-refused']({payload:null}); return document.querySelector('.label')?.textContent; }
 async function login() {document.documentElement.innerHTML=readFileSync('login.html','utf8'); await import('../src/login'); await settle();}
 test('login opening blocks duplicate requests and waiting expires through cancellation', async () => {
   const open=deferred<void>(); ipc.invoke.mockImplementation((cmd)=>cmd==='auth_open_login'?open.promise:Promise.resolve());
@@ -36,13 +39,13 @@ test('pill queries effective model after unrelated events, reflects denial and r
   document.documentElement.innerHTML=readFileSync('pill.html','utf8');
   ipc.invoke.mockImplementation(async cmd=> cmd==='effective_model_status'?{status:'error'}:cmd==='pipeline_snapshot'?{state:'idle'}:{available:false,reason:'signed_out'});
   await import('../src/pill');await settle();
-  expect(document.querySelector('.label')?.textContent).toBe('Sign in to dictate');
+  expect(answer()).toBe('Sign in to dictate');await vi.advanceTimersByTimeAsync(3000);
   events['dictation-availability']({payload:{available:true,reason:'ready'}});
   events['model-download-done']({payload:null});await settle();
-  expect(el('pill').dataset.rest).toBe('error');
+  expect(answer()).toContain('Speech model unavailable');
   events['pill-state']({payload:'recording'});await vi.advanceTimersByTimeAsync(2000);
   expect(document.querySelector('.label')?.textContent).toBe('Listening 0:02');
-  events['pill-state']({payload:'idle'});expect(el('pill').dataset.state).toBe('idle');
+  events['pill-state']({payload:'idle'});expect(shown()).toBe(false);
 });
 test('pill late boot replies cannot replace live pipeline or availability', async () => {
   document.documentElement.innerHTML=readFileSync('pill.html','utf8');
@@ -52,17 +55,17 @@ test('pill late boot replies cannot replace live pipeline or availability', asyn
   events['dictation-availability']({payload:{available:false,reason:'disabled'}});
   snapshot.resolve({state:'idle'});availability.resolve({available:true,reason:'ready'});await settle();
   expect(el('pill').dataset.state).toBe('recording');events['pill-state']({payload:'idle'});
-  expect(document.querySelector('.label')?.textContent).toBe('Dictation is paused');
+  expect(answer()).toBe('Dictation is paused');
 });
 test('pill refreshes engine readiness on settings-changed without download events', async () => {
   document.documentElement.innerHTML=readFileSync('pill.html','utf8');
   let model={status:'ready'};
   ipc.invoke.mockImplementation(async cmd=>cmd==='effective_model_status'?model:cmd==='pipeline_snapshot'?{state:'idle'}:{available:true,reason:'ready'});
-  await import('../src/pill');await settle();expect(el('pill').dataset.rest).toBe('mic');
+  await import('../src/pill');await settle();expect(answer()).toBe('');
   model={status:'error'};events['settings-changed']({payload:null});await settle();
-  expect(el('pill').dataset.rest).toBe('error');
+  expect(answer()).toContain('Speech model unavailable');await vi.advanceTimersByTimeAsync(10000);
   model={status:'ready'};events['settings-changed']({payload:null});await settle();
-  expect(el('pill').dataset.rest).toBe('mic');
+  events['press-refused']({payload:null});expect(shown()).toBe(false);
 });
 test('pill requeries effective model after auth changes and rejects late old replies', async () => {
   document.documentElement.innerHTML=readFileSync('pill.html','utf8');
@@ -76,17 +79,16 @@ test('pill requeries effective model after auth changes and rejects late old rep
   await import('../src/pill');await settle();
   events['auth-state-changed']({payload:{capabilities:{canary:false}}});await settle();
   old.resolve({status:'error'});await settle();
-  expect(calls).toBe(2);expect(el('pill').dataset.rest).toBe('mic');
+  expect(calls).toBe(2);expect(answer()).toBe('');expect(shown()).toBe(false);
 });
 test('pill boot loading clears to permissions after init releases with only availability', async () => {
   document.documentElement.innerHTML=readFileSync('pill.html','utf8');
   let state='loading';
   ipc.invoke.mockImplementation(async cmd=>cmd==='pipeline_snapshot'?{state}:cmd==='effective_model_status'?{status:'ready'}:{available:false,reason:'busy'});
   await import('../src/pill');await settle();
-  expect(document.querySelector('.label')?.textContent).toBe('Preparing dictation…');
+  expect(answer()).toBe('Preparing dictation…');await vi.advanceTimersByTimeAsync(3000);
   state='idle';events['dictation-availability']({payload:{available:false,reason:'permissions'}});await settle();
-  expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toBe('Allow access in Settings');
+  expect(answer()).toBe('Allow access in Settings');
 });
 
 test('pill availability snapshots cannot overwrite newer pipeline events or restart recording timer', async () => {
@@ -103,7 +105,7 @@ test('pill availability snapshots cannot overwrite newer pipeline events or rest
   expect(el('pill').dataset.state).toBe('recording');
   expect(document.querySelector('.label')?.textContent).toBe('Listening 0:02');
   events['pill-state']({payload:'idle'});
-  expect(document.querySelector('.label')?.textContent).toBe('Dictation is busy');
+  expect(answer()).toBe('Dictation is busy');
 });
 
 test('pill newest availability snapshot wins over boot and overlapping refreshes', async () => {
@@ -116,8 +118,7 @@ test('pill newest availability snapshot wins over boot and overlapping refreshes
   expect(queries).toBe(3);
   replies[2].resolve({state:'idle'});await settle();
   replies[1].resolve({state:'loading'});replies[0].resolve({state:'loading'});await settle();
-  expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
+  expect(answer()).toBe('Allow access in Settings');
 });
 
 test('pill waits for pipeline listener registration before boot snapshots', async () => {
@@ -132,7 +133,7 @@ test('pill waits for pipeline listener registration before boot snapshots', asyn
   expect(ipc.invoke.mock.calls.some(([cmd])=>cmd==='pipeline_snapshot')).toBe(false);
   registered.resolve();await settle();
   expect(ipc.invoke).toHaveBeenCalledWith('pipeline_snapshot');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
+  expect(answer()).toBe('Allow access in Settings');
 });
 
 test('pill failed availability snapshot retries without another event', async () => {
@@ -146,10 +147,10 @@ test('pill failed availability snapshot retries without another event', async ()
   });
   await import('../src/pill');await settle();
   events['dictation-availability']({payload:{available:false,reason:'permissions'}});await settle();
-  expect(el('pill').dataset.state).toBe('loading');
-  await vi.advanceTimersByTimeAsync(1000);await settle();
-  expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
+  events['press-refused']({payload:null});
+  expect(document.querySelector('.label')?.textContent).toBe('Preparing dictation…');
+  await vi.advanceTimersByTimeAsync(3000);await settle();
+  expect(answer()).toBe('Allow access in Settings');
 });
 
 test('pill reconciliation retries stop after a bounded budget', async () => {
@@ -162,7 +163,7 @@ test('pill reconciliation retries stop after a bounded budget', async () => {
   await vi.advanceTimersByTimeAsync(10000);
   expect(queries).toBeGreaterThan(1);expect(queries).toBeLessThanOrEqual(3);
   const stopped=queries;await vi.advanceTimersByTimeAsync(60000);expect(queries).toBe(stopped);
-  expect(el('pill').classList.contains('visible')).toBe(true);
+  expect(shown()).toBe(true);
 });
 
 test('pill retry timer is invalidated by recording and does not reset its timer', async () => {
@@ -186,13 +187,13 @@ test.each(['dictation-availability','pill-state'])('pill recovers rejected %s re
   });
   ipc.invoke.mockImplementation(async cmd=>cmd==='pipeline_snapshot'?{state:'idle'}:cmd==='effective_model_status'?{status:'ready'}:{available:false,reason:'permissions'});
   await import('../src/pill');await settle();
-  expect(el('pill').classList.contains('visible')).toBe(true);
+  expect(shown()).toBe(true);
   expect(ipc.invoke).toHaveBeenCalledWith('pipeline_snapshot');
   expect(ipc.invoke).toHaveBeenCalledWith('dictation_availability');
   expect(document.querySelector('.label')?.textContent).toContain('status unavailable');
   await vi.advanceTimersByTimeAsync(1000);await settle();
   expect(registrations).toBe(2);
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
+  expect(answer()).toBe('Allow access in Settings');
   events['pill-state']({payload:'recording'});
   expect(el('pill').dataset.state).toBe('recording');
 });
@@ -206,7 +207,7 @@ test('pill persistent critical listener failures stay visible and stop retrying'
   ipc.invoke.mockImplementation(async cmd=>cmd==='pipeline_snapshot'?{state:'idle'}:cmd==='effective_model_status'?{status:'ready'}:{available:true,reason:'ready'});
   await import('../src/pill');await settle();await vi.advanceTimersByTimeAsync(10000);
   expect(registrations).toBe(6);
-  expect(el('pill').classList.contains('visible')).toBe(true);
+  expect(shown()).toBe(true);
   expect(document.querySelector('.label')?.textContent).toContain('status unavailable');
   await vi.advanceTimersByTimeAsync(60000);expect(registrations).toBe(6);
 });
@@ -224,7 +225,7 @@ test('pill newer availability cancels the failed snapshot retry timer', async ()
   events['dictation-availability']({payload:{available:false,reason:'permissions'}});await settle();
   await vi.advanceTimersByTimeAsync(10000);
   expect(queries).toBe(2);
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
+  expect(answer()).toBe('Allow access in Settings');
 });
 
 test('pill listener recovery snapshots cannot undo a newer live recording event', async () => {
@@ -254,13 +255,12 @@ test('pill boot waits for availability registration when init finishes before at
   });
   ipc.invoke.mockImplementation(async cmd=>cmd==='pipeline_snapshot'?{state}:cmd==='effective_model_status'?{status:'ready'}:{available:false,reason:'permissions'});
   await import('../src/pill');await settle();
-  expect(el('pill').classList.contains('visible')).toBe(true);
+  expect(shown()).toBe(false);
   expect(ipc.invoke.mock.calls.some(([cmd])=>cmd==='pipeline_snapshot')).toBe(false);
   // The worker releases initialization before the availability listener exists;
   // its completion notification is therefore missed, with no later event.
   state='idle';expect(events['dictation-availability']).toBeUndefined();
   registered.resolve();await settle();
   expect(ipc.invoke).toHaveBeenCalledWith('pipeline_snapshot');
-  expect(el('pill').dataset.state).toBe('idle');
-  expect(document.querySelector('.label')?.textContent).toContain('Allow access in Settings');
+  expect(answer()).toBe('Allow access in Settings');
 });
