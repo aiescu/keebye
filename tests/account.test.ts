@@ -416,6 +416,27 @@ test("a dictation made while the page is open is counted, and one made while it 
   expect(el("account-month").hidden).toBe(false);
 });
 
+test("nothing below the card is seen before it has its place, and it never waits long", async () => {
+  const waits = () => "waiting" in el("panel-account").dataset;
+  let answer!: (value: unknown) => void;
+  replies.insights_stats = () => new Promise(resolve => { answer = resolve; });
+  vi.useFakeTimers();
+  try {
+    const account = page();
+    account.render(ada, true); account.opened(); await settle();
+    expect(waits()).toBe(true);
+    answer(month([400, 0, 643])); await settle();
+    expect(waits()).toBe(false);
+    // What stands there already stays in sight while it is counted again.
+    account.opened(); await settle();
+    expect(waits()).toBe(false);
+    account.render({ ...ada, session_revision: 5 }, true); account.opened(); await settle();
+    expect(waits()).toBe(true);
+    vi.advanceTimersByTime(600);
+    expect(waits()).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
 test("the month is only there for someone who is signed in", async () => {
   replies.insights_stats = () => month([400, 0, 643]);
   replies.history_list = () => into("com.apple.mail");

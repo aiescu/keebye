@@ -251,7 +251,15 @@ export function createAccount(report: (message: string) => void, reload: () => v
     return asking ??= invoke<unknown>("account_plan_refresh").then(value => take(value, revision)).finally(() => { asking = null; });
   };
   let counts = 0;
+  /** Until it is known what stands below the card, nothing there is seen, so that nothing seen ever moves. */
+  const wait = (waiting: boolean) => { byId("panel-account").toggleAttribute("data-waiting", waiting); };
   const count = async () => {
+    const late = setTimeout(wait, 600, false);
+    await countUp();
+    clearTimeout(late);
+    wait(false);
+  };
+  const countUp = async () => {
     const request = ++counts;
     if (!auth?.authenticated) {
       const saved = await invoke<unknown[]>("history_list", { limit: 1, offset: 0 }).catch(() => null);
@@ -329,7 +337,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       if (!same) said = asking = null;
       draw();
       if (next.authenticated) void read();
-      if (!same) countShown();
+      if (!same) { wait(true); countShown(); }
     },
     fail(error) {
       // What the page said before may no longer be true.
@@ -344,7 +352,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       silence();
       askToLeave(false);
       away(true, "Until your account can be read", "Still no answer?");
-      countShown();
+      wait(true); countShown();
       for (const id of ["account-month", "account-computer", "account-words", "account-billing", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
