@@ -172,9 +172,15 @@ pub fn stopped(log: &mut Log, name: &str) -> Standing {
 }
 
 /// Keebye ended while the agent worked. Nothing starts again by itself.
-pub fn interrupted(log: &mut Log, name: &str) -> Standing {
+/// `waited`: it was at a limit until its reset.
+pub fn interrupted(log: &mut Log, name: &str, waited: bool) -> Standing {
     log.stops();
-    let text = format!("Keebye closed while {name} was working.");
+    let what = if waited {
+        "waiting for the limit to reset"
+    } else {
+        "working"
+    };
+    let text = format!("Keebye closed while {name} was {what}.");
     log.note(Tone::Info, &text, Some(Action::Retry));
     Standing::new(State::Resting, "Stopped when Keebye closed")
 }
@@ -350,7 +356,7 @@ mod tests {
         assert_eq!(stopped(&mut log, "Kee").state, State::Resting);
         assert_eq!(notes(&log), [("You stopped Kee.", None)]);
         let mut log = asked();
-        assert_eq!(interrupted(&mut log, "Kee").state, State::Resting);
+        assert_eq!(interrupted(&mut log, "Kee", false).state, State::Resting);
         let text = "Keebye closed while Kee was working.";
         assert_eq!(notes(&log), [(text, Some(Action::Retry))]);
     }

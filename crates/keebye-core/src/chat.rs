@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::excerpt::{clip, first_line, shorten};
 
+pub mod record;
 pub mod standing;
 pub mod steps;
 pub mod turn;
