@@ -4,9 +4,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createAccount, offlineWords, passWords, planFromAuth, readPlan, wordsText, type AccountAuth, type AccountPlan } from "../src/account";
 import type { InsightsStats } from "../src/insights";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), emit: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ emit: ipc.emit }));
+vi.mock("@tauri-apps/api/event", () => ({ emit: ipc.emit, listen: ipc.listen }));
 
 const DAY = 86_400_000;
 const NOW = new Date(2026, 11, 23, 12).getTime();
@@ -96,6 +96,7 @@ const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(
 const ada: AccountAuth = { authenticated: true, session_revision: 4, user: { email: "ada@example.com", name: "Ada Lovelace" } };
 let replies: Record<string, () => unknown>;
 let report: ReturnType<typeof vi.fn<(message: string) => void>>;
+let heard: Record<string, () => void> = {};
 let reload: ReturnType<typeof vi.fn<() => void>>;
 const page = () => { const made = createAccount(report, reload); made.wire(); return made; };
 const calls = (name: string) => ipc.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
@@ -106,6 +107,7 @@ beforeEach(() => {
   document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   report = vi.fn(); reload = vi.fn();
   ipc.emit.mockResolvedValue(undefined);
+  ipc.listen.mockImplementation(async (name: string, hear: () => void) => { heard[name] = hear; return () => {}; });
   replies = { account_plan_now: () => plan({ answered: null }), account_plan_refresh: () => plan(), auth_open_site: () => undefined, auth_logout: () => undefined };
   ipc.invoke.mockImplementation(async (command: string) => { if (!replies[command]) throw `Command ${command} not found`; return replies[command](); });
 });
@@ -235,4 +237,71 @@ test("the ribbon has a bar for every day with words and a dot for every silent o
   expect(document.querySelectorAll("#account-wave .ribbon-bar")).toHaveLength(8);
   expect(document.querySelectorAll("#account-wave .ribbon-dot")).toHaveLength(22);
   expect(document.querySelector("#account-wave svg")!.getAttribute("aria-hidden")).toBe("true");
+});
+
+// --- The last 30 days ---------------------------------------------------------------
+
+const month = (words: number[], more: Partial<InsightsStats> = {}): InsightsStats => ({
+  words_total: words.reduce((sum, count) => sum + count, 0), dictations_total: words.length * 4, wpm: 150, streak_current: 1, streak_longest: 6,
+  days: words.map((count, i) => ({ date: `2026-12-${String(i + 1).padStart(2, "0")}`, words: count, dictations: count ? 4 : 0 })), ...more,
+});
+const into = (...bundles: string[]) => bundles.map((target_bundle, id) => ({ id: id + 1, text: "Good morning", target_bundle }));
+const text = (id: string) => el(id).textContent;
+
+test("below the card stands the month: what Insights counts, and the apps with their icons and shares", async () => {
+  replies.insights_stats = () => month([400, 0, 643, 1957, 0, 3000]);
+  replies.history_list = () => into(...Array(5).fill("com.tinyspeck.slackmacgap"), ...Array(3).fill("com.linear.Linear"), "com.apple.mail", "com.apple.notes");
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect(el("account-month").hidden).toBe(false);
+  expect([text("month-dictations"), text("month-saved"), text("month-days")]).toEqual(["24", "1 h 50 min", "4"]);
+  const apps = [...document.querySelectorAll<HTMLElement>("#month-apps li")];
+  expect(apps.map(app => app.textContent)).toEqual(["Slack50%", "Linear30%", "Mail10%"]);
+  expect(apps[0].querySelector("img")!.src).toContain("/icons/apps/slack.png");
+  // An app without an icon here shows its first letter, as on Home.
+  expect(apps[1].querySelector<HTMLElement>("[data-initial]")!.dataset.initial).toBe("L");
+  expect(apps[0].dataset.hover).toBe("5 of 10 dictations went into Slack");
+  const best = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date(2026, 11, 6));
+  expect(text("month-note")).toBe(`Where you dictated most. Best day: ${best}, with 3,000 words. Longest streak: 6 days.`);
+  expect(el("month-insights").dataset.navigate).toBe("insights");
+});
+
+test("without the list of dictations the numbers stand alone, and without a pace nothing is said to be saved", async () => {
+  replies.insights_stats = () => month([40, 60], { wpm: null, streak_longest: 1 });
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  expect(el("account-month").hidden).toBe(false);
+  expect(el("month-apps").hidden).toBe(true);
+  expect(el("month-saved").parentElement!.hidden).toBe(true);
+  expect(text("month-note")).toMatch(/^Best day: .*, with 60 words\.$/);
+});
+
+test("a dictation made while the page is open is counted, and one made while it is closed waits", async () => {
+  replies.insights_stats = () => month([400]);
+  const account = page();
+  account.render(ada, true); await settle();
+  heard["history-updated"](); await settle();
+  expect(calls("insights_stats")).toHaveLength(0);
+  el("panel-account").hidden = false;
+  account.opened(); await settle();
+  expect(text("month-dictations")).toBe("4");
+  replies.insights_stats = () => month([400, 643]);
+  heard["history-updated"](); await settle();
+  expect(text("month-dictations")).toBe("8");
+  // Whoever signs in on this page sees the month without opening it again.
+  account.render({ authenticated: false, session_revision: 5, user: null }, false);
+  account.render({ ...ada, session_revision: 6 }, true); await settle();
+  expect(el("account-month").hidden).toBe(false);
+});
+
+test("the month is only there for someone who is signed in", async () => {
+  replies.insights_stats = () => month([400, 643]);
+  replies.history_list = () => into("com.apple.mail");
+  const account = page();
+  account.render(ada, true); account.opened(); await settle();
+  account.render({ authenticated: false, session_revision: 5, user: null }, false); await settle();
+  expect(el("account-month").hidden).toBe(true);
+  account.render({ ...ada, session_revision: 6 }, true); account.opened(); await settle();
+  account.fail("offline");
+  expect(el("account-month").hidden).toBe(true);
 });

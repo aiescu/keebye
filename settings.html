@@ -474,6 +474,19 @@
             </section>
           </div>
           <p id="account-note" class="hint account-line" role="status" hidden></p>
+          <section id="account-month" class="account-part" aria-labelledby="account-month-title" hidden>
+            <div class="today-head">
+              <h2 id="account-month-title">The last 30 days</h2>
+              <dl class="today-stats">
+                <div class="today-stat" data-hover="Saved recordings. Spoken commands are not counted."><dt>dictations</dt><dd id="month-dictations"></dd></div>
+                <div class="today-stat"><dt>saved</dt><dd id="month-saved"></dd></div>
+                <div class="today-stat" data-hover="Days with at least one dictation"><dt>days in use</dt><dd id="month-days"></dd></div>
+              </dl>
+              <button type="button" id="month-insights" class="quiet" data-navigate="insights" data-hover="Shows your pace, your streak and every single day">See Insights</button>
+            </div>
+            <ol id="month-apps" class="today-card month-apps" aria-label="The apps you dictate into most"></ol>
+            <p id="month-note" class="today-note"></p>
+          </section>
           <div class="account-foot">
             <p id="account-offline" class="hint" hidden></p><button id="pro-check" type="button" class="quiet" hidden data-hover="Asks the server for your plan now">Check now</button>
             <p id="account-checked" class="hint" role="status" hidden></p>

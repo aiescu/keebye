@@ -2,10 +2,12 @@
 // (`crates/keebye-core/src/account.rs`); this file finds the words for it and
 // draws the pass. Nothing here unlocks anything.
 
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { countApps, renderMonth } from "./account-month";
 import { write } from "./activation";
 import { HEAT_DAYS, readStats, type InsightsStats } from "./insights";
+import { released } from "./press";
 import { drawRibbon } from "./ribbon";
 import { uiError } from "./ui-error";
 
@@ -176,7 +178,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-retry", plan.action === "check_plan");
     write(byId("account-retry"), "Check now");
     show("account-words", auth.authenticated);
-    if (!auth.authenticated) silence();
+    if (!auth.authenticated) { silence(); show("account-month", false); }
 
     line("account-offline", offline);
     byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
@@ -216,14 +218,23 @@ export function createAccount(report: (message: string) => void, reload: () => v
     try { return take(await invoke<unknown>("account_plan_refresh"), revision); }
     finally { asking = false; }
   };
+  let counts = 0;
   const count = async () => {
+    const request = ++counts;
     const stats = readStats(await invoke<unknown>("insights_stats").catch(() => null));
     const history = stats?.dictations_total ? null
       : await invoke<{ recording_enabled?: boolean } | null>("history_stats").catch(() => null);
+    const apps = stats?.dictations_total ? await countApps().catch(() => null) : null;
+    await released();
+    if (request !== counts || !auth?.authenticated) return;
     write(byId("account-words"), wordsText(stats, history?.recording_enabled !== false));
     const days = (stats?.days ?? []).slice(-HEAT_DAYS).map(entry => entry.words);
-    if (auth?.authenticated) drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
+    drawMonth([...Array<number>(Math.max(0, HEAT_DAYS - days.length)).fill(0), ...days]);
+    if (stats?.dictations_total) renderMonth(stats, apps);
+    show("account-month", !!stats?.dictations_total);
   };
+  /** For news while the page is on the screen. Opening it counts anyway. */
+  const countShown = () => { if (auth?.authenticated && !byId("panel-account").hidden) void count(); };
   const drawMonth = (month: number[]) => {
     const drawn = JSON.stringify(month), host = byId("account-wave");
     if (host.dataset.drawn === drawn) return;
@@ -270,6 +281,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       if (!same) line("account-checked", "");
       draw();
       if (next.authenticated) void read();
+      if (!same) countShown();
     },
     fail(error) {
       // What the page said before may no longer be true.
@@ -283,7 +295,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
       for (const id of ["account-name", "account-email", "account-when", "account-more", "account-checked", "account-offline"]) line(id, "");
       silence();
       askToLeave(false);
-      for (const id of ["account-words", "pro-check", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
+      for (const id of ["account-month", "account-words", "pro-check", "sign-out-ask", "sign-in", "upgrade", "manage-plan", "update-payment"]) show(id, false);
       write(byId("account-retry"), "Try again");
       show("account-retry", true);
     },
@@ -291,6 +303,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     paymentDue: next => !!known && known.action === "update_payment" && knownFor === next.session_revision && next.authenticated,
     wire() {
       silence();
+      void listen("history-updated", countShown).catch(() => { /* Opening the page counts again. */ });
       byId("upgrade").addEventListener("click", open("/#pricing", "the price list"));
       byId("upgrade-plans").addEventListener("click", () => known?.action === "update_payment"
         ? open("/dashboard/billing", "your billing page")() : open("/#pricing", "the price list")());

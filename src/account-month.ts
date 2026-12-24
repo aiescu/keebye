@@ -2,8 +2,10 @@
 // that both pages always agree.
 
 import { invoke } from "@tauri-apps/api/core";
+import { write } from "./activation";
+import { appLabel } from "./app-icons";
 import { appName } from "./app-name";
-import { savedMinutes } from "./dashboard";
+import { formatSaved, savedMinutes, TYPING_WPM } from "./dashboard";
 import { HEAT_DAYS, localDate, type InsightsStats } from "./insights";
 
 export interface Month {
@@ -61,4 +63,41 @@ export async function countApps(): Promise<Apps> {
 export function shareText(count: number, total: number): string {
   const share = Math.round(100 * count / total);
   return share < 1 ? "<1%" : share > 99 && count < total ? ">99%" : `${share}%`;
+}
+
+const byId = (id: string) => document.getElementById(id)!;
+const plural = (count: number, one: string) => `${count.toLocaleString()} ${count === 1 ? one : one + "s"}`;
+
+function appRow({ name, count }: AppCount, total: number): HTMLLIElement {
+  const row = document.createElement("li");
+  row.dataset.hover = `${count.toLocaleString()} of ${plural(total, "dictation")} went into ${name}`;
+  const icon = appLabel(name);
+  icon.className = "recent-app";
+  icon.lastChild!.remove();
+  if (!icon.firstChild) icon.dataset.initial = Array.from(name)[0].toLocaleUpperCase();
+  const label = document.createElement("span");
+  label.className = "month-app";
+  label.textContent = name;
+  const line = document.createElement("span");
+  line.className = "month-line";
+  line.style.setProperty("--share", String(count / total));
+  const share = document.createElement("strong");
+  share.textContent = shareText(count, total);
+  row.append(icon, label, share, line);
+  return row;
+}
+
+/** What the page says about a month with dictations in it. */
+export function renderMonth(stats: InsightsStats, apps: Apps | null): void {
+  const { dictations, saved, days, longest, best } = monthOf(stats);
+  write(byId("month-dictations"), dictations.toLocaleString());
+  write(byId("month-saved"), saved === null ? "" : formatSaved(saved));
+  write(byId("month-days"), days.toLocaleString());
+  const savedStat = byId("month-saved").parentElement!;
+  savedStat.hidden = saved === null;
+  savedStat.dataset.hover = `Compared with typing ${TYPING_WPM} words per minute`;
+  byId("month-apps").replaceChildren(...(apps?.apps ?? []).map(app => appRow(app, apps!.total)));
+  byId("month-apps").hidden = !apps?.apps.length;
+  const day = best && new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(best.date);
+  write(byId("month-note"), [!!apps?.apps.length && "Where you dictated most.", day && `Best day: ${day}, with ${plural(best.words, "word")}.`, longest > 1 && `Longest streak: ${plural(longest, "day")}.`].filter(Boolean).join(" "));
 }
