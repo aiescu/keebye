@@ -88,6 +88,21 @@ body {
     opacity 120ms ease-out;
 }
 
+/* The microphone is live. */
+.mic {
+  display: none;
+  background: currentColor;
+  -webkit-mask: url("/icons/ui/mic.png") center / contain no-repeat;
+  mask: url("/icons/ui/mic.png") center / contain no-repeat;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: #ff907a;
+}
+.pill[data-state="recording"] .mic {
+  display: block;
+}
+
 /* Status dot — color encodes pipeline / model state. */
 .dot {
   width: 8px;
@@ -97,8 +112,7 @@ body {
   background: #98a6b8;
 }
 .pill[data-state="recording"] .dot {
-  background: #ff907a;
-  animation: pulse 1.2s ease-in-out infinite;
+  display: none;
 }
 .pill[data-state="transcribing"] .dot,
 .pill[data-state="loading"] .dot,
@@ -249,8 +263,8 @@ body {
 }
 @keyframes reveal-preview { from { opacity: 0; } }
 
-/* Keep the recording dot visible if a warning arrives while listening. */
-.pill[data-mode="message"]:not([data-state="recording"]) .dot,
+/* The microphone stays if a warning arrives while listening. */
+.pill[data-mode="message"] .dot,
 .pill[data-mode="message"] .bars {
   display: none;
 }
@@ -348,7 +362,7 @@ body {
 }
 @media (forced-colors: active) {
   .pill, .ask { border: 1px solid CanvasText; }
-  .bars span, .dot, .ask-text::-webkit-scrollbar-thumb {
+  .mic, .bars span, .dot, .ask-text::-webkit-scrollbar-thumb {
     forced-color-adjust: none;
     background: CanvasText !important;
   }

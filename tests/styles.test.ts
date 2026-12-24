@@ -95,7 +95,7 @@ test("a Windows contrast theme keeps the icons, the switches and what is chosen"
   expect(rule(contrast("onboarding.css"), ".ob-switch span::after {")).toContain("background: CanvasText");
   // The K of the mark is white, and so can the page be.
   expect(rule(contrast("theme.css"), ".brand::before {")).toContain("background: CanvasText");
-  expect(contrast("pill.css")).toMatch(/\.dot[^{]*\{\s*forced-color-adjust: none;\s*background: CanvasText/);
+  expect(contrast("pill.css")).toMatch(/\.mic[^{]*\{\s*forced-color-adjust: none;\s*background: CanvasText/);
   const chosen = {
     "settings.css": ['[aria-selected="true"]', '[aria-current="true"]', '[aria-pressed="true"]', "#hotkey-group label:has(:checked)"],
     "factory.css": [".draft-modes input:checked + span"],
@@ -210,6 +210,9 @@ test("the pill rises from below, sinks again and is not there in between", () =>
   const there = block(css, "\n.pill.visible");
   expect(there).toContain("translate(-50%, -50%)");
   expect(there).toMatch(/transition:[^;]*transform 260ms cubic-bezier\(/);
+  // The microphone is the sign that it listens, and only that.
+  expect(block(css, "\n.mic")).toContain("display: none");
+  expect(block(css, '\n.pill[data-state="recording"] .mic')).toContain("display: block");
   // Nothing keeps turning on a pill that is away.
   expect(block(css, "\n.pill:not(.visible) .dot")).toContain("animation-play-state: paused");
   // Whoever asked for less motion sees it fade in its place.
