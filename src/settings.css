@@ -18,16 +18,12 @@ body:not([data-maximized="true"]) .correction-backdrop { border-radius: 16px; }
 /* Test dictation stands over the page like the other dialogs. */
 #dictation-check { border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); }
 #dictation-check::backdrop { background: #02091e7a; backdrop-filter: none; }
-.page { --toolbar: 56px; --gutter: 24px; flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); grid-template-rows: var(--toolbar) minmax(0, 1fr); }
-/* The sidebar changes its width once, and the page slides over the rest of the way (dashboard.ts renderCollapse).
-   What it has not covered yet still looks like the sidebar. */
-.page { background: linear-gradient(to right, var(--window) 209px, var(--hairline) 0 210px, transparent 0); }
-.context-bar, [role="tabpanel"] { background: var(--bg); }
+.page { --toolbar: 56px; --gutter: 24px; flex: 1; min-height: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--toolbar) minmax(0, 1fr); }
 
 /* --- Sidebar ---------------------------------------------------------------- */
 /* Folded, it is a column of icons 72px wide. The icon of each row, the avatar and the middle window dot stand on the
    middle line of that column, wide or folded, so folding moves none of them: the edge comes in over the names. */
-.sidebar { position: relative; z-index: 1; grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; background: var(--window); box-shadow: inset -1px 0 var(--edge); }
+.sidebar { position: relative; z-index: 1; width: 210px; grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; background: var(--window); box-shadow: inset -1px 0 var(--edge); }
 .sidebar-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 10px 10px; overflow: hidden auto; }
 .window-bar { position: relative; flex: none; height: var(--toolbar); display: flex; align-items: center; padding: 0 10px; user-select: none; -webkit-user-select: none; }
 .window-controls { display: flex; gap: 8px; align-items: center; }
@@ -85,11 +81,19 @@ body[data-window-focused="false"] .window-controls:not(:hover) .window-dot { bac
 .account-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
 .account-copy > span { color: var(--faint); font-size: 11.5px; }
 
-body[data-collapsed="true"] .page { grid-template-columns: 72px minmax(0, 1fr); }
+body[data-collapsed="true"] .sidebar { width: 72px; }
 body[data-collapsed="true"] #sidebar-toggle { left: 90px; }
 @media (min-width: 701px) { body[data-collapsed="true"] #context-title { margin-left: 30px; } }
 body[data-collapsed="true"] .nav-badge { top: 3px; right: 3px; }
-body[data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { visibility: hidden; }
+body[data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { opacity: 0; visibility: hidden; }
+/* A click moves the edge, and the page takes what it leaves, so its words run along. All of it is on one clock, and a
+   second click turns it around where it is. A saved state and a new window size are there at once (dashboard.ts). */
+body[data-animate-sidebar] .sidebar { transition: width var(--t-4) var(--ease-fold); }
+body[data-animate-sidebar] #sidebar-toggle { transition: left var(--t-4) var(--ease-fold), background-color var(--t-1), color var(--t-1); }
+body[data-animate-sidebar] #context-title { transition: margin-left var(--t-4) var(--ease-fold); }
+body[data-animate-sidebar] .nav-badge { transition: top var(--t-4) var(--ease-fold), right var(--t-4) var(--ease-fold); }
+body[data-animate-sidebar] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 180ms linear 90ms, visibility 0s; }
+body[data-animate-sidebar][data-collapsed="true"] :is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge) { transition: opacity 140ms linear, visibility 0s 140ms; }
 .account-copy strong { font-weight: 650; }
 
 /* --- Toolbar ---------------------------------------------------------------- */

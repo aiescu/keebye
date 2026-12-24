@@ -13,7 +13,7 @@ import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { HOME_REASONS, modelProblem, SECURE_INPUT_HINT, UNKNOWN, type Availability, type SpeechModel } from "./dictation-words";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
-import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
+import { countChange, glide } from "./motion";
 import { wireSpotlight } from "./spotlight";
 import { landedBefore, renderFirstSteps, wireFirstSteps } from "./first-steps";
 import { giveWay, wireDashboardStage } from "./stage";
@@ -656,10 +656,8 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
   const renderCollapse = (animate = false) => {
     const compact = collapsed || window.innerWidth <= 700;
-    // Restore the saved width without first showing the full sidebar.
+    // Only a click moves, and the styles do that. A saved state and a new window size are there at once.
     document.body.toggleAttribute("data-animate-sidebar", animate);
-    const moving = animate && prefersMotion() ? [...document.querySelectorAll<HTMLElement>('.context-bar, [role="tabpanel"]:not([hidden])')] : [];
-    const before = moving[0]?.getBoundingClientRect().left ?? 0;
     document.body.dataset.collapsed = String(compact);
     toggle.setAttribute("aria-expanded", String(!compact));
     toggle.setAttribute("aria-label", compact ? "Expand sidebar" : "Collapse sidebar");
@@ -667,15 +665,17 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     // Without the names beside the icons the text says which page it is.
     for (const [button, name, text] of railTexts) button.dataset.hover = compact ? `${name}. ${text}` : text;
     renderFactory();
+  };
+  const settle = () => {
+    renderCollapse();
+    // Folding leaves every row where it is. Their height depends on the window.
     const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
     if (selected) moveIndicator(selected);
-    const way = before - (moving[0]?.getBoundingClientRect().left ?? 0);
-    if (way) for (const part of moving) part.animate([{ transform: `translateX(${way}px)` }, { transform: "none" }], TRAVEL);
   };
-  renderCollapse();
-  window.addEventListener("resize", () => renderCollapse());
+  settle();
+  window.addEventListener("resize", settle);
   // WebKit can run this file before the style sheet is there. The marker is measured again once it is.
-  window.addEventListener("load", () => renderCollapse());
+  window.addEventListener("load", settle);
   toggle.addEventListener("click", () => {
     collapsed = !collapsed;
     renderCollapse(true);

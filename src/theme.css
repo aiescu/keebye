@@ -62,11 +62,13 @@
   --state-needs: var(--amber);
   --state-done: var(--success);
   --state-failed: var(--error);
-  /* Motion. Touch: hover color, press, menus. Appear: page, dialog, toast, switch. Travel: sidebar, rows
-     making room. What comes in moves, what goes is gone at once, and nothing waits for a movement. */
-  --t-1: 100ms; --t-2: 160ms; --t-3: 220ms;
+  /* Motion. Touch: hover color, press, menus. Appear: page, dialog, toast, switch. Travel: rows making room.
+     Fold: the sidebar with the page beside it. What comes in moves, what goes is gone at once, and nothing
+     waits for a movement. */
+  --t-1: 100ms; --t-2: 160ms; --t-3: 220ms; --t-4: 300ms;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --ease-move: cubic-bezier(.25, .46, .2, 1);
+  --ease-fold: cubic-bezier(.4, 0, .3, 1);
   --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
   --font-display: var(--font-text);
   --font-text: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;

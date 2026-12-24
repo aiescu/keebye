@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
-const css = readFileSync("src/settings.css", "utf8");
+const css = readFileSync("src/settings.css", "utf8"), theme = readFileSync("src/theme.css", "utf8");
 /** The declarations of a selector, as written at the start of a line and outside of any media query. */
 const block = (selector: string) => css.split("\n").filter(line => line.startsWith(`${selector} {`)).map(line => line.slice(line.indexOf("{") + 1, line.lastIndexOf("}"))).join(";");
 const value = (selector: string, name: string) => new RegExp(`(?:^|[;\\s])${name}: ([^;]+)`).exec(block(selector))?.[1].trim() ?? "";
@@ -10,7 +10,7 @@ const px = (selector: string, name: string, side = 0) => { const parts = value(s
 const FOLDED = 'body[data-collapsed="true"]';
 
 test("every icon stands on the middle line of the folded sidebar, so folding moves none of them", () => {
-  const edge = px(".sidebar-body", "padding", 1), middle = parseFloat(/data-collapsed="true"\] \.\w+ \{[^}]*?(72)px/.exec(css)![1]) / 2;
+  const edge = px(".sidebar-body", "padding", 1), middle = px(`${FOLDED} .sidebar`, "width") / 2;
   const row = edge + px(".tabs button, .refer-open", "padding", 1) + px(".tabs button .glyph, .refer-open .glyph", "width") / 2;
   const avatar = edge + px(".sidebar-account", "padding", 3) + px(".account-avatar", "width") / 2;
   const dots = px(".window-bar", "padding", 1) + (3 * px("button.window-dot", "width") + 2 * px(".window-controls", "gap")) / 2;
@@ -23,9 +23,9 @@ test("folded, a row keeps its height, its paddings and its gaps", () => {
 });
 
 test("folded, the button stands past the edge and the title of the page makes room for it", () => {
-  const left = px(`${FOLDED} #sidebar-toggle`, "left"), room = Number(/#context-title \{ margin-left: (\d+)px/.exec(css)![1]);
-  expect(left).toBeGreaterThanOrEqual(72);
-  expect(left + px(".icon-button", "width")).toBeLessThanOrEqual(72 + px(".page", "--gutter") + room);
+  const folded = px(`${FOLDED} .sidebar`, "width"), left = px(`${FOLDED} #sidebar-toggle`, "left"), room = Number(/#context-title \{ margin-left: (\d+)px/.exec(css)![1]);
+  expect(left).toBeGreaterThanOrEqual(folded);
+  expect(left + px(".icon-button", "width")).toBeLessThanOrEqual(folded + px(".page", "--gutter") + room);
   // Under 700px there is no button and so no room for one.
   expect(css).toContain("@media (min-width: 701px) { body[data-collapsed=\"true\"] #context-title {");
 });
@@ -34,6 +34,34 @@ test("the names in the sidebar are cut by its edge and never squeezed", () => {
   for (const name of [".tabs button, .refer-open", ".sidebar-account"]) expect(block(name), name).toContain("overflow: hidden");
   expect(block(".tabs button, .refer-open")).toContain("white-space: nowrap");
   // The name of the account and its badge keep the width they have in the open sidebar.
-  expect(px(".account-row", "width")).toBe(210 - 2 * px(".sidebar-body", "padding", 1) - px(".sidebar-account", "padding", 3) - px(".sidebar-account", "padding", 1));
-  expect(px(".upgrade-card", "width")).toBe(210 - 2 * px(".sidebar-body", "padding", 1));
+  const wide = px(".sidebar", "width");
+  expect(px(".account-row", "width")).toBe(wide - 2 * px(".sidebar-body", "padding", 1) - px(".sidebar-account", "padding", 3) - px(".sidebar-account", "padding", 1));
+  expect(px(".upgrade-card", "width")).toBe(wide - 2 * px(".sidebar-body", "padding", 1));
+});
+
+test("the edge of the sidebar, the page and all that goes with them move on one clock", () => {
+  // The page takes what the sidebar leaves, so its text runs along with the edge.
+  expect(value(".page", "grid-template-columns")).toBe("auto minmax(0, 1fr)");
+  const moving = { ".sidebar": ["width"], "#sidebar-toggle": ["left"], "#context-title": ["margin-left"], ".nav-badge": ["top", "right"] };
+  for (const [name, properties] of Object.entries(moving))
+    for (const property of properties) expect(value(`body[data-animate-sidebar] ${name}`, "transition"), name).toContain(`${property} var(--t-4) var(--ease-fold)`);
+  const [, time] = /--t-4: (\d+)ms/.exec(theme)!, [, start, end] = /--ease-fold: cubic-bezier\([\d.]+, ([\d.]+), [\d.]+, ([\d.]+)\)/.exec(theme)!;
+  expect(Number(time)).toBeGreaterThanOrEqual(260);
+  expect(Number(time)).toBeLessThanOrEqual(320);
+  // It starts and ends softly.
+  expect([Number(start), Number(end)]).toEqual([0, 1]);
+});
+
+test("the names fade while the sidebar folds and are out of reach once it is folded", () => {
+  const names = ":is(.nav-label, .account-copy, .upgrade-card, .sidebar-account .pro-badge)";
+  expect(block(`${FOLDED} ${names}`)).toMatch(/opacity: 0; visibility: hidden/);
+  const back = value(`body[data-animate-sidebar] ${names}`, "transition"), away = value(`body[data-animate-sidebar][data-collapsed="true"] ${names}`, "transition");
+  expect(back).toMatch(/opacity \d+ms linear \d+ms, visibility 0s$/);
+  // Not before they are gone.
+  const [, fade, wait] = /opacity (\d+)ms linear, visibility 0s (\d+)ms$/.exec(away)!;
+  expect(wait).toBe(fade);
+});
+
+test("nothing moves in the sidebar unless someone folds it", () => {
+  for (const line of css.split("\n").filter(line => /transition:[^}]*(width|left|right|margin)/.test(line) && !/\bright \.|scrollbar/.test(line))) expect(line).toMatch(/^body\[data-animate-sidebar\]/);
 });

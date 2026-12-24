@@ -126,28 +126,20 @@ test('a saved rail opens at its final width and only animates deliberate changes
   expect(document.body.dataset.collapsed).toBe('false');
 });
 
-test.each([true, false])('the page slides with the sidebar only on a deliberate change, with motion allowed: %s', async allowed => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') === allowed, addEventListener: () => {} }));
-  // jsdom has no layout: the page begins where the sidebar ends.
-  const moved: Array<[string, unknown]> = [];
-  for (const part of [document.querySelector<HTMLElement>('.context-bar')!, el('panel-home')]) {
-    part.getBoundingClientRect = () => ({ left: document.body.dataset.collapsed === 'true' ? 72 : 210 }) as DOMRect;
-    part.animate = ((frames: Keyframe[]) => { moved.push([part.id || part.className, frames[0].transform]); }) as unknown as Element['animate'];
-  }
+test('folding is left to the styles: no script moves or measures anything, however fast one clicks', async () => {
+  await boot();
+  const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+  const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get'), height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get');
+  const animate = vi.fn(); Element.prototype.animate = animate as unknown as Element['animate'];
   try {
-    localStorage.setItem('keebye.sidebar.collapsed', 'true');
-    await boot();
-    expect(document.body.dataset.collapsed).toBe('true');
-    expect(moved).toEqual([]);
-    el('sidebar-toggle').click();
-    // The new state is there at once, only the picture follows.
-    expect(document.body.dataset.collapsed).toBe('false');
-    expect(moved).toEqual(allowed ? [['context-bar', 'translateX(-138px)'], ['panel-home', 'translateX(-138px)']] : []);
-    moved.length = 0;
-    window.dispatchEvent(new Event('resize'));
-    expect(moved).toEqual([]);
-    expect(document.body.dataset.collapsed).toBe('false');
-  } finally { vi.unstubAllGlobals(); }
+    for (const folded of ['true', 'false', 'true']) {
+      el('sidebar-toggle').click();
+      // The new state is there at once, only the picture follows.
+      expect(document.body.dataset.collapsed).toBe(folded);
+      expect(document.body.hasAttribute('data-animate-sidebar')).toBe(true);
+    }
+    for (const read of [measured, top, height, animate]) expect(read).not.toHaveBeenCalled();
+  } finally { delete (Element.prototype as Partial<Element>).animate; }
 });
 test('sidebar remains usable when storage rejects access', async()=>{
   vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw Error('blocked');});
