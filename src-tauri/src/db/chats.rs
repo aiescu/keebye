@@ -99,6 +99,24 @@ impl Db {
         )
     }
 
+    /// The server has told more about a person, who goes by another name from
+    /// now on. What they kept under that name already stays.
+    pub fn move_chats(&self, from: &str, to: &str) -> Result<()> {
+        let names = [&owner(from), &owner(to)];
+        let mut conn = self.lock();
+        let all = conn.transaction()?;
+        all.execute(
+            "UPDATE agent_chats SET account = ?2 WHERE account = ?1",
+            names,
+        )?;
+        all.execute(
+            "UPDATE OR IGNORE agent_setup SET account = ?2 WHERE account = ?1",
+            names,
+        )?;
+        all.commit()?;
+        Ok(())
+    }
+
     pub fn own_agent(&self, account: &str) -> Result<OwnAgent> {
         let conn = self.lock();
         let mut stmt =
@@ -182,6 +200,28 @@ mod tests {
         assert_eq!(db.chats("me").unwrap()[0], chat("c-1"));
         assert_eq!(db.chat_items("me", "c-1").unwrap(), items("More"));
         assert!(db.chat_items("me", "c-3").is_err());
+    }
+
+    #[test]
+    fn chats_follow_a_person_who_gets_another_name() {
+        let db = mem_db();
+        let named = |name: &str| OwnAgent {
+            name: name.into(),
+            ..OwnAgent::default()
+        };
+        db.save_chat("me@example.com", &chat("c-1"), &items("Hi"))
+            .unwrap();
+        db.save_chat("user_1", &chat("c-2"), &[]).unwrap();
+        db.save_own_agent("me@example.com", &named("Bo")).unwrap();
+        db.move_chats("me@example.com", "user_1").unwrap();
+        assert!(ids(&db, "me@example.com").is_empty());
+        assert_eq!(ids(&db, "user_1").len(), 2);
+        assert_eq!(db.chat_items("user_1", "c-1").unwrap(), items("Hi"));
+        assert_eq!(db.own_agent("user_1").unwrap(), named("Bo"));
+        // A name that was chosen there before is not overwritten.
+        db.save_own_agent("me@example.com", &named("Al")).unwrap();
+        db.move_chats("me@example.com", "user_1").unwrap();
+        assert_eq!(db.own_agent("user_1").unwrap(), named("Bo"));
     }
 
     #[test]
