@@ -37,7 +37,7 @@ export function heatLevel(words: number, max: number): number {
   return Math.min(4, Math.max(1, Math.ceil((4 * words) / max)));
 }
 
-const localDate = (iso: string): Date => {
+export const localDate = (iso: string): Date => {
   const [, y, m, d] = DATE.exec(iso)!;
   return new Date(Number(y), Number(m) - 1, Number(d));
 };
