@@ -80,8 +80,15 @@ fn may_change(order: &Order) -> bool {
 
 fn claude(command: &mut Command, order: &Order) -> Result<Paper, String> {
     let paper = Paper::write(order.instructions).map_err(|_| NO_PAPER)?;
+    // A page can carry orders, and an address can carry a file away. So Kee
+    // opens pages only where it has no files.
+    let web = if order.project {
+        "WebSearch"
+    } else {
+        "WebSearch,WebFetch"
+    };
     let tools = match (order.project, may_change(order)) {
-        (false, _) => "WebSearch",
+        (false, _) => web,
         (true, false) => "Read,Grep,Glob,WebSearch",
         (true, true) => "Read,Grep,Glob,Edit,Write,WebSearch",
     };
@@ -101,9 +108,9 @@ fn claude(command: &mut Command, order: &Order) -> Result<Paper, String> {
         "none",
         "--tools",
         tools,
-        // A search of the web asks otherwise, and nobody is there to answer.
+        // The web asks otherwise, and nobody is there to answer.
         "--allowedTools",
-        "WebSearch",
+        web,
         // "dontAsk" refuses whatever is not allowed already.
         "--permission-mode",
         if may_change(order) {
@@ -210,8 +217,8 @@ mod tests {
                 "Read,Grep,Glob,Edit,Write,WebSearch",
                 "acceptEdits",
             ),
-            (false, Access::Read, "WebSearch", "dontAsk"),
-            (false, Access::Edit, "WebSearch", "dontAsk"),
+            (false, Access::Read, "WebSearch,WebFetch", "dontAsk"),
+            (false, Access::Edit, "WebSearch,WebFetch", "dontAsk"),
         ] {
             let ready = prepare(&Order {
                 project,
@@ -222,6 +229,10 @@ mod tests {
             let args = args(&ready);
             assert!(follows(&args, "--tools", tools), "{args:?}");
             assert!(follows(&args, "--permission-mode", mode), "{args:?}");
+            let pages = args.iter().any(|arg| arg.contains("WebFetch"));
+            assert!(!(project && pages), "{args:?}");
+            let web = if project { "WebSearch" } else { tools };
+            assert!(follows(&args, "--allowedTools", web), "{args:?}");
             assert!(follows(&args, "--permission-prompts", "none"));
             for option in ["-p", "--restricted", "--strict-mcp-config"] {
                 assert!(args.iter().any(|arg| arg == option), "{option}");

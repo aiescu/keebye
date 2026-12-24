@@ -30,13 +30,13 @@ You choose this for each chat, and it counts from the next message on.
 
 | Choice | What Kee can do |
 | --- | --- |
-| **No folder** | Answer and search the web. Kee works in an empty folder of its own. |
+| **No folder** | Answer, search the web and, with Claude Code, open web pages. Kee works in an empty folder of its own. |
 | **Only look** | Read the folder you picked and search the web. Nothing is changed. Every new chat with a folder starts with it. |
 | **May change files** | Also change files in that folder. Stopping does not undo a change, and Keebye keeps no copy of what was there before, so use a folder that you can restore, for example with Git. |
 
 The two agents keep to this in different ways:
 
-- **Claude Code** gets only the tools for reading, searching and, if you allow it, changing files. It cannot run commands, so it cannot run your tests either. It sees the results of a web search and cannot open the pages.
+- **Claude Code** gets only the tools for reading, searching and, if you allow it, changing files. It cannot run commands, so it cannot run your tests either. With a folder it sees the results of a web search and cannot open the pages, so that a page cannot make it give away what stands in your files.
 - **Codex** can run commands inside its own sandbox. The sandbox has no network and keeps Codex from writing outside the folder and the system's folders for temporary files. It does not keep Codex from reading other files on your computer. Kee is told to leave them alone unless you name them. Its web search uses a stored index, not the live pages.
 
 Your own settings, rules and connected services for these agents do not count in a chat, so a model you chose there is not used either. Kee is also told never to commit, push, publish, send or pay. Read what Kee changed before you use it.
@@ -49,7 +49,7 @@ Your own settings, rules and connected services for these agents do not count in
 
 ## What leaves your computer
 
-Your messages, your notes and what Kee reads in the folder go to the provider of the agent it works with, as they do when you use that agent yourself. Words that Kee searches for go out as well. Keebye's own servers get nothing of a chat.
+Your messages, your notes and what Kee reads in the folder go to the provider of the agent it works with, as they do when you use that agent yourself. Words that Kee searches for go out as well, and a site whose page Kee opens sees the visit. Keebye's own servers get nothing of a chat.
 
 Your message is handed over in a way that other programs on this computer cannot see. Your notes reach Claude Code in a private file that is deleted afterwards. Codex takes them on its command line, where other programs can read them in the list of running programs while it works.
 
