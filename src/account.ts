@@ -213,7 +213,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     line("account-when", words.when);
     write(byId("account-until"), words.until);
     line("account-more", words.more);
-    line("account-note", said?.at === "card" ? said.text : plan.status === "paused" ? "Keebye also checks by itself as soon as you are online." : "");
+    line("account-note", said?.at === "card" ? said.text : plan.status === "paused" ? "Keebye also checks by itself every ten minutes while you are online." : "");
     show("sign-in", plan.action === "sign_in");
     show("upgrade", plan.action === "upgrade");
     show("manage-plan", plan.action === "manage");

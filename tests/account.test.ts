@@ -213,7 +213,7 @@ test("a paused Pro says why, checks when asked and says what came of it", async 
   account.render({ ...ada, premium_verification_required: true }, true); await settle();
   expect(buttons()).toEqual(["Check now"]);
   // Under the card stands what Keebye does by itself, and the answer takes its place there.
-  expect(el("account-note").textContent).toBe("Keebye also checks by itself as soon as you are online.");
+  expect(el("account-note").textContent).toBe("Keebye also checks by itself every ten minutes while you are online.");
   // The card has the button, so the row below has none.
   expect(el("account-offline").textContent).toMatch(/^Dictation works offline until/);
   expect(el("pro-check").hidden).toBe(true);
