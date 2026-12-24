@@ -32,6 +32,9 @@ test("the button that folds the sidebar stands still, so a second press finds it
   expect(left).toBeGreaterThanOrEqual(folded);
   const room = Number(/#context-title \{ margin-left: (\d+)px/.exec(css)![1]);
   expect(end).toBeLessThanOrEqual(folded + px(".page", "--gutter") + room);
+  // Out there it can be seen and pressed: the sidebar does not cut it off, and the page does not lie over it.
+  for (const line of css.split("\n").filter(line => /^(body\S*)? ?\.sidebar \{/.test(line))) expect(line).not.toMatch(/overflow|contain: |clip/);
+  expect(Number(value(".sidebar", "z-index"))).toBeGreaterThan(0);
   // Under 700px there is no button and so no room for one.
   expect(css).toContain("@media (min-width: 701px) { body[data-collapsed=\"true\"] #context-title {");
 });
@@ -39,6 +42,8 @@ test("the button that folds the sidebar stands still, so a second press finds it
 test("the names in the sidebar are cut by its edge and never squeezed", () => {
   for (const name of [".tabs button, .refer-open", ".sidebar-account"]) expect(block(name), name).toContain("overflow: hidden");
   expect(block(".tabs button, .refer-open")).toContain("white-space: nowrap");
+  // Nothing lets a name become narrower than its words, or ends it with dots.
+  for (const line of css.split("\n").filter(line => line.includes(".nav-label"))) expect(line).not.toMatch(/[{;\s](min-width|max-width|width|flex(-\w+)?|overflow|text-overflow): /);
   // The name of the account and its badge keep the width they have in the open sidebar.
   const wide = px(".sidebar", "width");
   expect(px(".account-row", "width")).toBe(wide - 2 * px(".sidebar-body", "padding", 1) - px(".sidebar-account", "padding", 3) - px(".sidebar-account", "padding", 1));
