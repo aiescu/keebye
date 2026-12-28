@@ -23,7 +23,7 @@ test("the edge of a field and a switch that is off can be seen at night", () => 
   for (const surface of ["bg", "card", "field"]) expect(contrast("field-line", surface), surface).toBeGreaterThanOrEqual(3);
   for (const surface of ["bg", "card"]) expect(contrast("track", surface), surface).toBeGreaterThanOrEqual(3);
 });
-test("quiet text can be read on the sky of the Terminals start screen, at night and by day", () => {
+test("quiet text can be read on the sky of the first page of the Factory, at night and by day", () => {
   const [night, day] = readFileSync("src/theme.css", "utf8").split("@media (prefers-color-scheme: light)");
   for (const half of [night, day]) {
     const value = (name: string) => new RegExp(`--${name}: ([^;]+);`).exec(half)![1];

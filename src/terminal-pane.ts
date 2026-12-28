@@ -2,9 +2,13 @@
 // the pane asks or says about it.
 
 import { appIcon, terminalIcon } from "./app-icons";
+import { preventHeldActivation } from "./activation";
 import { calls, type Size } from "./terminal-calls";
+import type { FigureState } from "./figures";
+import { limitWords } from "./room-state";
+import { openDraftPanel, type DraftPanel } from "./terminal-draft";
 import { describe, hover, iconButton, keys, make, textButton, write } from "./terminal-dom";
-import { Activity, AGENTS, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, type Agent, type Status, type Terminal } from "./terminal-state";
+import { AGENTS, draftWords, placeName, plainTitle, planHint, planned, STATUS_HINT, statusLabel, statusOf, unsettled, type Agent, type Draft, type Status, type Terminal } from "./terminal-state";
 import { inTurn, OutputOrder, TerminalView } from "./terminal-view";
 import type { Place } from "./terminal-layout";
 
@@ -22,7 +26,15 @@ export interface PaneOwner {
   /** A link was clicked without the key that opens it. */
   hintLink(): void;
   failed(error: unknown): void;
+  /** What the app says the agent is at, once it has said so. */
+  stands(id: string): FigureState | undefined;
 }
+
+/** What the chip leaves out in a narrow pane: the ring in front of the time says that it waits. */
+const WIDE = /(^Waiting until | for the reset$)/;
+
+/** A prompt usually waits a few seconds until its program is ready. Longer than this is worth a word. */
+const WAITS_LONG = 12_000;
 
 export interface Look { fontSize: number; screenReader: boolean }
 
@@ -33,14 +45,16 @@ export class Pane {
   /** Null until the program has started. */
   terminal: Terminal | null = null;
   status: Status | "starting" = "starting";
+  /** The word on its chip. */
+  word = "";
   readonly root = make("section", "pane");
   readonly body = make("div", "pane-body");
   readonly view: TerminalView;
   readonly order: OutputOrder;
+  readonly draftButton = textButton("Review draft", "pane-draft");
   readonly planButton = iconButton("loop", "Autonomous mode");
   readonly enlargeButton = iconButton("open-in-full", "Enlarge");
   readonly moreButton = iconButton("more", "More", "Open another like this, or have the output read to a screen reader");
-  private activity = new Activity();
   private readonly name = make("strong");
   private readonly title = make("span", "pane-title");
   private readonly chip = make("span", "term-chip");
@@ -49,14 +63,17 @@ export class Pane {
   work = "";
   /** From here on nothing that fails for this terminal is worth a sentence. */
   closing = false;
+  private draftPanel: DraftPanel | null = null;
+  /** The words of a draft as the person has changed them. */
+  private edited: { draft: number; text: string } | null = null;
+  private waitsSince: number | null = null;
   private asking: HTMLElement | null = null;
   private ended: HTMLElement | null = null;
   private readonly input = inTurn<string>(data => this.call(id => calls.input(id, data)).catch(error => { if (this.terminal?.running) this.failed(error); }), (a, b) => a + b);
   private readonly resize = inTurn<Size>(size => this.call(id => calls.resize(id, size)), (_, last) => last);
 
-  constructor(readonly agent: Agent, name: string, look: Look, private readonly owner: PaneOwner) {
-    write(this.name, name);
-    write(this.title, AGENTS[agent]);
+  /** `first` is where it opens, until the app has answered. */
+  constructor(readonly agent: Agent, private readonly first: string, look: Look, private readonly owner: PaneOwner) {
     this.root.setAttribute("role", "group");
     this.root.append(this.header(), this.body);
     for (const button of [this.planButton, this.moreButton]) button.setAttribute("aria-expanded", "false");
@@ -64,13 +81,13 @@ export class Pane {
     this.moreButton.setAttribute("aria-haspopup", "menu");
     this.view = new TerminalView(this.body, {
       ...look,
-      onInput: data => { this.activity.typed(Date.now()); this.input(data); },
+      onInput: data => this.input(data),
       onResize: size => this.resize(size),
       onLink: url => owner.openLink(url),
       onLinkPress: () => owner.hintLink(),
       onSkipped: () => void this.attach(false),
     });
-    this.order = new OutputOrder(data => { this.activity.output(Date.now()); this.view.write(data); }, () => void this.attach(false));
+    this.order = new OutputOrder(data => this.view.write(data), () => void this.attach(false));
     this.root.addEventListener("focusin", () => owner.entered(this));
     this.view.host.addEventListener("focusin", () => owner.keyboard(this, true));
     this.view.host.addEventListener("focusout", () => owner.keyboard(this, false));
@@ -82,13 +99,20 @@ export class Pane {
     const names = make("div", "pane-names");
     names.append(this.name, this.title);
     const buttons = make("div", "pane-buttons");
+    this.draftButton.setAttribute("aria-haspopup", "dialog");
+    this.draftButton.setAttribute("aria-expanded", "false");
+    this.draftButton.onclick = () => this.review();
     if (this.agent !== "shell") buttons.append(this.planButton);
     buttons.append(this.enlargeButton, this.moreButton, this.closeButton);
-    head.append(agentIcon(this.agent), names, this.chip, buttons);
+    const mark = make("span", "pane-mark");
+    mark.append(agentIcon(this.agent));
+    head.append(mark, names, this.chip, buttons);
     this.planButton.onclick = () => this.owner.openPlan(this, this.planButton);
     this.enlargeButton.onclick = () => this.owner.enlarge(this);
     this.moreButton.onclick = () => this.owner.openMenu(this, this.moreButton);
     this.closeButton.onclick = () => this.askToClose();
+    // The keyboard comes here from a panel that has just closed under a key.
+    head.addEventListener("keydown", preventHeldActivation);
     // A press on the bar goes to the terminal, as in every terminal app. The chip leads to what it talks about.
     head.addEventListener("mousedown", event => { if (!(event.target as Element).closest("button")) event.preventDefault(); });
     head.addEventListener("click", event => {
@@ -112,7 +136,6 @@ export class Pane {
   /** The app's newest word about this terminal. */
   update(terminal: Terminal): void {
     const first = !this.terminal;
-    if (first) this.activity = new Activity(terminal.log[terminal.log.length - 1]?.what === "finished");
     this.terminal = terminal;
     // Someone clicked into the pane while its program was still starting.
     if (first && this.view.focused) this.owner.keyboard(this, true);
@@ -128,6 +151,13 @@ export class Pane {
       this.view.replay(data, fresh);
       this.order.attached(seq);
     } catch (error) { this.failed(error); }
+  }
+
+  /** One line between the header and the terminal: what to do here, and the button that leads back. */
+  guide(text: string, back: HTMLButtonElement): void {
+    const line = make("div", "pane-guide");
+    line.append(make("p", "", text), back);
+    this.body.before(line);
   }
 
   /** Put the pane into the grid, or out of sight when it is on another page. */
@@ -147,28 +177,70 @@ export class Pane {
   /** Update the words in the header. Runs every second, so it writes only what changed. */
   refresh(now = Date.now()): void {
     const { terminal } = this;
-    this.status = terminal ? statusOf(terminal, this.activity, now) : "starting";
+    this.status = terminal ? statusOf(terminal, this.owner.stands(terminal.id)) : "starting";
     this.root.dataset.status = this.status;
     this.chip.dataset.status = this.status;
-    const label = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";
-    write(this.chip, label);
+    const label = this.word = terminal ? statusLabel(terminal, this.status as Status, now) : "Starting";
+    if (this.chip.textContent !== label) {
+      const words = make("span");
+      words.append(...label.split(WIDE).filter(Boolean).map(part => WIDE.test(part) ? make("span", "chip-more", part) : part));
+      this.chip.replaceChildren(words);
+    }
     this.chip.hidden = !label;
     hover(this.chip, STATUS_HINT[this.status]);
+    const place = terminal ? placeName(terminal) : this.first;
     if (terminal) {
-      const place = placeName(terminal), title = plainTitle(terminal.title);
-      write(this.name, place);
+      const title = plainTitle(terminal.title);
       // Codex calls its terminal like the folder. The name of the agent says more than the same word twice.
       this.work = title === place || title === AGENTS[terminal.agent] ? "" : title;
-      write(this.title, this.work || AGENTS[terminal.agent]);
-      hover(this.name, terminal.project || "Your home folder");
-      hover(this.title, this.title.textContent!);
-      const on = planned(terminal.plan);
+      const on = planned(terminal.plan) || !!terminal.limits;
       this.planButton.toggleAttribute("data-on", on);
-      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planHint(terminal.plan, terminal.repeats));
+      describe(this.planButton, "Autonomous mode, " + (on ? "on" : "off"), planned(terminal.plan) || !on ? planHint(terminal.plan, terminal.repeats) : limitWords(terminal, now));
     }
-    const label2 = [AGENTS[this.agent] + " in " + this.name.textContent, label].filter(Boolean).join(", ");
+    const work = this.work || AGENTS[this.agent], path = terminal ? terminal.project || "Your home folder" : place;
+    write(this.name, place);
+    write(this.title, work);
+    hover(this.name, path);
+    hover(this.title, work);
+    this.showDraft(now);
+    const unsent = this.draft && draftWords(this.draft, true).title;
+    const label2 = [`${AGENTS[this.agent]} in ${place}`, label, unsent].filter(Boolean).join(", ");
     if (this.root.getAttribute("aria-label") !== label2) this.root.setAttribute("aria-label", label2);
     this.showEnded(this.status === "ended");
+  }
+
+  /** The prompt that waits for a decision of the person. */
+  get draft(): Draft | null {
+    const draft = this.terminal?.draft ?? null;
+    return unsettled(draft) ? draft : null;
+  }
+
+  private showDraft(now: number): void {
+    const draft = this.terminal?.draft ?? null, open = this.draftPanel;
+    this.waitsSince = draft && !this.draft ? this.waitsSince ?? now : null;
+    const on = !!draft && (!!this.draft || now - this.waitsSince! >= WAITS_LONG);
+    if (this.edited && this.edited.draft !== draft?.id) this.edited = null;
+    if (draft) describe(this.draftButton, "Review draft", draftWords(draft, this.terminal!.running).title + ". Click to read it.");
+    if (open && open.draft === draft?.id) return open.update();
+    // Not into the terminal: a Return meant for the panel would send what stands there.
+    const held = this.draftButton === document.activeElement || !!open?.root.contains(document.activeElement);
+    open?.close();
+    // First in the header, where F6 goes.
+    if (on && !this.draftButton.isConnected) this.root.querySelector(".pane-buttons")!.prepend(this.draftButton);
+    if (!on) this.draftButton.remove();
+    if (held && !on) this.focusHeader();
+  }
+
+  private review(): void {
+    const draft = this.terminal?.draft;
+    if (this.draftPanel) return this.draftPanel.close();
+    if (!draft) return;
+    this.draftPanel = openDraftPanel(this, draft, {
+      edited: this.edited?.text ?? draft.text,
+      edit: text => { this.edited = { draft: draft.id, text }; },
+      settled: (terminal, pressed) => { this.update(terminal); if (pressed) this.focus(); },
+      closed: () => { this.draftPanel = null; },
+    });
   }
 
   focus(): void {
@@ -179,17 +251,19 @@ export class Pane {
   /** The first control of the header, where F6 goes. */
   focusHeader(): void { this.root.querySelector<HTMLElement>(".pane-buttons button")!.focus(); }
 
-  /** A running program is ended only after a second, differently worded click. */
+  /** A running program is ended only after a second, differently worded click. So is a draft given up. */
   askToClose(): void {
-    if (!this.terminal?.running) return this.owner.close(this);
+    const running = !!this.terminal?.running;
+    if (!running && !this.draft) return this.owner.close(this);
     if (this.asking) return this.asking.querySelector("button")!.focus();
     const box = this.asking = make("div", "pane-ask");
     box.setAttribute("role", "alertdialog");
-    const text = make("p", "", this.agent === "shell" ? "End this shell and everything that runs in it?"
-      : `End ${AGENTS[this.agent]} in ${placeName(this.terminal)}?` + (this.status === "working" ? " It is still working." : ""));
-    text.id = "ask-" + this.terminal.id;
+    const question = !running ? "Remove this terminal?" : this.agent === "shell" ? "End this shell and everything that runs in it?"
+      : `End ${AGENTS[this.agent]} in ${placeName(this.terminal!)}?` + (this.status === "working" ? " It is still working." : "");
+    const text = make("p", "", question + (this.draft ? " The prompt that was not sent goes with it." : ""));
+    text.id = "ask-" + this.terminal!.id;
     box.setAttribute("aria-labelledby", text.id);
-    const keep = textButton("Keep it", "pill-button"), end = textButton("End terminal", "pill-button danger");
+    const keep = textButton("Keep it", "pill-button"), end = textButton(running ? "End terminal" : "Remove both", "pill-button danger");
     const settle = () => { box.remove(); this.asking = null; };
     keep.onclick = () => { settle(); this.focus(); };
     // The keyboard waits in the terminal, so the next one gets it once this one is gone.
@@ -211,13 +285,14 @@ export class Pane {
     const again = textButton("Start again", "pill-button"), remove = textButton("Remove");
     hover(again, "Start the same program in the same folder");
     again.onclick = () => this.owner.restart(this);
-    remove.onclick = () => this.owner.close(this);
+    remove.onclick = () => this.askToClose();
     bar.append(make("p", "", AGENTS[this.agent] + " has ended" + (code ? ` with code ${code}.` : ".")), again, remove);
     this.root.append(bar);
   }
 
   dispose(): void {
     this.closing = true;
+    this.draftPanel?.close();
     this.view.dispose();
     this.root.remove();
   }

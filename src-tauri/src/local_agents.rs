@@ -11,7 +11,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keebye_core::autonomy::LimitKind;
+use keebye_core::excerpt::{clip, first_line, shorten, shown_path};
 use keebye_core::questions::asks_for_input;
+use keebye_core::run_state::{self, Report, RunKind};
 use keebye_core::task_limit::{self, Limit, Tries};
 use keebye_core::tasks::{Draft, Job, JobState, Project, UsageLimit, Verification};
 use serde::Serialize;
@@ -54,6 +56,14 @@ impl Agent {
         match self {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
+        }
+    }
+
+    /// What the page calls it.
+    fn id(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
         }
     }
 
@@ -166,15 +176,6 @@ pub enum Event {
         error: bool,
     },
     Nothing,
-}
-
-fn shorten(text: &str, max: usize) -> String {
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= max {
-        one_line
-    } else {
-        one_line.chars().take(max - 1).collect::<String>() + "…"
-    }
 }
 
 fn file_name(path: &str) -> &str {
@@ -405,19 +406,6 @@ impl Activity {
     }
 }
 
-/// `text` cut to at most `max` bytes on a character boundary, with "…" when
-/// it was cut. Line breaks are kept.
-fn clip(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut end = max.saturating_sub('…'.len_utf8());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
-}
-
 /// [`clip`] for a text that matters most at its end: the start is cut.
 fn clip_start(text: &str, max: usize) -> String {
     if text.len() <= max {
@@ -428,16 +416,6 @@ fn clip_start(text: &str, max: usize) -> String {
         start += 1;
     }
     format!("…{}", &text[start..])
-}
-
-/// A path as shown: relative to the job's folder when inside it.
-fn shown_path(path: &str, dir: &Path) -> String {
-    Path::new(path)
-        .strip_prefix(dir)
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| path.to_string())
 }
 
 /// `- old` / `+ new` lines for one replacement.
@@ -467,14 +445,6 @@ fn result_text(content: Option<&serde_json::Value>) -> String {
             .join("\n"),
         _ => String::new(),
     }
-}
-
-/// The first line with something on it, for a title.
-fn first_line(text: &str) -> &str {
-    text.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
 }
 
 /// A long text's detail: the whole text when the title could not hold it.
@@ -838,6 +808,7 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 
 // --- What is installed ------------------------------------------------------
 
+mod folders;
 mod install;
 use install::installed;
 pub(crate) mod picker;
@@ -873,6 +844,12 @@ pub(crate) fn program(agent: Agent) -> Option<Program> {
         args: command.get_args().map(Into::into).collect(),
         path: found.path,
     })
+}
+
+/// Where programs are looked for. An app started from the Finder knows fewer
+/// folders than the person's own terminal.
+pub(crate) fn search_path() -> Option<std::ffi::OsString> {
+    installed().path
 }
 
 pub fn available() -> bool {
@@ -1050,10 +1027,12 @@ impl Run {
         touch(&mut self.job);
     }
 
-    /// The job for the page, with the access that a reply runs with too.
+    /// The job for the page, with its agent and the access that a reply runs
+    /// with too.
     fn shown(&self) -> Job {
         Job {
             autonomy: Some(self.autonomy.clone()),
+            agent: Some(self.agent.id().into()),
             ..self.job.clone()
         }
     }
@@ -1107,7 +1086,7 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 /// [`iso8601_utc`] for a time in the future, in Unix seconds.
-fn iso8601_at(secs: i64) -> String {
+pub(crate) fn iso8601_at(secs: i64) -> String {
     iso8601_utc(UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64))
 }
 
@@ -1488,6 +1467,7 @@ fn reserve(scope: Scope, request: Start<'_>) -> Result<Reserved, String> {
         task: prompt.clone(),
         state: JobState::Running,
         autonomy: None,
+        agent: None,
         verification: request.verify.then_some(Verification::Pending),
         limit: None,
         round: (request.times > 1).then_some(1),
@@ -1555,6 +1535,28 @@ pub fn jobs(scope: Scope) -> Vec<Job> {
         .filter(|r| r.scope == scope)
         .map(Run::shown)
         .collect()
+}
+
+/// How every task stands, newest first.
+pub fn reports(scope: Scope) -> Vec<Report> {
+    let unix = unix_now();
+    let utc_offset = crate::insights::utc_offset(unix);
+    let report = |run: &Run| {
+        let (standing, line) = run_state::of_task(&run.job, unix, utc_offset);
+        Report {
+            id: run.job.id.clone(),
+            kind: RunKind::Task,
+            name: run.agent.label().to_owned(),
+            project: run.job.project.clone().unwrap_or_default(),
+            state: standing.state,
+            line,
+            since_ms: unix * 1_000,
+            why: standing.why,
+        }
+    };
+    let store = store();
+    let runs = store.runs.iter().filter(|run| run.scope == scope);
+    runs.map(report).collect()
 }
 
 /// How many tasks run or wait for something. All of them end with Keebye.
@@ -1782,10 +1784,11 @@ pub fn revoke_superseded(scope: Scope) {
 }
 
 pub(crate) mod command;
+pub(crate) mod exchange;
 pub(crate) mod process;
 mod runner;
 mod verification;
-pub use runner::Context;
+pub use runner::{Context, Permit};
 
 #[cfg(test)]
 mod runner_tests;
@@ -2151,9 +2154,6 @@ mod tests {
         let detail = lines[0].detail.as_deref().unwrap();
         assert!(detail.len() <= MAX_DETAIL);
         assert!(detail.ends_with('…'));
-        // A cut never splits a character.
-        assert_eq!(clip("ééé", 5), "é…");
-        assert_eq!(clip("abc", 5), "abc");
     }
 
     #[test]
@@ -2229,6 +2229,7 @@ mod tests {
                 task: "t".into(),
                 state: JobState::Running,
                 autonomy: None,
+                agent: None,
                 verification: None,
                 limit: None,
                 round: None,
@@ -2260,11 +2261,12 @@ mod tests {
     }
 
     #[test]
-    fn a_job_shows_the_access_its_replies_run_with() {
+    fn a_job_shows_its_agent_and_the_access_its_replies_run_with() {
         let mut run = test_run();
         run.autonomy = "read".into();
         let shown = serde_json::to_value(run.shown()).unwrap();
         assert_eq!(shown["autonomy"], "read");
+        assert_eq!(shown["agent"], "codex");
     }
 
     #[test]

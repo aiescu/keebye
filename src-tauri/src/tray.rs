@@ -130,20 +130,21 @@ pub(crate) fn set_question_pending(app: &AppHandle, pending: bool) {
     }
 }
 
-/// Terminals run on without their window, so the menu tells when one waits.
-struct TerminalsEntry(MenuItem<Wry>);
+/// Terminals and tasks run on without their window, so the menu tells when one
+/// needs the person.
+struct FactoryEntry(MenuItem<Wry>);
 
-pub(crate) fn set_terminals_waiting(app: &AppHandle, waiting: usize) {
-    if let Some(item) = app.try_state::<TerminalsEntry>() {
-        let _ = item.0.set_text(terminals_label(waiting));
+pub(crate) fn set_needing(app: &AppHandle, needing: usize) {
+    if let Some(entry) = app.try_state::<FactoryEntry>() {
+        let _ = entry.0.set_text(factory_label(needing));
     }
 }
 
-fn terminals_label(waiting: usize) -> String {
-    match waiting {
-        0 => "Terminals…".into(),
-        1 => "Terminals… (1 needs you)".into(),
-        _ => format!("Terminals… ({waiting} need you)"),
+fn factory_label(needing: usize) -> String {
+    match needing {
+        0 => "Factory…".into(),
+        1 => "Factory… (1 needs you)".into(),
+        _ => format!("Factory… ({needing} need you)"),
     }
 }
 
@@ -180,8 +181,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let recover_item =
         MenuItemBuilder::with_id("recover_last", "Copy Last Dictation").build(app)?;
     let history_item = MenuItemBuilder::with_id("history", "Dictation History…").build(app)?;
-    let terminals_item = MenuItemBuilder::with_id("terminals", terminals_label(0)).build(app)?;
-    app.manage(TerminalsEntry(terminals_item.clone()));
+    let factory_item = MenuItemBuilder::with_id("factory", factory_label(0)).build(app)?;
+    app.manage(FactoryEntry(factory_item.clone()));
 
     let language = LanguageMenu::build(app)?;
     for event in ["settings-changed", "auth-state-changed"] {
@@ -206,9 +207,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .item(&enable_item)
         .item(&dismiss)
         .separator()
+        .item(&factory_item)
         .item(&recover_item)
         .item(&history_item)
-        .item(&terminals_item)
         .item(&language.submenu)
         .item(&settings_item)
         .separator()
@@ -224,7 +225,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             let label = availability_label(reason);
             let _ = availability_item.set_text(format!("Dictation: {label}"));
             if let Some(tray) = status_app.tray_by_id("keebye-tray") {
-                let _ = tray.set_tooltip(Some(format!("Keebye — {label}")));
+                let _ = tray.set_tooltip(Some(format!("Keebye: {label}")));
             }
         }
     });
@@ -262,7 +263,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 // history window on the main thread.
                 let _ = app.emit("open-history", ());
             }
-            "terminals" => crate::windows::show_terminals_from_tray(app),
+            "factory" => crate::windows::show_terminals_from_tray(app),
             "settings" => {
                 // A global `open-settings` listener (registered in `lib.rs`)
                 // creates/focuses the settings window on the main thread.
@@ -285,7 +286,7 @@ fn availability_label(reason: &str) -> &'static str {
         "disabled" => "Disabled",
         "permissions" => "Permissions required",
         "secure_input" => "Paused for secure input",
-        "insertion" => "Check typing access in Account",
+        "insertion" => "Check typing access in Settings",
         "shortcut" => "Shortcut unavailable",
         _ => "Busy",
     }
@@ -297,10 +298,10 @@ mod tests {
     use crate::app_state::AvailabilityReason::{self, *};
 
     #[test]
-    fn the_menu_tells_how_many_terminals_wait() {
-        assert_eq!(terminals_label(0), "Terminals…");
-        assert_eq!(terminals_label(1), "Terminals… (1 needs you)");
-        assert_eq!(terminals_label(3), "Terminals… (3 need you)");
+    fn the_menu_tells_how_many_in_the_factory_wait() {
+        assert_eq!(factory_label(0), "Factory…");
+        assert_eq!(factory_label(1), "Factory… (1 needs you)");
+        assert_eq!(factory_label(3), "Factory… (3 need you)");
     }
 
     #[test]
@@ -312,7 +313,7 @@ mod tests {
             Disabled => "Disabled",
             Permissions => "Permissions required",
             SecureInput => "Paused for secure input",
-            Insertion => "Check typing access in Account",
+            Insertion => "Check typing access in Settings",
             Shortcut => "Shortcut unavailable",
             Busy => "Busy",
         };

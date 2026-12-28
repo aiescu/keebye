@@ -1,17 +1,32 @@
 //! The list of terminals with real programs in it: small shell scripts that
 //! stand in for shells and agents.
 use super::*;
-use keebye_core::autonomy::{Repeat, CONTINUE};
+use keebye_core::autonomy::{Repeat, Stop, CONTINUE};
+use keebye_core::delivery::Delivery;
+use keebye_core::owner::Account;
+use keebye_core::run_state::{RunKind, RunState, Why};
 use portable_pty::CommandBuilder;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Condvar;
 use std::time::Duration;
 
+#[path = "run_tests.rs"]
+mod run_tests;
+
 const PATIENCE: Duration = Duration::from_secs(30);
+const CONVERSATION: &str = "019fe8f3-e859-7f6d-90fd-b72a079d5050";
 
 /// A page that writes down what it is told.
 #[derive(Default)]
 struct Notes {
     told: Mutex<Vec<(String, u64, String)>>,
+    /// Runs as they were written down, and those that were forgotten.
+    runs: Mutex<Vec<(Account, Record)>>,
+    forgotten: Mutex<Vec<String>>,
+    /// How each terminal stood, one after the other.
+    stood: Mutex<Vec<Report>>,
+    /// Happens once, while the next report is on its way.
+    meanwhile: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     news: Condvar,
 }
 
@@ -27,11 +42,78 @@ impl Page for Notes {
     fn changed(&self) {
         self.news.notify_all();
     }
+
+    fn remember(&self, owner: &Account, record: Record) {
+        self.runs.lock().unwrap().push((owner.clone(), record));
+    }
+
+    fn forget(&self, _: &Account, id: &str) {
+        self.forgotten.lock().unwrap().push(id.into());
+    }
+
+    fn stands(&self, report: Report) {
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(run) = meanwhile {
+            run();
+        }
+        self.stood.lock().unwrap().push(report);
+    }
+
+    fn gone(&self, id: &str) {
+        self.stood.lock().unwrap().retain(|report| report.id != id);
+    }
+}
+
+fn ana() -> Account {
+    Account::new("ana@example.com".into(), Some(1))
+}
+
+fn ben() -> Account {
+    Account::new("ben@example.com".into(), Some(2))
+}
+
+/// Who is signed in, for a test to change. Ana has Pro at first.
+struct Login {
+    who: Mutex<Option<Account>>,
+    pro: AtomicBool,
+    /// Runs whenever somebody asks for Pro.
+    asked: Mutex<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Accounts for Login {
+    fn who(&self) -> Option<Account> {
+        self.who.lock().unwrap().clone()
+    }
+
+    fn may_work(&self) -> bool {
+        let asked = self.asked.lock().unwrap().clone();
+        asked();
+        self.pro.load(Ordering::Relaxed)
+    }
+}
+
+impl Login {
+    fn when_asked(&self, run: impl Fn() + Send + Sync + 'static) {
+        *self.asked.lock().unwrap() = Arc::new(run);
+    }
+
+    /// Runs once, when the thread that writes has asked `before` times already.
+    fn when_writing(&self, before: usize, run: impl Fn() + Send + Sync + 'static) {
+        let asked = AtomicUsize::new(0);
+        self.when_asked(move || {
+            // Every other thread has a name.
+            let writes = std::thread::current().name().is_none();
+            if writes && asked.fetch_add(1, Ordering::Relaxed) == before {
+                run();
+            }
+        });
+    }
 }
 
 struct Desk {
     terminals: Arc<Terminals>,
     notes: Arc<Notes>,
+    login: Arc<Login>,
 }
 
 impl Drop for Desk {
@@ -49,28 +131,61 @@ fn script(code: &str) -> Prepare {
         Ok(launch::Ready {
             command,
             paste: prompt.map(keys::prompt),
+            conversation: Some(CONVERSATION.into()),
         })
     })
+}
+
+fn about(agent: Agent) -> About {
+    About {
+        agent,
+        access: Access::Ask,
+        project: "/somewhere".into(),
+        project_name: "somewhere".into(),
+    }
 }
 
 impl Desk {
     fn new() -> Self {
         let notes = Arc::new(Notes::default());
+        let login = Arc::new(Login {
+            who: Mutex::new(Some(ana())),
+            pro: AtomicBool::new(true),
+            asked: Mutex::new(Arc::new(|| {})),
+        });
+        let terminals = Terminals::new(notes.clone(), login.clone());
+        terminals.follow_account();
         Self {
-            terminals: Terminals::new(notes.clone()),
+            terminals,
             notes,
+            login,
         }
     }
 
+    /// Somebody else is signed in from now on, or nobody.
+    fn sign_in(&self, who: Option<Account>) {
+        *self.login.who.lock().unwrap() = who;
+        self.terminals.account_changed();
+    }
+
+    fn set_pro(&self, pro: bool) {
+        self.login.pro.store(pro, Ordering::Relaxed);
+        self.terminals.account_changed();
+    }
+
     fn open(&self, agent: Agent, code: &str, prompt: Option<&str>) -> Result<String, String> {
-        let about = About {
-            agent,
-            access: Access::Ask,
-            project: "/somewhere".into(),
-            project_name: "somewhere".into(),
-        };
+        self.open_with(agent, script(code), prompt)
+    }
+
+    fn open_with(
+        &self,
+        agent: Agent,
+        prepare: Prepare,
+        prompt: Option<&str>,
+    ) -> Result<String, String> {
+        let about = about(agent);
         let size = pty::size(80, 24);
-        let opened = self.terminals.open(about, script(code), prompt, size)?;
+        let opened = self.terminals.open(about, prepare, prompt, size, ana())?;
         Ok(opened.id)
     }
 
@@ -79,7 +194,7 @@ impl Desk {
     }
 
     fn view(&self, id: &str) -> Terminal {
-        self.live(id).view()
+        self.live(id).view(Some(&ana()))
     }
 
     fn text(&self, id: &str) -> String {
@@ -96,7 +211,7 @@ impl Desk {
                 !late,
                 "no {what}: {:?} {:?}",
                 self.text(id),
-                self.terminals.find(id).map(|live| live.view())
+                self.terminals.find(id).map(|live| live.view(Some(&ana())))
             );
             let told = self.notes.told.lock().unwrap();
             let _ = self
@@ -106,8 +221,12 @@ impl Desk {
         }
     }
 
+    /// The program can answer before the writer has said that it is done.
     fn until_text(&self, id: &str, needle: &str) {
-        self.until(needle, id, |desk| desk.text(id).contains(needle));
+        self.until(needle, id, |desk| {
+            desk.text(id).contains(needle)
+                && desk.terminals.find(id).is_ok_and(|live| live.is_idle())
+        });
     }
 
     fn until_ended(&self, id: &str) {
@@ -119,7 +238,7 @@ impl Desk {
         let mut now = Moment::now();
         now.instant += later;
         now.unix += later.as_secs() as i64;
-        self.terminals.look(&now, &|| true)
+        self.terminals.look(&now)
     }
 }
 
@@ -205,16 +324,17 @@ fn a_program_that_starts_while_keebye_quits_ends_too() {
 #[test]
 fn closing_during_the_start_ends_the_program() {
     let desk = Desk::new();
-    let about = About {
-        agent: Agent::Shell,
-        access: Access::Ask,
-        project: String::new(),
-        project_name: String::new(),
-    };
+    let about = about(Agent::Shell);
     let page = desk.notes.clone();
-    let live = Arc::new(Live::new(about, script("sleep 600"), page, Arc::default()));
+    let live = Arc::new(Live::new(
+        about,
+        script("sleep 600"),
+        page,
+        desk.login.clone(),
+        Arc::default(),
+    ));
     live.stop();
-    assert!(live.start(pty::size(80, 24), None).is_err());
+    assert!(live.start(pty::size(80, 24), None, ana()).is_err());
     desk.until("end", &live.id, |_| !live.running());
 }
 
@@ -222,14 +342,11 @@ fn closing_during_the_start_ends_the_program() {
 fn a_failed_start_leaves_no_terminal_and_no_taken_seat() {
     let desk = Desk::new();
     for _ in 0..MAX_TERMINALS + 1 {
-        let about = About {
-            agent: Agent::Shell,
-            access: Access::Ask,
-            project: String::new(),
-            project_name: String::new(),
-        };
+        let about = about(Agent::Shell);
         let gone: Prepare = Box::new(|_| Err("The folder is gone.".into()));
-        let opened = desk.terminals.open(about, gone, None, pty::size(80, 24));
+        let opened = desk
+            .terminals
+            .open(about, gone, None, pty::size(80, 24), ana());
         assert_eq!(opened.unwrap_err(), "The folder is gone.");
     }
     assert!(desk.terminals.all().is_empty());
@@ -253,8 +370,8 @@ fn a_restart_keeps_the_terminal_and_goes_on_counting() {
             times: 3,
         }),
     };
-    desk.live(&id).set_plan(plan);
-    assert!(desk.live(&id).restart(pty::size(80, 24)).is_err());
+    desk.live(&id).set_plan(plan, Some(&ana()));
+    assert!(desk.live(&id).restart(pty::size(80, 24), ana()).is_err());
     desk.live(&id).input("\r".into()).unwrap();
     desk.until_ended(&id);
     let ended = desk.view(&id);
@@ -266,7 +383,7 @@ fn a_restart_keeps_the_terminal_and_goes_on_counting() {
     assert_eq!(desk.live(&id).input("x".into()), Err(pty::ENDED));
     let before = desk.live(&id).attach().seq;
 
-    desk.live(&id).restart(pty::size(100, 30)).unwrap();
+    desk.live(&id).restart(pty::size(100, 30), ana()).unwrap();
     desk.until("second hello", &id, |desk| {
         desk.text(&id).matches("hello").count() == 2
     });
@@ -285,7 +402,6 @@ fn a_restart_keeps_the_terminal_and_goes_on_counting() {
     assert_eq!(attached.data, "hello\r\n");
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_restart_ends_what_the_program_before_left_running() {
     let desk = Desk::new();
@@ -296,7 +412,7 @@ fn a_restart_ends_what_the_program_before_left_running() {
     let left = text.split("left:").nth(1).unwrap().split('.').next();
     let left: i32 = left.unwrap().parse().unwrap();
     assert!(crate::terminal::started(left).is_some());
-    desk.live(&id).restart(pty::size(80, 24)).unwrap();
+    desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
     desk.until("the command's end", &id, |_| {
         crate::terminal::started(left).is_none()
     });
@@ -352,9 +468,9 @@ fn continue_now_keeps_the_prompt_for_a_hand_over() {
     let desk = Desk::new();
     let id = desk.open(Agent::Codex, INPUT_LINE, None).unwrap();
     desk.until_text(&id, LINE_READY);
-    assert!(desk.live(&id).say("Fix the parser"));
+    assert!(desk.live(&id).say("Fix the parser", Some(&ana())));
     desk.until_text(&id, "sent:Fix the parser.");
-    assert!(desk.live(&id).say(CONTINUE));
+    assert!(desk.live(&id).say(CONTINUE, Some(&ana())));
     desk.until_text(&id, "sent:Continue");
     assert_eq!(desk.view(&id).prompt.as_deref(), Some("Fix the parser"));
     // The page sends the same words.
@@ -371,7 +487,7 @@ fn dictated_words_wait_in_the_line_for_the_person() {
     desk.until_text(&id, "rm -rf build ls");
     assert!(!desk.text(&id).contains("^M"));
     // It is a draft now, so nothing is sent on top of it.
-    assert!(!desk.live(&id).say("other"));
+    assert!(!desk.live(&id).say("other", Some(&ana())));
 }
 
 #[test]
@@ -388,6 +504,729 @@ fn a_first_prompt_waits_for_a_quiet_moment() {
     desk.look(Duration::from_secs(4));
     desk.look(Duration::from_secs(6));
     assert_eq!(desk.text(&id), "ready>hello there^M");
+}
+
+/// Refuses whatever `refuses` names in the next terminal. Returns everything
+/// that Keebye tried to write there.
+fn spoil(refuses: fn(&str) -> bool) -> Arc<Mutex<Vec<String>>> {
+    let tried = Arc::new(Mutex::new(Vec::new()));
+    let list = tried.clone();
+    pty::tests::spoil_next(move |bytes| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let refused = refuses(&text);
+        list.lock().unwrap().push(text);
+        if refused {
+            Err(pty::tests::broken())
+        } else {
+            Ok(bytes.len())
+        }
+    });
+    tried
+}
+
+impl Desk {
+    /// Looks second after second, as the clock would.
+    fn look_until(&self, what: &str, id: &str, done: impl Fn(&Self) -> bool) {
+        for later in 1..60 {
+            if done(self) {
+                return;
+            }
+            self.look(Duration::from_secs(later));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("no {what}: {:?} {:?}", self.text(id), self.view(id));
+    }
+
+    /// Whether the person last heard that it needs them.
+    fn needs_person(&self, id: &str) -> bool {
+        let stood = self.notes.stood.lock().unwrap();
+        let last = stood.iter().rev().find(|report| report.id == id);
+        last.is_some_and(|report| report.state == RunState::NeedsYou)
+    }
+
+    /// The prompt that needs a look of the person.
+    fn draft(&self, id: &str) -> Option<(Delivery, String)> {
+        let draft = self.view(id).draft?;
+        draft
+            .state
+            .needs_review()
+            .then_some((draft.state, draft.text))
+    }
+}
+
+#[test]
+fn a_first_prompt_that_is_refused_is_kept_and_not_tried_again() {
+    let desk = Desk::new();
+    let tried = spoil(|text| text.contains("fix it"));
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    let waiting = desk.view(&id).draft.unwrap();
+    assert_eq!(waiting.state, Delivery::Waiting);
+    assert!(!desk.needs_person(&id));
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    let draft = Some((Delivery::Unsent, "fix it".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    for later in 10..30 {
+        desk.look(Duration::from_secs(later));
+    }
+    assert!(desk.needs_person(&id));
+    assert_eq!(tried.lock().unwrap().len(), 1);
+    assert_eq!(desk.text(&id), "ready>");
+    assert_eq!(desk.draft(&id), draft);
+}
+
+#[test]
+fn a_first_prompt_whose_return_is_refused_stays_in_the_line() {
+    let desk = Desk::new();
+    let tried = spoil(|text| text == "\r");
+    let id = desk
+        .open(Agent::Claude, &suggesting(""), Some("update"))
+        .unwrap();
+    desk.until_text(&id, "drawn0.");
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    // It stands there for the person, and nobody knows more than that.
+    let draft = Some((Delivery::Uncertain, "update".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    assert!(desk.text(&id).contains("❯ update"));
+    for later in 60..90 {
+        desk.look(Duration::from_secs(later));
+    }
+    let pasted = "\x1b[200~update\x1b[201~".to_owned();
+    assert_eq!(*tried.lock().unwrap(), [pasted, "\r".to_owned()]);
+    assert!(!desk.live(&id).say("update", Some(&ana())));
+    assert!(!desk.text(&id).contains("SENT["));
+}
+
+#[test]
+fn a_first_prompt_is_refused_by_a_program_that_reads_nothing() {
+    let desk = Desk::new();
+    let code = "stty raw -echo; echo ready; exec sleep 600";
+    let id = desk.open(Agent::Shell, code, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready");
+    let live = desk.live(&id);
+    while live.input("\r".repeat(1024 * 1024)).is_ok() {}
+    assert!(!live.say("something else", Some(&ana())));
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    // What was refused at once is still where the person wrote it.
+    let draft = Some((Delivery::Unsent, "fix it".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    assert!(!live.say("something else", Some(&ana())));
+    assert_eq!(desk.draft(&id), draft);
+}
+
+#[test]
+fn a_prompt_left_by_an_ended_program_is_sent_only_by_the_person() {
+    let seen = std::env::temp_dir().join(format!("keebye-again-{}", uuid::Uuid::new_v4()));
+    let desk = Desk::new();
+    // The first time it ends before it takes a prompt.
+    let code = format!(
+        "if [ -e '{0}' ]; then {INPUT_LINE}\nfi; touch '{0}'; echo up; read a; exit 3",
+        seen.display()
+    );
+    let id = desk.open(Agent::Codex, &code, Some("update")).unwrap();
+    desk.until_text(&id, "up");
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_ended(&id);
+    let draft = Some((Delivery::Unsent, "update".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+    desk.look(Duration::ZERO);
+    assert!(desk.needs_person(&id));
+
+    desk.live(&id).restart(pty::size(80, 24), ana()).unwrap();
+    desk.until_text(&id, LINE_READY);
+    for later in 1..40 {
+        desk.look(Duration::from_secs(later));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!desk.text(&id).contains("update"));
+    assert_eq!(desk.draft(&id), draft);
+
+    assert!(desk.live(&id).say("update", Some(&ana())));
+    desk.until_text(&id, "sent:update.");
+    for later in 40..60 {
+        desk.look(Duration::from_secs(later));
+    }
+    assert_eq!(desk.text(&id).matches("sent:").count(), 1);
+    std::fs::remove_file(seen).unwrap();
+}
+
+#[test]
+fn a_draft_leaves_only_once_it_is_on_its_way_or_discarded() {
+    let desk = Desk::new();
+    let refuses = |text: &str| text.contains("fix it");
+    let tried = spoil(refuses);
+    let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+    desk.until_text(&id, "ready>");
+    assert!(desk.live(&id).say("fix it", Some(&ana())));
+    desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+    let draft = desk.view(&id).draft.unwrap().id;
+    let (live, me) = (desk.live(&id), ana());
+
+    // Nobody else can send or discard it.
+    assert!(live.settle_draft(draft, None, Some(&ben())).is_err());
+    assert!(live.settle_draft(draft, Some("x"), None).is_err());
+    // This terminal has lost its input, so it stays. The thread that wrote
+    // needs a moment to end.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(live.settle_draft(draft, Some("other"), Some(&me)).is_err());
+    assert_eq!(desk.view(&id).draft.unwrap().id, draft);
+    assert_eq!(tried.lock().unwrap().len(), 1);
+
+    live.settle_draft(draft, None, Some(&me)).unwrap();
+    assert_eq!(desk.view(&id).draft, None);
+    // A second click on the same button does nothing more.
+    assert!(live.settle_draft(draft, Some("other"), Some(&me)).is_err());
+}
+
+#[test]
+fn a_draft_is_sent_once_and_not_into_a_line_that_is_taken() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    desk.sign_in(None);
+    desk.look(Duration::from_secs(1));
+    desk.sign_in(Some(ana()));
+    desk.look(Duration::from_secs(2));
+    let draft = desk.view(&id).draft.unwrap();
+    assert_eq!(draft.state, Delivery::Unsent);
+    let (live, me) = (desk.live(&id), ana());
+
+    live.input("half".into()).unwrap();
+    assert!(live.settle_draft(draft.id, Some("x"), Some(&me)).is_err());
+    assert_eq!(desk.view(&id).draft.as_ref(), Some(&draft));
+    live.input("\r".into()).unwrap();
+    // The person has changed the words.
+    let words = Some("fix all of it");
+    live.settle_draft(draft.id, words, Some(&me)).unwrap();
+    assert!(live.settle_draft(draft.id, words, Some(&me)).is_err());
+    desk.until_text(&id, "half^Mfix all of it^M");
+    for later in 3..20 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    assert_eq!(desk.text(&id).matches("fix").count(), 1);
+    assert_eq!(desk.view(&id).draft, None);
+    assert_eq!(desk.view(&id).prompt.as_deref(), words);
+}
+
+#[test]
+fn a_draft_sent_from_many_sides_at_once_goes_in_once() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    desk.sign_in(None);
+    desk.look(Duration::from_secs(1));
+    desk.sign_in(Some(ana()));
+    desk.look(Duration::from_secs(2));
+    let draft = desk.view(&id).draft.unwrap().id;
+    let accepted: usize = std::thread::scope(|scope| {
+        let send = || {
+            let live = desk.live(&id);
+            // Again and again, also after the first one has gone in.
+            let tries = (0..50).filter(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                live.settle_draft(draft, Some("fix it"), Some(&ana()))
+                    .is_ok()
+            });
+            tries.count()
+        };
+        let sides: Vec<_> = (0..4).map(|_| scope.spawn(send)).collect();
+        sides.into_iter().map(|side| side.join().unwrap()).sum()
+    });
+    assert_eq!(accepted, 1);
+    desk.until_text(&id, "fix it^M");
+    assert_eq!(desk.text(&id).matches("fix it").count(), 1);
+}
+
+#[test]
+fn a_prompt_that_breaks_off_after_it_was_taken_is_never_called_sent() {
+    for (refuses, state) in [
+        (
+            (|text| text.contains("fix it")) as fn(&str) -> bool,
+            Delivery::Unsent,
+        ),
+        // Between the text and its Return.
+        (|text| text == "\r", Delivery::Uncertain),
+    ] {
+        let desk = Desk::new();
+        let tried = spoil(refuses);
+        let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+        desk.until_text(&id, "ready>");
+        // The queue takes it, and only then does the writer fail.
+        let delivery = desk.terminals.send(std::slice::from_ref(&id), "fix it");
+        assert_eq!(delivery.sent, std::slice::from_ref(&id));
+        desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+        assert_eq!(desk.draft(&id), Some((state, "fix it".to_owned())));
+        // Nothing to go on with, because the agent may never have had it.
+        assert_eq!(desk.view(&id).prompt, None);
+        let count = tried.lock().unwrap().len();
+        desk.look(Duration::from_secs(20));
+        assert!(!desk.live(&id).say("fix it", Some(&ana())));
+        assert_eq!(tried.lock().unwrap().len(), count);
+        assert!(!desk.text(&id).contains("^M"));
+    }
+}
+
+/// An echo that also shows what it was started with.
+const STARTED_WITH: &str = "printf 'given[%s]' \"$1\"; ";
+
+/// A program that gets its prompt as an agent would: as an argument, or left
+/// to paste. `meanwhile` runs while the start is prepared.
+fn as_an_agent(code: &str, meanwhile: impl Fn() + Send + Sync + 'static) -> Prepare {
+    let code = format!("{STARTED_WITH}{code}");
+    Box::new(move |prompt| {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", &code]);
+        command.cwd(std::env::temp_dir());
+        meanwhile();
+        Ok(launch::with_prompt(command, prompt.map(keys::prompt)))
+    })
+}
+
+/// An input line that shortens a long paste as both agents do, and says how
+/// many letters were sent.
+const SHORTENS: &str = r#"stty raw -echo; exec perl -e '$|=1;
+sub line { print "\e[?2004h\e[2J\e[H────\r\n❯ \r\n────\e[2;3H" }
+line();
+while (sysread(STDIN, $key, 4096)) {
+    $text .= $key;
+    $text =~ s/\e\[20[01]~//g;
+    if ($text =~ s/\r$//) { line(); print "\e[5;1Hsent:", length($text), ".\e[2;3H"; $text = "" }
+    else { print "\e[2;3H\e[K", length($text) > 60 ? "[Pasted text]" : $text }
+}'"#;
+
+fn more_than_an_argument() -> String {
+    "word ".repeat(4 * 1024).trim_end().to_owned()
+}
+
+#[test]
+fn nothing_starts_once_the_account_has_changed() {
+    let long = more_than_an_argument();
+    // As an argument, and as a paste because it is one word or too long.
+    for prompt in ["Fix tests", "update", &long] {
+        for (who, pro) in [(Some(ben()), true), (None, true), (Some(ana()), false)] {
+            let desk = Desk::new();
+            let ran = std::env::temp_dir().join(format!("keebye-ran-{}", uuid::Uuid::new_v4()));
+            let login = desk.login.clone();
+            let prepare = as_an_agent(&format!("touch '{}'", ran.display()), move || {
+                *login.who.lock().unwrap() = who.clone();
+                login.pro.store(pro, Ordering::Relaxed);
+            });
+            let opened = desk.open_with(Agent::Claude, prepare, Some(prompt));
+            let problem = opened.unwrap_err();
+            assert!(problem.contains("nothing was started"), "{problem}");
+            assert!(desk.terminals.all().is_empty());
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!ran.exists());
+        }
+    }
+}
+
+#[test]
+fn a_renewed_login_sends_a_first_prompt_once() {
+    let long = more_than_an_argument();
+    for prompt in ["Fix tests", "update", &long] {
+        let desk = Desk::new();
+        let login = desk.login.clone();
+        // The server tells the ID of the person while the start is prepared.
+        let prepare = as_an_agent(SHORTENS, move || {
+            *login.who.lock().unwrap() = Some(Account::new("user_1".into(), Some(1)));
+        });
+        let id = desk.open_with(Agent::Codex, prepare, Some(prompt)).unwrap();
+        desk.until_text(&id, LINE_READY);
+        for later in 1..20 {
+            // And the login is refreshed all the time.
+            desk.terminals.account_changed();
+            desk.look(Duration::from_secs(later));
+            desk.settle();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let given = desk.text(&id).contains(&format!("given[{prompt}]"));
+        let sent = desk.text(&id).matches("sent:").count();
+        let whole = format!("sent:{}.", prompt.len());
+        assert_eq!(desk.text(&id).contains(&whole), sent == 1);
+        assert_eq!(
+            (given, sent),
+            if prompt == "Fix tests" {
+                (true, 0)
+            } else {
+                (false, 1)
+            }
+        );
+        assert_eq!(desk.view(&id).draft, None);
+    }
+}
+
+#[test]
+fn a_waiting_prompt_goes_to_nobody_elses_account() {
+    for who in [Some(ben()), None] {
+        let desk = Desk::new();
+        let id = desk.open(Agent::Shell, ECHO, Some("secret plan")).unwrap();
+        desk.until_text(&id, "ready>");
+        desk.sign_in(who.clone());
+        for later in 1..20 {
+            desk.look(Duration::from_secs(later));
+            desk.settle();
+        }
+        assert_eq!(desk.text(&id), "ready>");
+        // It is kept, and only its writer reads it.
+        let seen = desk.live(&id).view(who.as_ref());
+        assert_eq!((seen.draft, seen.prompt), (None, None));
+        assert!(seen.running);
+        assert!(!desk.needs_person(&id));
+
+        // Its writer comes back, and still has to say so again.
+        desk.sign_in(Some(Account::new("ana@example.com".into(), Some(7))));
+        for later in 20..40 {
+            desk.look(Duration::from_secs(later));
+            desk.settle();
+        }
+        assert_eq!(desk.text(&id), "ready>");
+        let draft = Some((Delivery::Unsent, "secret plan".to_owned()));
+        assert_eq!(desk.draft(&id), draft);
+        assert!(desk.needs_person(&id));
+    }
+}
+
+#[test]
+fn a_waiting_prompt_waits_until_pro_is_back() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    desk.set_pro(false);
+    for later in 1..20 {
+        assert!(desk.look(Duration::from_secs(later)).is_some());
+        desk.settle();
+    }
+    assert_eq!(desk.text(&id), "ready>");
+    assert_eq!(desk.view(&id).draft.unwrap().state, Delivery::Waiting);
+    desk.set_pro(true);
+    for later in 20..40 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    desk.until_text(&id, "fix it^M");
+    assert_eq!(desk.text(&id).matches("fix it").count(), 1);
+    assert_eq!(desk.view(&id).draft, None);
+}
+
+#[test]
+fn an_account_that_changes_after_the_text_gives_no_return() {
+    for who in [Some(ben()), None] {
+        let desk = Desk::new();
+        let tried = spoil(|_| false);
+        let id = desk
+            .open(Agent::Claude, &suggesting(""), Some("update"))
+            .unwrap();
+        desk.until_text(&id, "drawn0.");
+        for later in 1..60 {
+            desk.look(Duration::from_secs(later));
+            desk.settle();
+            if !tried.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        desk.until_text(&id, "❯ update");
+        desk.sign_in(who.clone());
+        for later in 60..90 {
+            desk.look(Duration::from_secs(later));
+            desk.settle();
+        }
+        assert!(!desk.text(&id).contains("SENT["));
+        assert_eq!(desk.live(&id).view(who.as_ref()).draft, None);
+        // The text stands in the line, which its writer has to know.
+        let draft = Some((Delivery::Uncertain, "update".to_owned()));
+        assert_eq!(desk.draft(&id), draft);
+    }
+}
+
+#[test]
+fn pro_that_ends_after_the_text_holds_the_return_back() {
+    // A shell gets both at once, so the Return is given up.
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+    desk.until_text(&id, "ready>");
+    let login = Arc::downgrade(&desk.login);
+    desk.login.when_writing(1, move || {
+        let login = login.upgrade().unwrap();
+        login.pro.store(false, Ordering::Relaxed);
+    });
+    desk.look_until("draft", &id, |desk| desk.draft(&id).is_some());
+    desk.set_pro(true);
+    for later in 60..80 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    assert_eq!(desk.text(&id), "ready>fix it");
+    let draft = Some((Delivery::Uncertain, "fix it".to_owned()));
+    assert_eq!(desk.draft(&id), draft);
+
+    // An agent gets the Return once its line shows the text, and that can wait.
+    let desk = Desk::new();
+    let id = desk
+        .open(Agent::Claude, &suggesting(""), Some("update"))
+        .unwrap();
+    desk.until_text(&id, "drawn0.");
+    desk.look_until("text", &id, |desk| desk.text(&id).contains("❯ update"));
+    desk.set_pro(false);
+    for later in 60..90 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    assert!(!desk.text(&id).contains("SENT["));
+    desk.set_pro(true);
+    for later in 90..120 {
+        desk.look(Duration::from_secs(later));
+        desk.settle();
+    }
+    desk.until_text(&id, "SENT[update]");
+    assert_eq!(desk.text(&id).matches("SENT[").count(), 1);
+}
+
+#[test]
+fn a_terminal_that_is_closed_takes_nothing_more() {
+    // Closed right before the text, and right before its Return.
+    for (questions, written) in [(0, vec![]), (1, vec!["fix it"])] {
+        let desk = Desk::new();
+        let tried = spoil(|_| false);
+        let id = desk.open(Agent::Shell, ECHO, Some("fix it")).unwrap();
+        desk.until_text(&id, "ready>");
+        let live = desk.live(&id);
+        let (all, closing) = (Arc::downgrade(&desk.terminals), Arc::downgrade(&live));
+        desk.login.when_writing(questions, move || {
+            let live = closing.upgrade().unwrap();
+            all.upgrade().unwrap().close(&live.id).unwrap();
+            while live.running() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        for later in 1..60 {
+            desk.look(Duration::from_secs(later));
+            std::thread::sleep(Duration::from_millis(20));
+            if !live.running() {
+                break;
+            }
+        }
+        assert!(!live.running());
+        // Long enough for a Return that nobody stopped.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(*tried.lock().unwrap(), written);
+    }
+}
+
+#[test]
+fn the_account_is_asked_again_between_a_prompt_and_its_return() {
+    // The first question comes before the text, the second before the Return.
+    for (questions, shown, state) in [
+        (0, "ready>", Delivery::Unsent),
+        (1, "ready>fix it", Delivery::Uncertain),
+    ] {
+        let desk = Desk::new();
+        let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+        desk.until_text(&id, "ready>");
+        let (login, asked) = (Arc::downgrade(&desk.login), Mutex::new(0));
+        desk.login.when_asked(move || {
+            let mut asked = asked.lock().unwrap();
+            if *asked == questions {
+                let login = login.upgrade().unwrap();
+                *login.who.lock().unwrap() = Some(ben());
+            }
+            *asked += 1;
+        });
+        assert!(desk.live(&id).say("fix it", Some(&ana())));
+        desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+        assert_eq!(desk.draft(&id), Some((state, "fix it".to_owned())));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(desk.text(&id), shown);
+    }
+}
+
+/// Draws like Codex without lines, and a menu as soon as the file `$MENU` is there.
+const ASKING: &str = r#"stty raw -echo; exec perl -e '$|=1;
+sub line { print "\e[?2004h\e[2J\e[H› " . join("\r\n  ", split(/\r/, $text)) . "\r\n\r\n  ? for shortcuts" }
+line();
+while (1) {
+    $in = ""; vec($in, 0, 1) = 1;
+    if (!select($in, undef, undef, 0.02)) {
+        next if $asks || !-e $ENV{MENU};
+        $asks = 1;
+        print "\e[2J\e[H  Run npm test?\r\n\r\n› 1. Yes, proceed\r\n  2. No\r\n\r\n  enter confirm · esc skip";
+        next;
+    }
+    sysread(STDIN, $key, 4096) or last;
+    if ($asks) { print "PRESSED" if $key =~ /\r/; next }
+    $key =~ s/\e\[20[01]~//g;
+    $sent = $key =~ s/\r$//;
+    $text .= $key;
+    line();
+    if ($sent) { print "\e[9;1HSENT[" . join("|", split(/\r/, $text)) . "]"; $text = "" }
+}'"#;
+
+impl Notes {
+    fn until_told(&self, needle: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        let told = || {
+            self.told
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|one| one.2.contains(needle))
+        };
+        while !told() {
+            assert!(Instant::now() < deadline, "no {needle}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn a_question_that_opens_while_a_prompt_is_on_its_way_gets_no_return() {
+    // It opens right before the text, and right before its Return.
+    for (asked, state) in [(0, Delivery::Unsent), (1, Delivery::Uncertain)] {
+        let desk = Desk::new();
+        let menu = std::env::temp_dir().join(format!("keebye-menu-{}", uuid::Uuid::new_v4()));
+        let code = format!("export MENU={menu:?}; {ASKING}");
+        let id = desk.open(Agent::Codex, &code, None).unwrap();
+        desk.until_text(&id, "for shortcuts");
+        let (notes, opens) = (Arc::downgrade(&desk.notes), menu.clone());
+        desk.login.when_writing(asked, move || {
+            std::fs::write(&opens, "").unwrap();
+            notes.upgrade().unwrap().until_told("esc skip");
+        });
+        assert!(desk.live(&id).say("fix it", Some(&ana())));
+        desk.until("draft", &id, |desk| desk.draft(&id).is_some());
+        assert_eq!(desk.draft(&id), Some((state, "fix it".to_owned())));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!desk.text(&id).contains("PRESSED"));
+        std::fs::remove_file(menu).unwrap();
+    }
+}
+
+#[test]
+fn a_prompt_that_is_a_list_is_no_question() {
+    const LIST: &str = "1. Fix the parser\n2. Fix the tests";
+    let sent = "SENT[1. Fix the parser|2. Fix the tests]";
+    let desk = Desk::new();
+    let id = desk.open(Agent::Codex, ASKING, None).unwrap();
+    desk.until_text(&id, "for shortcuts");
+    let notes = Arc::downgrade(&desk.notes);
+    desk.login.when_writing(1, move || {
+        notes.upgrade().unwrap().until_told("2. Fix the tests");
+    });
+    assert!(desk.live(&id).say(LIST, Some(&ana())));
+    desk.until_text(&id, sent);
+
+    let id = desk.open(Agent::Codex, ASKING, Some(LIST)).unwrap();
+    desk.until_text(&id, "for shortcuts");
+    desk.look_until("prompt", &id, |desk| desk.text(&id).contains(sent));
+}
+
+#[test]
+fn autonomous_mode_types_nothing_for_another_account() {
+    for at_limit in [true, false] {
+        let desk = Desk::new();
+        let id = if at_limit {
+            desk.after_work(AT_LIMIT, keep_going())
+        } else {
+            desk.about_to_repeat()
+        };
+        desk.sign_in(Some(ben()));
+        desk.pass_the_reset();
+        assert_eq!(desk.sent(&id), Vec::<String>::new());
+        let seen = desk.live(&id).view(Some(&ben()));
+        assert_eq!(seen.plan, Plan::default());
+        assert_eq!(desk.log(&id).last(), Some(&Event::Stopped));
+        // The program itself is not touched, and Ana's plan is over for good.
+        assert!(seen.running);
+        desk.sign_in(Some(ana()));
+        desk.pass_the_reset();
+        assert_eq!(desk.sent(&id), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn autonomous_mode_goes_on_once_its_own_account_is_back() {
+    let desk = Desk::new();
+    let id = desk.about_to_repeat();
+    for (who, pro) in [(None, true), (Some(ana()), false)] {
+        desk.sign_in(who.clone());
+        desk.set_pro(pro);
+        desk.pass_the_reset();
+        assert_eq!(desk.sent(&id), Vec::<String>::new());
+        let plan = desk.live(&id).view(who.as_ref()).plan;
+        let prompt = plan.repeat.unwrap().prompt;
+        // Nobody else reads the prompt meanwhile.
+        assert_eq!(prompt, if who.is_some() { "again" } else { "" });
+    }
+    desk.set_pro(true);
+    desk.pass_the_reset();
+    assert!(!desk.sent(&id).is_empty());
+}
+
+#[test]
+fn an_autonomous_key_asks_the_account_itself() {
+    let desk = Desk::new();
+    let id = desk.about_to_repeat();
+    // The look finds the right account, and the writer does not any more.
+    let (login, asked) = (Arc::downgrade(&desk.login), Mutex::new(0));
+    desk.login.when_asked(move || {
+        let writer = std::thread::current().name().is_none();
+        let mut asked = asked.lock().unwrap();
+        if writer && *asked == 0 {
+            let login = login.upgrade().unwrap();
+            login.pro.store(false, Ordering::Relaxed);
+            *asked += 1;
+        }
+    });
+    desk.pass_the_reset();
+    assert_eq!(desk.sent(&id), Vec::<String>::new());
+    let view = desk.view(&id);
+    assert_eq!((view.phase, view.repeats), (Phase::Watching, 0));
+    assert!(desk.log(&id).is_empty());
+    // Nothing was used up.
+    desk.set_pro(true);
+    desk.pass_the_reset();
+    assert!(!desk.sent(&id).is_empty());
+}
+
+#[test]
+fn a_plan_that_is_switched_off_stops_what_is_on_its_way() {
+    let desk = Desk::new();
+    let id = desk.about_to_repeat();
+    let live = Arc::downgrade(&desk.live(&id));
+    desk.login.when_asked(move || {
+        if std::thread::current().name().is_none() {
+            live.upgrade().unwrap().set_plan(Plan::default(), None);
+        }
+    });
+    desk.pass_the_reset();
+    assert_eq!(desk.sent(&id), Vec::<String>::new());
+    let view = desk.view(&id);
+    assert_eq!((view.phase, view.repeats), (Phase::Off, 0));
+    assert_eq!(view.prompt, None);
+}
+
+#[test]
+fn another_account_restarts_a_terminal_without_its_plan() {
+    let desk = Desk::new();
+    let id = desk
+        .open(Agent::Claude, "echo hello; read line", None)
+        .unwrap();
+    desk.until_text(&id, "hello");
+    desk.live(&id).set_plan(keep_going(), Some(&ana()));
+    desk.live(&id).input("\r".into()).unwrap();
+    desk.until_ended(&id);
+    let size = pty::size(80, 24);
+    // Ben is not signed in yet.
+    let refused = desk.live(&id).restart(size, ben()).unwrap_err();
+    assert!(refused.contains("nothing was started"), "{refused}");
+    assert!(desk.view(&id).plan.keep_going);
+    assert!(desk.live(&id).attach().data.contains("hello"));
+    desk.sign_in(Some(ben()));
+    desk.live(&id).restart(size, ben()).unwrap();
+    let seen = desk.live(&id).view(Some(&ben()));
+    assert!(seen.running);
+    assert_eq!(seen.plan, Plan::default());
 }
 
 #[test]
@@ -416,10 +1255,13 @@ fn autonomous_mode_looks_every_second_until_it_is_switched_off() {
     let id = desk.open(Agent::Claude, ECHO, None).unwrap();
     desk.until_text(&id, "ready>");
     let live = desk.live(&id);
-    live.set_plan(Plan {
-        keep_going: true,
-        repeat: None,
-    });
+    live.set_plan(
+        Plan {
+            keep_going: true,
+            repeat: None,
+        },
+        Some(&ana()),
+    );
     let hour = Duration::from_secs(3600);
     for later in [hour, 2 * hour] {
         let next = desk.look(later).unwrap();
@@ -430,12 +1272,13 @@ fn autonomous_mode_looks_every_second_until_it_is_switched_off() {
     // where it was.
     let mut now = Moment::now();
     now.instant += 3 * hour;
-    let before = live.view();
-    assert!(desk.terminals.look(&now, &|| false).is_some());
-    assert_eq!(live.view(), before);
-    live.set_plan(Plan::default());
+    let before = live.view(Some(&ana()));
+    desk.login.pro.store(false, Ordering::Relaxed);
+    assert!(desk.terminals.look(&now).is_some());
+    assert_eq!(live.view(Some(&ana())), before);
+    live.set_plan(Plan::default(), Some(&ana()));
     assert_eq!(desk.look(4 * hour), None);
-    assert_eq!(live.view().phase, Phase::Off);
+    assert_eq!(live.view(Some(&ana())).phase, Phase::Off);
 }
 
 #[test]
@@ -444,26 +1287,31 @@ fn keys_do_not_wait_while_the_account_is_asked() {
     let id = desk.open(Agent::Claude, ECHO, None).unwrap();
     desk.until_text(&id, "ready>");
     let live = desk.live(&id);
-    live.set_plan(Plan {
-        keep_going: true,
-        repeat: None,
-    });
-    let typed = std::cell::Cell::new(None);
-    desk.terminals.look(&Moment::now(), &|| {
-        let (live, (done, answer)) = (live.clone(), std::sync::mpsc::channel());
+    live.set_plan(
+        Plan {
+            keep_going: true,
+            repeat: None,
+        },
+        Some(&ana()),
+    );
+    let typed = Arc::new(Mutex::new(None));
+    let (terminal, result) = (live.clone(), typed.clone());
+    desk.login.when_asked(move || {
+        let (live, (done, answer)) = (terminal.clone(), std::sync::mpsc::channel());
         std::thread::spawn(move || done.send(live.input("x".into())));
-        typed.set(answer.recv_timeout(Duration::from_secs(5)).ok());
-        true
+        *result.lock().unwrap() = answer.recv_timeout(Duration::from_secs(5)).ok();
     });
-    assert_eq!(typed.get(), Some(Ok(())));
+    desk.terminals.look(&Moment::now());
+    desk.login.when_asked(|| {});
+    assert_eq!(*typed.lock().unwrap(), Some(Ok(())));
     desk.until_text(&id, "ready>x");
-    assert_ne!(live.view().phase, Phase::Off);
+    assert_ne!(live.view(Some(&ana())).phase, Phase::Off);
 }
 
 #[test]
 fn the_clock_gives_a_first_prompt_by_itself() {
     let desk = Desk::new();
-    desk.terminals.watch(|| true);
+    desk.terminals.watch();
     let id = desk.open(Agent::Shell, ECHO, Some("by itself")).unwrap();
     desk.until_text(&id, "by itself^M");
 }
@@ -515,7 +1363,7 @@ fn quitting_interrupts_agents_and_shells_that_run_something() {
         let expected = quit::AtWork {
             working,
             waiting,
-            tasks: 0,
+            ..quit::AtWork::default()
         };
         for _ in 0..100 {
             if desk.terminals.at_work() == expected {
@@ -555,19 +1403,37 @@ fn a_program_of_another_user_still_has_a_pane() {
 }
 
 /// npm installs an agent as a script for `node`, which starts the real one.
+/// The stand-in is built here, because macOS can kill a copy of its own tools.
 #[test]
 fn an_agent_behind_its_runtime_is_the_program_in_front() {
     let folder = std::env::temp_dir().join(format!("keebye-front-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("agent.rs");
+    let waits = "fn main() { println!(\"waiting\"); std::io::stdin().read_line(&mut String::new()).unwrap(); }";
+    std::fs::write(&source, waits).unwrap();
     let named = folder.join("claude");
-    std::fs::copy("/bin/sleep", &named).unwrap();
+    let built = std::process::Command::new("rustc")
+        .current_dir(&folder)
+        .arg(&source)
+        .arg("-o")
+        .arg(&named)
+        .status()
+        .unwrap();
+    assert!(built.success());
     let desk = Desk::new();
-    let code = format!("set -m; sh -c \"'{}' 600; true\"", named.display());
+    let code = format!(
+        "set -m; sh -c \"'{}'; true\"; echo over; read a",
+        named.display()
+    );
     let id = desk.open(Agent::Shell, &code, None).unwrap();
     let live = desk.live(&id);
-    desk.until("claude", &id, |_| {
-        live.in_front().is_some_and(|(name, _)| name == "claude")
-    });
+    let front = || live.in_front().map(|(name, _)| name);
+    // Its own words prove that it runs, before anything is said about it.
+    desk.until_text(&id, "waiting");
+    desk.until("claude", &id, |_| front().as_deref() == Some("claude"));
+    live.input("\r".into()).unwrap();
+    desk.until_text(&id, "over");
+    desk.until("shell", &id, |_| front().as_deref() != Some("claude"));
     desk.terminals.quit();
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -614,6 +1480,46 @@ fn a_plan_from_the_page_is_checked() {
 }
 
 #[test]
+fn limits_from_the_page_are_checked() {
+    let folder = std::env::temp_dir();
+    let check = |command: &str| Limits {
+        check: Some(command.into()),
+        hours: Some(500),
+        ..Limits::default()
+    };
+    let work = within(Agent::Claude, check(" sh -c true "), &folder).unwrap();
+    assert_eq!(work.limits().check.as_deref(), Some("sh -c true"));
+    assert_eq!(work.limits().hours, Some(72));
+    let refused = |agent, command| within(agent, check(command), &folder).err();
+    assert_eq!(refused(Agent::Shell, "sh").as_deref(), Some(ONLY_AGENTS));
+    assert!(refused(Agent::Codex, "sh && sh").is_some());
+    assert!(refused(Agent::Codex, "./no-such-check").is_some());
+}
+
+/// The page of today leaves out what it does not know.
+#[test]
+fn a_request_to_open_can_name_a_plan_and_limits() {
+    let read = |more: serde_json::Value| {
+        let mut request = serde_json::json!({
+            "agent": "claude", "project": "p", "access": "ask", "cols": 80, "rows": 24
+        });
+        let more = more.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(more);
+        serde_json::from_value::<OpenRequest>(request).unwrap()
+    };
+    let plain = read(serde_json::json!({}));
+    assert!(plain.plan.is_none() && plain.limits.is_none());
+    let full = read(serde_json::json!({
+        "plan": { "keepGoing": true, "repeat": null },
+        "limits": { "hours": 4, "check": "npm test", "tellAgent": true }
+    }));
+    assert_eq!(full.plan, Some(keep_going()));
+    let limits = full.limits.unwrap();
+    assert_eq!((limits.hours, limits.rounds), (Some(4), None));
+    assert!(limits.tell_agent);
+}
+
+#[test]
 fn the_page_reads_the_names_of_the_contract() {
     let desk = Desk::new();
     let id = desk.open(Agent::Claude, "exit 0", None).unwrap();
@@ -638,7 +1544,14 @@ fn the_page_reads_the_names_of_the_contract() {
         "plan",
         "phase",
         "repeats",
+        "limits",
+        "rounds",
+        "endsAt",
+        "result",
+        "checking",
+        "problem",
         "prompt",
+        "draft",
         "log",
     ];
     expected.sort_unstable();
@@ -681,7 +1594,18 @@ impl Desk {
             unix,
             utc_offset: 0,
         };
-        self.terminals.look(&now, &|| true);
+        self.terminals.look(&now);
+        self.settle();
+    }
+
+    /// Lets the writer say what became of the last act. The looks of a test
+    /// are hours apart and follow each other at once.
+    fn settle(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let idle = |live: &Arc<Live>| live.is_idle();
+        while !self.terminals.all().iter().all(idle) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Looks as the clock would, while the agent works and then rests.
@@ -719,10 +1643,13 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
         "prompt; printf \"● You've hit your limit · resets 3pm\\r\\nlimit shown\"; prompt; echo all done; prompt",
     );
     let id = desk.open(Agent::Claude, &code, None).unwrap();
-    desk.live(&id).set_plan(Plan {
-        keep_going: true,
-        repeat: None,
-    });
+    desk.live(&id).set_plan(
+        Plan {
+            keep_going: true,
+            repeat: None,
+        },
+        Some(&ana()),
+    );
     desk.until_text(&id, "❯");
     let morning = MIDNIGHT + 9 * HOUR;
     desk.look_at(morning, 2);
@@ -740,9 +1667,8 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
         })
     };
     let at_work = quit::AtWork {
-        working: 0,
         waiting: 1,
-        tasks: 0,
+        ..quit::AtWork::default()
     };
     assert_eq!(desk.terminals.at_work(), at_work);
     // As for a task: not through the rest of a week.
@@ -782,26 +1708,25 @@ fn a_failed_look_does_not_end_the_clock() {
     let desk = Desk::new();
     let code = agent("prompt; prompt");
     let id = desk.open(Agent::Claude, &code, None).unwrap();
-    desk.live(&id).set_plan(keep_going());
+    desk.live(&id).set_plan(keep_going(), Some(&ana()));
     desk.until_text(&id, "❯");
     let now = Moment::now();
     // Stands in for a mistake in reading the screen.
-    let next = desk.terminals.look(&now, &|| panic!("a test"));
+    desk.login.when_asked(|| panic!("a test"));
+    let next = desk.terminals.look(&now);
     assert!(next.is_some_and(|next| next > now.instant));
     // Another terminal that wakes the clock does not bring it back at once.
-    let looks = std::cell::Cell::new(0);
-    let count = || {
-        looks.set(looks.get() + 1);
-        true
-    };
-    assert_eq!(desk.terminals.look(&Moment::now(), &count), next);
-    assert_eq!(looks.get(), 0);
+    let looks = Arc::new(Mutex::new(0));
+    let count = looks.clone();
+    desk.login.when_asked(move || *count.lock().unwrap() += 1);
+    assert_eq!(desk.terminals.look(&Moment::now()), next);
+    assert_eq!(*looks.lock().unwrap(), 0);
     let later = Moment {
         instant: next.unwrap(),
         ..Moment::now()
     };
-    assert!(desk.terminals.look(&later, &count).is_some());
-    assert_eq!(looks.get(), 1);
+    assert!(desk.terminals.look(&later).is_some());
+    assert_eq!(*looks.lock().unwrap(), 1);
 }
 
 #[test]
@@ -810,10 +1735,13 @@ fn autonomous_mode_goes_on_a_minute_after_the_reset() {
     let code =
         agent("prompt; printf \"● You've hit your limit · resets 3pm\\r\\n\"; prompt; prompt");
     let id = desk.open(Agent::Claude, &code, None).unwrap();
-    desk.live(&id).set_plan(Plan {
-        keep_going: true,
-        repeat: None,
-    });
+    desk.live(&id).set_plan(
+        Plan {
+            keep_going: true,
+            repeat: None,
+        },
+        Some(&ana()),
+    );
     desk.until_text(&id, "❯");
     let reset = MIDNIGHT + 15 * HOUR;
     desk.look_at(reset - 40, 2);
@@ -833,13 +1761,16 @@ fn autonomous_mode_sends_the_prompt_as_often_as_asked() {
     let code = agent("n=0; while :; do prompt; n=$((n+1)); echo \"finished:$n.\"; done");
     let id = desk.open(Agent::Codex, &code, None).unwrap();
     desk.until_text(&id, "❯");
-    desk.live(&id).set_plan(Plan {
-        keep_going: false,
-        repeat: Some(Repeat {
-            prompt: "one more".into(),
-            times: 2,
-        }),
-    });
+    desk.live(&id).set_plan(
+        Plan {
+            keep_going: false,
+            repeat: Some(Repeat {
+                prompt: "one more".into(),
+                times: 2,
+            }),
+        },
+        Some(&ana()),
+    );
     desk.look_at(MIDNIGHT, 2);
     desk.live(&id).input("first\r".into()).unwrap();
     for n in 1..=3 {
@@ -869,10 +1800,13 @@ fn continue_now_gets_past_the_menu_at_the_limit() {
         "prompt; {menu}; (stty raw -echo; dd bs=1 count=1 2>/dev/null | od -An -c); stty sane; sleep 0.3; printf '\\033[2J\\033[H'; prompt"
     ));
     let id = desk.open(Agent::Claude, &code, None).unwrap();
-    desk.live(&id).set_plan(Plan {
-        keep_going: true,
-        repeat: None,
-    });
+    desk.live(&id).set_plan(
+        Plan {
+            keep_going: true,
+            repeat: None,
+        },
+        Some(&ana()),
+    );
     desk.until_text(&id, "❯");
     let morning = MIDNIGHT + 9 * HOUR;
     desk.look_at(morning, 2);
@@ -881,8 +1815,8 @@ fn continue_now_gets_past_the_menu_at_the_limit() {
     desk.look_at(morning, 8);
     assert!(matches!(desk.view(&id).phase, Phase::Waiting { .. }));
     // Any other prompt would answer the menu.
-    assert!(!desk.live(&id).say("something else"));
-    assert!(desk.live(&id).say(CONTINUE));
+    assert!(!desk.live(&id).say("something else", Some(&ana())));
+    assert!(desk.live(&id).say(CONTINUE, Some(&ana())));
     // Presses Escape, which the agent shows. It takes a moment to close its menu.
     desk.look_at(morning + 20, 600);
     desk.until("closed menu", &id, |desk| {
@@ -910,13 +1844,13 @@ fn an_answer_is_no_draft_even_before_the_question_was_noticed() {
     desk.until_text(&id, "Esc to cancel");
     // Nobody has looked yet.
     assert_eq!(desk.view(&id).phase, Phase::Off);
-    assert!(!desk.live(&id).say("no answer"));
+    assert!(!desk.live(&id).say("no answer", Some(&ana())));
     desk.live(&id).input("y".into()).unwrap();
     desk.until_text(&id, LINE_READY);
-    assert!(desk.live(&id).say("next"));
+    assert!(desk.live(&id).say("next", Some(&ana())));
     desk.until_text(&id, "sent:next.");
     desk.live(&id).input("half".into()).unwrap();
-    assert!(!desk.live(&id).say("on top"));
+    assert!(!desk.live(&id).say("on top", Some(&ana())));
 }
 
 #[test]
@@ -929,10 +1863,10 @@ fn a_question_is_the_persons_to_answer() {
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
     let overview = Overview {
         open: 1,
-        needs_you: 1,
         waiting: 0,
     };
     assert_eq!(desk.terminals.overview(), overview);
+    assert!(desk.needs_person(&id));
     let delivery = desk.terminals.send(std::slice::from_ref(&id), "Other");
     assert_eq!(delivery.skipped, std::slice::from_ref(&id));
     std::thread::sleep(Duration::from_millis(100));
@@ -980,7 +1914,7 @@ fn a_first_prompt_waits_behind_a_menu_that_opens_late() {
             desk.look(Duration::from_secs(later));
         }
         assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
-        assert!(!desk.live(&id).say("other"));
+        assert!(!desk.live(&id).say("other", Some(&ana())));
         assert_eq!(desk.look(Duration::from_secs(31)), None);
         // The stand-in goes on at the first byte it gets.
         std::thread::sleep(Duration::from_millis(100));
@@ -1031,10 +1965,13 @@ fn nothing_is_added_to_what_escape_left_in_the_line() {
         let says = "● You\\047ve hit your limit · resets 3pm";
         let code = format!("export RESTORES=1 SAYS=\"$(printf '{says}')\"; {ESCAPES}");
         let id = desk.open(Agent::Claude, &code, None).unwrap();
-        desk.live(&id).set_plan(Plan {
-            keep_going: true,
-            repeat: None,
-        });
+        desk.live(&id).set_plan(
+            Plan {
+                keep_going: true,
+                repeat: None,
+            },
+            Some(&ana()),
+        );
         desk.until_text(&id, "drawn0.");
         desk.look_at(MIDNIGHT + 9 * HOUR, 8);
         let afternoon = MIDNIGHT + 15 * HOUR;
@@ -1054,7 +1991,7 @@ fn nothing_is_added_to_what_escape_left_in_the_line() {
         }
         std::thread::sleep(Duration::from_millis(100));
         assert!(!desk.text(&id).contains("sent:"), "{:?}", desk.text(&id));
-        assert!(!desk.live(&id).say("other"));
+        assert!(!desk.live(&id).say("other", Some(&ana())));
 
         // The second Escape empties the line, and the screen shows it.
         desk.live(&id).input("\x1b".into()).unwrap();
@@ -1074,13 +2011,16 @@ fn escape_in_an_empty_line_does_not_end_the_repeat() {
     let desk = Desk::new();
     let code = format!("export SAYS='● Done.'; {ESCAPES}");
     let id = desk.open(Agent::Claude, &code, None).unwrap();
-    desk.live(&id).set_plan(Plan {
-        keep_going: false,
-        repeat: Some(Repeat {
-            prompt: "again".into(),
-            times: 1,
-        }),
-    });
+    desk.live(&id).set_plan(
+        Plan {
+            keep_going: false,
+            repeat: Some(Repeat {
+                prompt: "again".into(),
+                times: 1,
+            }),
+        },
+        Some(&ana()),
+    );
     desk.until_text(&id, "drawn0.");
     desk.live(&id).input("start\r".into()).unwrap();
     desk.until_seen(&id, MIDNIGHT, "drawn1.");
@@ -1138,10 +2078,18 @@ impl Desk {
         self.open_at_work(&code, plan)
     }
 
+    /// The agent has finished, and the next look sends "again" for Ana.
+    fn about_to_repeat(&self) -> String {
+        let id = self.after_work("● Done.", Plan::default());
+        self.live(&id).set_plan(repeating("again"), Some(&ana()));
+        assert_eq!(self.sent(&id), Vec::<String>::new());
+        id
+    }
+
     fn open_at_work(&self, code: &str, plan: Plan) -> String {
         let id = self.open(Agent::Claude, code, None).unwrap();
         self.live(&id).want_size(pty::size(48, 15));
-        self.live(&id).set_plan(plan);
+        self.live(&id).set_plan(plan, Some(&ana()));
         self.until_text(&id, "drawn0.");
         self.look_at(MIDNIGHT, 1);
         self.live(&id).input("start\r".into()).unwrap();
@@ -1209,6 +2157,40 @@ fn keep_going() -> Plan {
     Plan {
         keep_going: true,
         repeat: None,
+    }
+}
+
+#[test]
+fn what_autonomous_mode_could_not_send_is_no_success_in_the_journal() {
+    let refused = |text: &str| text.contains("Continue") || text.contains("again");
+    for (refuses, what) in [
+        (refused as fn(&str) -> bool, Event::NotSent),
+        // The text goes in, and its Return does not.
+        (|text| text == "\r", Event::Uncertain),
+    ] {
+        for (says, plan, words) in [
+            (AT_LIMIT, keep_going(), "Continue"),
+            ("● Done.", repeating("again"), "again"),
+        ] {
+            let desk = Desk::new();
+            let tried = spoil(refuses);
+            let id = desk.after_work(says, plan);
+            desk.pass_the_reset();
+            let log = desk.log(&id);
+            let limit = (says == AT_LIMIT).then_some(Event::Limit);
+            let expected: Vec<Event> = limit.into_iter().chain([what, Event::Stopped]).collect();
+            assert_eq!(log, expected, "{words}");
+            let view = desk.view(&id);
+            let reason = Stop::NotSent;
+            assert_eq!(view.phase, Phase::Stopped { reason });
+            assert_eq!(view.repeats, 0);
+            assert_eq!(view.prompt, None);
+            assert_eq!(desk.sent(&id), Vec::<String>::new());
+            let tried = tried.lock().unwrap();
+            let count = tried.iter().filter(|text| text.contains(words)).count();
+            assert_eq!(count, 1, "{tried:?}");
+            assert!(!desk.terminals.need_computer(&Moment::now()));
+        }
     }
 }
 
@@ -1414,7 +2396,7 @@ fn a_menu_answered_before_keebye_saw_it_does_not_hide_the_draft() {
     for looked in [false, true] {
         let desk = Desk::new();
         let id = desk.open(Agent::Claude, MENU_OVER_DRAFT, None).unwrap();
-        desk.live(&id).set_plan(repeating("again"));
+        desk.live(&id).set_plan(repeating("again"), Some(&ana()));
         desk.until_text(&id, "drawn0.");
         desk.look_at(MIDNIGHT, 1);
         desk.live(&id).input("fix the b".into()).unwrap();
@@ -1425,9 +2407,9 @@ fn a_menu_answered_before_keebye_saw_it_does_not_hide_the_draft() {
         }
         desk.live(&id).input("\r".into()).unwrap();
         desk.until_seen(&id, MIDNIGHT + 1, "drawn2.");
-        assert!(!desk.live(&id).say("common"), "{looked}");
+        assert!(!desk.live(&id).say("common", Some(&ana())), "{looked}");
         desk.pass_hours(MIDNIGHT + 20);
-        assert!(!desk.live(&id).say("common"), "{looked}");
+        assert!(!desk.live(&id).say("common", Some(&ana())), "{looked}");
         std::thread::sleep(Duration::from_millis(300));
         assert!(!desk.text(&id).contains("SENT["), "{:?}", desk.text(&id));
     }
@@ -1468,8 +2450,8 @@ fn a_text_that_reads_like_a_suggestion_is_a_draft() {
         let id = desk.open_at_work(&suggesting(takes_over), Plan::default());
         desk.key(&id, keys);
         desk.look_at(MIDNIGHT + 30, 3);
-        assert!(!desk.live(&id).say("common"), "{keys:?}");
-        desk.live(&id).set_plan(repeating("again"));
+        assert!(!desk.live(&id).say("common", Some(&ana())), "{keys:?}");
+        desk.live(&id).set_plan(repeating("again"), Some(&ana()));
         let sent = desk.night(&id, MIDNIGHT + 60);
         assert_eq!(sent, Vec::<String>::new(), "{keys:?}");
         assert_eq!(desk.view(&id).phase, Phase::NeedsYou, "{keys:?}");
@@ -1487,7 +2469,7 @@ fn a_text_put_aside_that_comes_back_is_a_draft() {
     desk.key(&id, "fix the login");
     desk.key(&id, "\x13");
     desk.look_at(MIDNIGHT + 30, 3);
-    desk.live(&id).set_plan(repeating("again"));
+    desk.live(&id).set_plan(repeating("again"), Some(&ana()));
     for minute in 1..4 {
         let now = MIDNIGHT + minute * 60;
         desk.look_at(now, 600);
@@ -1511,8 +2493,8 @@ fn a_text_from_an_outside_editor_is_a_draft() {
         desk.look_at(MIDNIGHT + 30 + later, later as u64);
     }
     desk.until_text(&id, "Rewrite it and");
-    assert!(!desk.live(&id).say("common"));
-    desk.live(&id).set_plan(repeating("again"));
+    assert!(!desk.live(&id).say("common", Some(&ana())));
+    desk.live(&id).set_plan(repeating("again"), Some(&ana()));
     assert_eq!(desk.night(&id, MIDNIGHT + 60), Vec::<String>::new());
     assert_eq!(desk.view(&id).phase, Phase::NeedsYou);
 }
@@ -1542,7 +2524,7 @@ fn two_rows_thrown_away_let_the_repeat_go_on() {
     ] {
         let desk = Desk::new();
         let id = desk.open_at_work(&suggesting(throws_away), keep_going());
-        desk.live(&id).set_plan(repeating("again"));
+        desk.live(&id).set_plan(repeating("again"), Some(&ana()));
         for key in keys {
             desk.key(&id, key);
         }
@@ -1557,7 +2539,7 @@ fn work_is_seen_while_the_person_types_the_next_text() {
     assert!(pane.contains("undef, 1)"));
     let desk = Desk::new();
     let id = desk.open(Agent::Claude, &pane, None).unwrap();
-    desk.live(&id).set_plan(repeating("again"));
+    desk.live(&id).set_plan(repeating("again"), Some(&ana()));
     desk.until_text(&id, "drawn0.");
     desk.look_at(MIDNIGHT, 1);
     // Return may only pick the file here, so nobody knows yet that it sent this.
@@ -1604,7 +2586,7 @@ while (sysread(STDIN, $key, 4096)) {{
     );
     let desk = Desk::new();
     let id = desk.open(Agent::Codex, &pane, None).unwrap();
-    desk.live(&id).set_plan(repeating("again"));
+    desk.live(&id).set_plan(repeating("again"), Some(&ana()));
     desk.until_text(&id, "MENU");
     for later in 1..30 {
         desk.look_at(MIDNIGHT + later, later as u64);
@@ -1617,4 +2599,81 @@ while (sysread(STDIN, $key, 4096)) {{
     desk.until_text(&id, "drawn.");
     desk.pass_hours(MIDNIGHT + 60);
     assert!(!desk.text(&id).contains("SENT["));
+}
+
+/// Works for two seconds like Claude Code, then ends its answer with a
+/// question.
+const WORKS_AND_ASKS: &str = r#"stty raw -echo; exec perl -e '$|=1;
+sub page { print "\e[2J\e[H❯ Fix the login\r\n\r\n$_[0]\r\n\r\n────\r\n❯ \r\n────\e[6;3H" }
+for (1..10) { page("✻ Working… ($_ s · esc to interrupt)"); select(undef, undef, undef, 0.2) }
+page("● Two files changed. Should I run the tests?");
+sleep 600'"#;
+
+#[test]
+fn a_terminal_tells_its_own_person_how_the_agent_stands() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, WORKS_AND_ASKS, None).unwrap();
+    desk.until("question", &id, |desk| {
+        desk.look(Duration::ZERO);
+        desk.text(&id).contains("Should I")
+    });
+    let stood = |desk: &Desk| {
+        let stood = desk.notes.stood.lock().unwrap();
+        stood
+            .last()
+            .map(|report| (report.state, report.why, report.line.clone()))
+    };
+    let worked = |report: &Report| report.state == RunState::Working;
+    assert!(desk.notes.stood.lock().unwrap().iter().any(worked));
+    // A pause is not the end yet.
+    desk.look(Duration::from_secs(5));
+    assert_eq!(stood(&desk).unwrap().0, RunState::Working);
+    let again = desk.look(Duration::from_secs(9)).expect("it can still end");
+    assert!(again <= Instant::now() + Duration::from_secs(12));
+    desk.look(Duration::from_secs(13));
+    let asks = Some((
+        RunState::NeedsYou,
+        Some(Why::Question),
+        Some("Should I run the tests?".to_owned()),
+    ));
+    assert_eq!(stood(&desk), asks);
+    {
+        let stood = desk.notes.stood.lock().unwrap();
+        let last = stood.last().unwrap();
+        assert_eq!((&*last.name, &*last.project), ("Claude Code", "somewhere"));
+        assert_eq!((&last.id, last.kind), (&id, RunKind::Terminal));
+    }
+
+    // Nobody else hears of it, and its person does again.
+    desk.sign_in(Some(ben()));
+    desk.look(Duration::from_secs(14));
+    assert_eq!(stood(&desk), None);
+    desk.sign_in(Some(ana()));
+    desk.look(Duration::from_secs(15));
+    assert_eq!(stood(&desk), asks);
+    desk.terminals.close(&id).unwrap();
+    assert_eq!(stood(&desk), None);
+}
+
+#[test]
+fn a_program_that_ended_rests() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Claude, "echo bye", None).unwrap();
+    desk.until_ended(&id);
+    desk.look(Duration::ZERO);
+    let stood = desk.notes.stood.lock().unwrap();
+    assert_eq!(stood.last().unwrap().state, RunState::Resting);
+}
+
+#[test]
+fn a_terminal_that_closes_while_its_report_is_on_its_way_is_gone() {
+    let desk = Desk::new();
+    let id = desk.open(Agent::Shell, ECHO, None).unwrap();
+    let (all, own) = (Arc::downgrade(&desk.terminals), id.clone());
+    *desk.notes.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        all.upgrade().unwrap().close(&own).unwrap();
+    }));
+    desk.look(Duration::ZERO);
+    assert!(desk.terminals.find(&id).is_err());
+    assert!(desk.notes.stood.lock().unwrap().is_empty());
 }

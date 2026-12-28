@@ -119,6 +119,11 @@ fn device_name(device: &Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_string())
 }
 
+/// The microphone the system has selected, by the name it goes by there.
+pub(crate) fn default_input_name() -> Option<String> {
+    device_name(&cpal::default_host().default_input_device()?)
+}
+
 /// What the system itself says the default input is: cheap to read, and
 /// enough to tell one device from another of the same name, and one sample
 /// rate from another on the same device. macOS only.

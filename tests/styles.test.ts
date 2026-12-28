@@ -9,10 +9,10 @@ test("a focused field has one frame", () => {
   expect(offset).toBeLessThanOrEqual(0);
 });
 test("a task's field and its card do not both get a frame", () => {
-  expect(read("settings.css")).not.toContain(".composer:focus-within");
+  expect(read("tasks.css")).not.toContain(".composer:focus-within");
 });
 test("the text fields of all three Factory cards look the same", () => {
-  expect(rule(read("settings.css"), ".composer textarea, .task-card textarea {")).not.toContain("background");
+  expect(rule(read("tasks.css"), ".composer textarea, .task-card textarea {")).not.toContain("background");
   expect(rule(read("factory.css"), ".draft-desktop textarea, .draft-recovery textarea {")).not.toMatch(/background|border-radius/);
 });
 test("setup has the same switches as the app", () => {
@@ -32,8 +32,7 @@ test("setup has the same switches as the app", () => {
 });
 test("every scrim covers the window's own border and has its corners", () => {
   const css = read("settings.css");
-  expect(rule(css, ".modal-backdrop { position")).toContain("position: fixed");
-  expect(rule(css, 'body:not([data-maximized="true"]) :is(.correction-backdrop')).toContain(".modal-backdrop");
+  expect(rule(css, 'body:not([data-maximized="true"]) .correction-backdrop {')).toContain("border-radius: 16px");
 });
 test("a dictated app's hidden name leaves no speck beside its icon", () => {
   expect(rule(read("settings.css"), ".recent-app {")).toMatch(/gap: [1-9]/);
@@ -54,22 +53,41 @@ test("the text beside a wide control keeps room for a few words in a narrow wind
   const css = read("settings.css");
   expect(rule(css, ".set-row:has(#factory-modifier) {")).toContain("flex-wrap: wrap");
   expect(rule(css, ".set-row:has(#factory-modifier) .set-copy {")).toMatch(/flex-basis: [12]\d\dpx/);
+  // At 760px a row is 466px wide inside, and the control and the gap need 268px of it.
+  for (const row of [".set-row:has(#factory-modifier) .set-copy {", ".engine-row .set-copy, .polish-row .set-copy {"])
+    expect(Number(rule(css, row).match(/flex-basis: (\d+)px/)![1]), row).toBeLessThanOrEqual(198);
 });
 test("a long address wraps on Account at every width", () => {
-  const css = read("settings.css");
-  const at = css.indexOf("#panel-account .set-copy { overflow-wrap: anywhere; }");
+  const css = read("account.css");
+  const at = css.indexOf(".pass-who span { overflow-wrap: anywhere; }");
   const before = css.slice(0, at);
   expect(at).toBeGreaterThan(0);
   expect(before.split("{").length).toBe(before.split("}").length);
 });
 test("keycaps sit in the middle of their sentence", () => {
   const css = read("settings.css");
-  for (const name of [".key-combo.compact {", "#home-factory-keys { vertical"]) expect(rule(css, name)).toContain("vertical-align: middle");
+  expect(rule(css, ".key-combo.compact {")).toContain("vertical-align: middle");
 });
-test("the messages above the plan in Account look alike", () => {
-  const css = read("settings.css");
-  expect(rule(css, "#account-error p {")).toMatch(/margin: 0;.*color: var\(--muted\)/);
-  expect(rule(css, "#account-storage-error button {")).toMatch(/margin-top: [1-9]/);
+test("choosing a line on Home moves no other line, not even where the list wraps", () => {
+  expect(rule(read("features.css"), '.feature-list button[aria-selected="true"] {')).not.toMatch(/font|padding|border/);
+});
+test("the scenes on Home get their look: a part is unseen until its beat, and nothing moves with reduced motion", () => {
+  expect(read("settings.css")).toContain("@import './features.css';");
+  const css = read("features.css"), moving = /@media \(prefers-reduced-motion: no-preference\) \{\n[^]*?\n\}/g;
+  expect(rule(css, ".feature-stage :is([data-from], [data-to]):not([data-on], ")).toContain("opacity: 0");
+  expect(css.match(moving)!.join("")).toMatch(/animation: fs-voice/);
+  expect(css.replace(moving, "")).not.toMatch(/animation|transition/);
+});
+test("the stage on Home gets higher where its two halves stand one below the other", () => {
+  const css = read("features.css"), narrow = /@media \(max-width: 546px\) \{\n([^]*?)\n\}/.exec(css)?.[1] ?? "";
+  const height = (part: string) => Number(/grid-template(?:-rows)?: (\d+)px/.exec(rule(part, ".feature {"))?.[1]);
+  expect(rule(narrow, ".fs-beside {")).toMatch(/grid-template: auto [\w ]+ \/ minmax\(0, \d+px\)/);
+  expect(height(narrow)).toBeGreaterThan(height(css) + 40);
+});
+test("the pass in Account keeps its answer readable: paper for a plan that waits, the sky for one that runs", () => {
+  const css = read("account.css");
+  expect(rule(css, '.pass:not([data-tone="sky"]) {')).toMatch(/color: var\(--ink\); background: var\(--card\)/);
+  expect(rule(css.split("@media (forced-colors: active)")[1], ".pass {")).toContain("mask: none");
 });
 test("the reason a snippet was refused stops above the save message", () => {
   const css = read("settings.css");
@@ -91,7 +109,7 @@ test("a Windows contrast theme keeps the icons, the switches and what is chosen"
   expect(rule(contrast("icons.css"), ".glyph {")).toContain("background-color: CanvasText");
   expect(rule(contrast("settings.css"), "input.switch::after {")).toContain("background: CanvasText");
   expect(rule(contrast("onboarding.css"), ".ob-switch span::after {")).toContain("background: CanvasText");
-  // The K of the mark is white, and so can the page be. The pill at rest is nothing but its microphone.
+  // The K of the mark is white, and so can the page be.
   expect(rule(contrast("theme.css"), ".brand::before {")).toContain("background: CanvasText");
   expect(contrast("pill.css")).toMatch(/\.mic[^{]*\{\s*forced-color-adjust: none;\s*background: CanvasText/);
   const chosen = {
@@ -136,27 +154,47 @@ test("App updates has the same room above its text as below, with and without no
   expect(rule(css, "#update-state {")).toContain("margin: 0");
   expect(rule(css, "#update-notes:empty {")).toContain("display: none");
 });
-test("in a low window the icons of the setup cards keep clear of the edge", () => {
-  const low = read("onboarding.css").split("@media (min-width: 641px) and (max-height: 520px) {")[1] ?? "";
-  expect(Number(/padding-block: (\d+)px/.exec(rule(low, ".ob-use {"))?.[1])).toBeGreaterThanOrEqual(10);
-});
 test("the notes of an update keep their lines", () => {
   expect(rule(read("settings.css"), "#update-notes {")).toContain("white-space: pre-line");
 });
+test("a line of the answer to What needs me? breaks instead of being cut off", () => {
+  // The words of every other button stay on one line.
+  const line = rule(read("terminals.css"), ".report-line {");
+  expect(line).toContain("white-space: normal");
+  expect(line).toContain("overflow-wrap: anywhere");
+});
+test("the line about changes that stay can be read on the sky, by day too", () => {
+  expect(rule(read("chat.css"), '.kee:not([data-view="chat"]) .kee-forever {')).toContain("color: var(--sky-text)");
+});
+
+test("the dots of the answer to What needs me? are as light by day as by night, since its sky is dark both times", () => {
+  const night = read("theme.css").split("@media (prefers-color-scheme: light)")[0], answer = rule(read("chat.css"), ".kee-report {");
+  for (const name of ["amber", "success", "teal"]) expect(answer, name).toContain(`--${name}: ${new RegExp(`--${name}: (#\\w+);`).exec(night)![1]};`);
+});
+test("a text to copy ends right over its button", () => {
+  // The space under every paragraph of an answer has two names. One name alone would lose against it.
+  expect(rule(read("chat.css"), ":is(.answer, .aside) .md-words > p {")).toContain("margin: 0;");
+});
+test("a word of the window stands over the page and not over the list beside it", () => {
+  const html = readFileSync("terminals.html", "utf8");
+  expect(html.slice(html.indexOf('class="room-main"'), html.indexOf("</main>"))).toContain('id="term-notice"');
+  expect(rule(read("terminals.css"), ".room-main {")).toContain("position: relative");
+});
+
 test("every dialog of the dashboard has the same corners, shadow and backdrop", () => {
   const css = read("settings.css"), correction = read("correction.css");
   const scrim = /background: #\w+;/.exec(rule(correction, ".correction::backdrop"))![0];
-  for (const name of ["#dictation-check::backdrop {", ".modal-backdrop { position"]) expect(rule(css, name)).toContain(scrim);
+  expect(rule(css, "#dictation-check::backdrop {")).toContain(scrim);
   expect(rule(css, "#dictation-check::backdrop {")).toContain("backdrop-filter: none");
   for (const look of ["border-radius: var(--radius-lg)", "box-shadow: var(--shadow-pop)"]) {
     expect(correction).toContain(look);
-    for (const name of ["#dictation-check {", ".modal-card {"]) expect(rule(css, name)).toContain(look);
+    expect(rule(css, "#dictation-check {")).toContain(look);
   }
 });
 test("small texts on a coloured ground stay readable", () => {
   const css = read("settings.css");
   expect(rule(css, ".search-where {")).toContain("color: var(--muted)");
-  expect(Number(/var\(--success\) (\d+)%/.exec(rule(css, ".diff-add {"))![1])).toBeLessThanOrEqual(6);
+  expect(Number(/var\(--success\) (\d+)%/.exec(rule(read("tasks.css"), ".diff-add {"))![1])).toBeLessThanOrEqual(6);
 });
 test("the buttons in a card have one height and round ends", () => {
   const css = read("settings.css");
@@ -164,7 +202,7 @@ test("the buttons in a card have one height and round ends", () => {
   for (const name of ["button.pill-button,", "#easy-save", "#easy-cancel"]) expect(rule(css, name)).toContain("border-radius: 999px");
 });
 test("Keebye draws every checkbox itself, and a switch says that it is one", () => {
-  const files = ["theme.css", "settings.css", "factory.css", "onboarding.css", "terminals.css", "history.css"];
+  const files = ["theme.css", "settings.css", "factory.css", "onboarding.css", "terminals.css", "tasks.css", "history.css"];
   for (const file of files) expect(read(file), file).not.toContain("accent-color");
   expect(rule(read("theme.css"), 'input[type="checkbox"]:not([role="switch"]) {')).toContain("appearance: none");
   const boxes = ["settings", "onboarding", "terminals"].flatMap(page => readFileSync(`${page}.html`, "utf8").match(/(<span class="ob-switch">|<label class="ob-switch">)?<input[^>]*type="checkbox"[^>]*>/g) ?? []);
@@ -188,13 +226,42 @@ test("Replacements stands over its card like every other heading", () => {
   expect(rule(css, ".section-head.dict-heading {")).toContain(`margin-bottom: ${below}`);
   expect(rule(css, ".dict-heading .group-title")).toContain(`margin: 0 0 0 ${left}`);
 });
-test("the text of every step in Factory begins at the same place", () => {
-  expect(rule(read("settings.css"), ".talk-list li > :first-child")).toMatch(/flex: none; width: \d+px/);
-});
 test("the buttons at the top of Home have the round ends of every other button", () => {
   expect(/\.ready-actions \.pill-button \{[^}]*\}/.exec(read("settings.css"))![0]).not.toContain("border-radius");
 });
 test("in a narrow window no wave lies behind the controls at the top of Home", () => {
   const css = read("settings.css");
   expect(rule(css.slice(css.indexOf("@media (max-width: 700px)")), ".home-head::before")).toContain("display: none");
+});
+test("what stands under the text of a hurdle keeps its own margins, and the last line begins where the text does", () => {
+  const css = read("chat.css");
+  // The rule for the text would push the answer of "Check again" into the buttons.
+  expect(css).toContain(".kee-hello > p {");
+  expect(css).not.toContain(".kee-hello p {");
+  expect(rule(css, '.kee:is([data-view="none"], [data-view="blocked"]) .kee-foot {')).toContain("calc(var(--hare) + var(--beside))");
+});
+test("a long folder name gives way to the button that sends", () => {
+  const css = read("chat.css"), line = readFileSync("terminals.html", "utf8").split('class="kee-go"')[1].split("</div>")[0];
+  for (const id of ["kee-with", "kee-held-go", "kee-send", "kee-stop"]) expect(line).toContain(`id="${id}"`);
+  expect(rule(css, ".kee-go {")).toMatch(/flex: none;.*margin-left: auto/);
+  expect(rule(css, ".kee-where {")).toContain("min-width: 0");
+});
+test("the pill rises from below, sinks again and is not there in between", () => {
+  const css = read("pill.css");
+  const block = (text: string, selector: string) => text.split(`${selector} {`)[1]?.split("}")[0] ?? "";
+  const away = block(css, "\n.pill");
+  expect(away).toContain("visibility: hidden");
+  expect(away).toContain("opacity: 0");
+  expect(away).toMatch(/translate\(-50%, calc\(-50% \+ \d+px\)\)/);
+  const there = block(css, "\n.pill.visible");
+  expect(there).toContain("translate(-50%, -50%)");
+  expect(there).toMatch(/transition:[^;]*transform 260ms cubic-bezier\(/);
+  // The microphone is the sign that it listens, and only that.
+  expect(block(css, "\n.mic")).toContain("display: none");
+  expect(block(css, '\n.pill[data-state="recording"] .mic')).toContain("display: block");
+  // Nothing keeps turning on a pill that is away.
+  expect(block(css, "\n.pill:not(.visible) .dot")).toContain("animation-play-state: paused");
+  // Whoever asked for less motion sees it fade in its place.
+  const calm = css.split("@media (prefers-reduced-motion: reduce) {")[1];
+  expect(block(calm, ".pill, .pill.visible")).toMatch(/transform: translate\(-50%, -50%\);\s*transition: opacity \d+ms[^;]*, visibility \d+ms !important/);
 });

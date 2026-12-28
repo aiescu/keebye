@@ -1,6 +1,7 @@
 //! Exercise the real in-memory queue, project validation and subprocess path.
 //! No tests use installed agent binaries, credentials, or a user's checkout.
 use super::*;
+use keebye_core::run_state::RunState;
 use std::fs;
 use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
@@ -367,9 +368,9 @@ impl Sandbox {
     fn context(&self) -> Context {
         Context {
             scope: self.scope,
-            permitted: Box::new(|| true),
+            permit: Box::new(|| Permit::Open),
             changed: Box::new(|| {}),
-            alert: |_| {},
+            alert: Box::new(|_| {}),
             now: Box::new(unix_now),
             pause: Box::new(std::thread::park_timeout),
             keep_awake: Box::new(|_| {}),
@@ -414,6 +415,18 @@ impl Sandbox {
         until(|| store().runs.iter().any(|r| r.job.id == id && !r.alive));
         job(self.scope, id).unwrap()
     }
+}
+
+const NEEDS_PRO: &str = "Coding tasks need Keebye Pro.";
+
+fn open_while(open: Arc<AtomicBool>) -> Box<dyn Fn() -> Permit + Send + Sync> {
+    Box::new(move || {
+        if open.load(Ordering::Acquire) {
+            Permit::Open
+        } else {
+            Permit::Closed(NEEDS_PRO)
+        }
+    })
 }
 
 fn until(mut ready: impl FnMut() -> bool) {
@@ -649,10 +662,18 @@ fn a_computer_that_slept_past_the_reset_goes_on_at_once() {
     let limit = job.limit.unwrap();
     assert_eq!(limit.resets_at, Some(iso8601_at(RESET)));
     assert_eq!(limit.retry_at, Some(iso8601_at(RESET + 60)));
+    let [waits] = &reports(sandbox.scope)[..] else {
+        panic!("one task")
+    };
+    assert_eq!((&waits.id, waits.kind), (&id, RunKind::Task));
+    assert_eq!((&*waits.name, waits.state), ("Codex", RunState::Waiting));
+    assert_eq!(Some(&waits.project), job.project.as_ref());
+    assert!(waits.line.as_ref().unwrap().starts_with("Continues "));
     clock.store(RESET + 7200, Ordering::SeqCst);
     // The next look at the clock would come within seconds. Do not wait.
     store().runs[0].child.as_ref().unwrap().wake();
     assert_eq!(sandbox.settled(&id).state, JobState::Done);
+    assert_eq!(reports(sandbox.scope)[0].state, RunState::Ready);
 }
 
 #[test]
@@ -947,6 +968,22 @@ fn the_other_agent_takes_a_limited_task_over_only_when_it_is_started() {
 }
 
 #[test]
+fn a_task_that_only_reads_is_handed_over_with_no_more_access() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    sandbox.scenario("limit-always");
+    // The words ask for a change, but the person allowed reading only.
+    let draft = sandbox.compose("Codex, fix this", "auto", false);
+    let mut request = sandbox.request(&draft);
+    request.autonomy = Some("read");
+    let (id, _) = start(sandbox.context(), request).unwrap();
+    assert!(sandbox.settled(&id).limit.is_some());
+    let draft = compose_again(sandbox.scope, &id, true, vec![], sandbox.agents()).unwrap();
+    assert_eq!(draft.specialist.as_deref(), Some("Claude Code"));
+    assert_eq!(draft.autonomy, "read");
+}
+
+#[test]
 fn a_stopped_task_that_was_handed_over_cannot_go_on_beside_the_other_agent() {
     let sandbox = Sandbox::new();
     sandbox.install_fixture();
@@ -1138,7 +1175,7 @@ fn a_review_that_breaks_off_leaves_the_finished_task_done_and_says_so() {
         request.verify = true;
         request.retry_failed_checks = retries;
         let mut context = sandbox.context();
-        context.alert = |line| SPOKEN.lock().unwrap().push(line);
+        context.alert = Box::new(|line| SPOKEN.lock().unwrap().push(line));
         let (id, _) = start(context, request).unwrap();
         let job = sandbox.settled(&id);
         let visits = sandbox.read("visits").lines().count();
@@ -1214,9 +1251,8 @@ fn cancellation_and_lost_access_prevent_the_review_from_starting_or_surviving() 
     sandbox.install_fixture();
     for cancel_at_transition in [true, false] {
         let permitted = Arc::new(AtomicBool::new(true));
-        let guard = Arc::clone(&permitted);
         let mut context = sandbox.context();
-        context.permitted = Box::new(move || guard.load(Ordering::Acquire));
+        context.permit = open_while(permitted.clone());
         let scope = sandbox.scope;
         context.changed = Box::new(move || {
             let current = &jobs(scope)[0];
@@ -1249,7 +1285,14 @@ fn cancellation_and_lost_access_prevent_the_review_from_starting_or_surviving() 
     let context = sandbox.context();
     let mut blocked = context;
     let visited = sandbox.file("visits");
-    blocked.permitted = Box::new(move || fs::read_to_string(&visited).unwrap().is_empty());
+    blocked.permit = Box::new(move || {
+        let first = fs::read_to_string(&visited).unwrap().is_empty();
+        if first {
+            Permit::Open
+        } else {
+            Permit::Closed(NEEDS_PRO)
+        }
+    });
     let id = sandbox.verify("Codex", "review", blocked);
     assert_eq!(
         sandbox.settled(&id).verification,
@@ -1325,7 +1368,7 @@ fn retry_failed_checks_requires_opt_in_and_stops_after_two_repairs() {
         request.verify = true;
         request.retry_failed_checks = retries;
         let mut context = sandbox.context();
-        context.alert = |line| SPOKEN.lock().unwrap().push(line);
+        context.alert = Box::new(|line| SPOKEN.lock().unwrap().push(line));
         let (id, _) = start(context, request).unwrap();
         let job = sandbox.settled(&id);
         assert_eq!(sandbox.read("visits").lines().count(), visits, "{scenario}");
@@ -1399,10 +1442,9 @@ fn retry_failed_checks_revalidates_access_and_cancellation_before_another_proces
     sandbox.install_fixture();
     for stop in [true, false] {
         let permit = Arc::new(AtomicBool::new(true));
-        let check = Arc::clone(&permit);
         let scope = sandbox.scope;
         let mut context = sandbox.context();
-        context.permitted = Box::new(move || check.load(Ordering::Acquire));
+        context.permit = open_while(permit.clone());
         context.changed = Box::new(move || {
             let job = &jobs(scope)[0];
             if job.state == JobState::Running
@@ -1435,4 +1477,66 @@ fn retry_failed_checks_revalidates_access_and_cancellation_before_another_proces
         );
         assert_eq!(sandbox.read("visits"), "start\nresume\n");
     }
+}
+
+#[test]
+fn a_task_waits_while_the_account_has_to_be_checked_and_then_goes_on_once() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    // The login or Pro runs out while the task waits for its limit.
+    let permit = Arc::new(Mutex::new(Permit::Open));
+    let awake = Arc::new(AtomicBool::new(false));
+    let (mut context, clock) = sandbox.clock(RESET - 3600, 0);
+    let (now, set) = (permit.clone(), awake.clone());
+    context.permit = Box::new(move || *now.lock().unwrap());
+    context.keep_awake = Box::new(move |on| set.store(on, Ordering::SeqCst));
+    let id = sandbox.keep_going("Codex", "limit-once", context);
+    sandbox.waiting(&id);
+    let wake = || store().runs[0].child.as_ref().unwrap().wake();
+    *permit.lock().unwrap() = Permit::Paused;
+    clock.store(RESET + 7200, Ordering::SeqCst);
+    wake();
+    until(|| job(sandbox.scope, &id).unwrap().summary.as_deref() == Some(runner::CHECK_DUE));
+    // Nobody knows for how long.
+    assert!(!awake.load(Ordering::SeqCst));
+    assert!(job(sandbox.scope, &id).unwrap().state.is_active());
+    assert_eq!(sandbox.read("visits"), "start\n");
+    *permit.lock().unwrap() = Permit::Open;
+    wake();
+    assert_eq!(sandbox.settled(&id).state, JobState::Done);
+    assert_eq!(sandbox.read("visits"), "start\nresume\n");
+}
+
+#[test]
+fn stop_ends_a_task_that_waits_for_the_account() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let started = std::time::Instant::now();
+    let mut context = sandbox.context();
+    context.permit = Box::new(|| Permit::Paused);
+    let id = sandbox.keep_going("Codex", "limit-once", context);
+    until(|| job(sandbox.scope, &id).unwrap().summary.as_deref() == Some(runner::CHECK_DUE));
+    cancel(sandbox.scope, &id).unwrap();
+    let stopped = sandbox.settled(&id);
+    assert_eq!(stopped.state, JobState::Cancelled);
+    assert_eq!(stopped.summary.as_deref(), Some("Cancelled"));
+    assert_eq!(sandbox.read("visits"), "");
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn a_task_that_waits_when_pro_ends_stays_in_the_list_and_says_why() {
+    let sandbox = Sandbox::new();
+    sandbox.install_fixture();
+    let open = Arc::new(AtomicBool::new(true));
+    let (mut context, _) = sandbox.clock(RESET - 3600, 0);
+    context.permit = open_while(open.clone());
+    let id = sandbox.keep_going("Codex", "limit-once", context);
+    sandbox.waiting(&id);
+    open.store(false, Ordering::Release);
+    store().runs[0].child.as_ref().unwrap().wake();
+    let ended = sandbox.settled(&id);
+    assert_eq!((ended.state, ended.limit), (JobState::Failed, None));
+    assert_eq!(ended.summary.as_deref(), Some(NEEDS_PRO));
+    assert_eq!(sandbox.read("visits"), "start\n");
 }

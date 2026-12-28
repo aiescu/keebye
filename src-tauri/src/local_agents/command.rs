@@ -41,7 +41,7 @@ pub(super) fn review_input(agent: Agent, level: &str, allow_repair: bool) -> Str
 
 // Both CLIs also accept names and other selectors. Never resume by name,
 // relative path, or a switch such as --last.
-pub(super) fn session_id(id: &str) -> bool {
+pub(crate) fn session_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil())
 }
 
@@ -182,17 +182,44 @@ pub(super) fn next_event(
     }
 }
 
-/// Keep diagnostics separate from the prompt and agent transcript. The CLI
-/// may echo private data to stderr. Only map a few known failures to UI copy.
-/// The last line comes along because it can name a usage limit; it is never
-/// shown or kept.
-pub(super) fn failure_hint(mut reader: impl Read) -> (&'static str, String) {
-    let mut prefix = Vec::new();
-    let _ = reader.by_ref().take(16384).read_to_end(&mut prefix);
-    let cut = io::copy(&mut reader, &mut io::sink()).unwrap_or(1) > 0;
-    let prefix = String::from_utf8_lossy(&prefix);
-    let last = prefix.lines().rfind(|line| !line.trim().is_empty() && !cut);
-    (hint(&prefix), last.unwrap_or_default().to_owned())
+/// What a program wrote to standard error, as far as it is of use. The CLI may
+/// echo private data there, so this is separate from the prompt and the agent
+/// transcript, and it is never shown or kept.
+#[derive(Debug, Default)]
+pub(crate) struct Printed {
+    text: String,
+    /// It went on after that.
+    cut: bool,
+}
+
+impl Printed {
+    pub fn read(mut reader: impl Read) -> Self {
+        let mut prefix = Vec::new();
+        let _ = reader.by_ref().take(16384).read_to_end(&mut prefix);
+        Self {
+            text: String::from_utf8_lossy(&prefix).into_owned(),
+            cut: io::copy(&mut reader, &mut io::sink()).unwrap_or(1) > 0,
+        }
+    }
+
+    /// Only maps a few known failures to UI copy.
+    pub fn hint(&self) -> &'static str {
+        hint(&self.text)
+    }
+
+    /// All of it, for whoever knows the program better. It ends in a line of
+    /// its own when more came: the last one that is here was not the last.
+    pub fn all(&self) -> String {
+        let more = if self.cut { "\n(more)" } else { "" };
+        format!("{}{more}", self.text)
+    }
+
+    /// It can name a usage limit.
+    pub fn last_line(&self) -> &str {
+        let mut lines = self.text.lines();
+        let last = lines.rfind(|line| !line.trim().is_empty() && !self.cut);
+        last.unwrap_or_default()
+    }
 }
 
 fn hint(errors: &str) -> &'static str {
@@ -233,7 +260,7 @@ mod tests {
                 "device",
             ),
         ] {
-            let (message, _) = failure_hint(error.as_bytes());
+            let message = Printed::read(error.as_bytes()).hint();
             assert!(message.contains(hint), "{message}");
             assert!(!message.contains("private-value"));
         }
@@ -315,17 +342,14 @@ mod tests {
         assert!(incomplete);
         assert_eq!(scratch, b"{\"type\":\"turn.completed\"}\n");
         assert!(!next_event(&mut reader, &mut scratch, &mut incomplete).unwrap());
-        assert!(!failure_hint(&b"failed: very-private-content"[..])
-            .0
-            .contains("very-private"));
-        assert!(failure_hint(&b"unknown option --restricted"[..])
-            .0
-            .contains("Update"));
+        let hint = |text: &str| Printed::read(text.as_bytes()).hint();
+        assert!(!hint("failed: very-private-content").contains("very-private"));
+        assert!(hint("unknown option --restricted").contains("Update"));
     }
 
     #[test]
     fn only_the_last_line_of_a_short_diagnostic_can_name_a_limit() {
-        let last = |text: &str| failure_hint(text.as_bytes()).1;
+        let last = |text: &str| Printed::read(text.as_bytes()).last_line().to_owned();
         assert_eq!(
             last("starting\nUsage limit reached\n\n"),
             "Usage limit reached"

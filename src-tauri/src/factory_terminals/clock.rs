@@ -58,14 +58,13 @@ impl Clock {
     }
 }
 
-/// Runs until the terminals are gone. `permitted` says whether the account may
-/// use autonomous mode.
-pub(super) fn run(clock: &Arc<Clock>, terminals: &Weak<Terminals>, permitted: &dyn Fn() -> bool) {
+/// Runs until the terminals are gone.
+pub(super) fn run(clock: &Arc<Clock>, terminals: &Weak<Terminals>) {
     let mut awake = None;
     while let Some(all) = terminals.upgrade() {
         let now = Moment::now();
-        let next = all.look(&now, permitted);
-        if !all.need_computer(&now) || !permitted() {
+        let next = all.look(&now);
+        if !all.need_computer(&now) || !all.accounts.may_work() {
             awake = None;
         } else if awake.is_none() {
             awake = Some(crate::keep_awake::hold());

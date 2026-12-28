@@ -12,6 +12,10 @@ $build = Join-Path $target $BuildProfile
 $msi = @(Get-ChildItem "$build\bundle\msi\*.msi" -File)
 $nsis = @(Get-ChildItem "$build\bundle\nsis\*.exe" -File)
 if ($msi.Count -ne 1 -or $nsis.Count -ne 1) { throw 'Expected one installer of each type.' }
+$version = (Get-Content 'src-tauri\tauri.conf.json' -Raw | ConvertFrom-Json).version
+foreach ($file in @($msi[0], $nsis[0])) {
+  if ($file.Name -notlike "*_${version}_x64*") { throw "$($file.Name) is not an installer of version $version." }
+}
 
 # An administrative extraction avoids making installer or registry changes.
 $dest = Join-Path $env:RUNNER_TEMP "client-$([guid]::NewGuid())"
@@ -20,6 +24,10 @@ if ($extract.ExitCode -ne 0) { throw "Cannot extract MSI ($($extract.ExitCode)).
 $binary = @(Get-ChildItem $dest -Recurse -File -Filter 'keebye*.exe')
 if ($binary.Count -ne 1) { throw "Expected a single application in the MSI, found $($binary.Count)." }
 $binary = $binary[0]
+foreach ($file in @($nsis[0], $binary)) {
+  $inside = "$($file.VersionInfo.ProductVersion)".Trim()
+  if ($inside -ne $version) { throw "$($file.Name) contains version '$inside', not $version." }
+}
 $archive = 7z l -ba $nsis[0].FullName | Out-String
 if ($LASTEXITCODE -ne 0 -or $archive -notmatch [regex]::Escape($binary.Name)) {
   throw 'NSIS archive does not list the app.'

@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use keebye_core::account::{account_plan, read_billing, refusal, AccountPlan, Billing, Facts};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Url};
 
@@ -73,14 +74,6 @@ fn dev_bypass() -> bool {
 /// capabilities; only the app entitlement does.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserProfile {
-    /// Backend account id. Kept for the referral code ([`AuthState::account_key`])
-    /// and stored with the session; never sent to the UI ([`AuthStateDto`]).
-    #[serde(
-        default,
-        deserialize_with = "account_id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub id: Option<String>,
     pub email: String,
     #[serde(default)]
     pub name: Option<String>,
@@ -90,16 +83,6 @@ pub struct UserProfile {
 
 fn default_plan() -> String {
     "free".into()
-}
-
-/// The backend's user id as text, whether it arrives as a string or a number.
-/// Anything else is no id rather than a failed sign-in.
-fn account_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(id) if !id.is_empty() => Some(id),
-        serde_json::Value::Number(id) => Some(id.to_string()),
-        _ => None,
-    })
 }
 
 /// Server-computed entitlement for Keebye. Legacy trial fields remain readable.
@@ -146,6 +129,9 @@ struct StoredSession {
     entitlement: Option<Entitlement>,
     #[serde(default)]
     user: Option<UserProfile>,
+    /// The last usable billing answer, for the Account page only.
+    #[serde(default)]
+    billing: Option<Billing>,
 }
 
 impl StoredSession {
@@ -257,12 +243,27 @@ pub struct AuthStateDto {
     /// Whether dictation is allowed entitlement-wise right now.
     pub entitled: bool,
     pub capabilities: Capabilities,
-    /// The plan name to show: "Free", "Pro", "Pro · verification needed" or,
+    /// The plan name to show: "Free", "Pro", "Pro, check needed" or,
     /// under `KEEBYE_DEV_PRO`, "Pro (dev)".
     pub plan_label: &'static str,
     pub storage_error: Option<String>,
     pub premium_valid_until_ms: Option<i64>,
     pub premium_verification_required: bool,
+}
+
+/// Answer of `account_plan_now` and `account_plan_refresh`: what the Account page says
+/// about the plan. No account id, card or invoice.
+#[derive(Clone, Serialize)]
+pub struct AccountPlanDto {
+    pub session_revision: u64,
+    #[serde(flatten)]
+    pub plan: AccountPlan,
+    /// The sign-in's own end, not the plan's. Online it is renewed every day.
+    pub signed_in_until_ms: Option<i64>,
+    /// When the billing service last answered.
+    pub details_from_ms: Option<i64>,
+    /// Whether it answered this request. `None` if it was not asked.
+    pub answered: Option<bool>,
 }
 
 /// A background sync owns the token/profile pipeline until its result commits.
@@ -352,7 +353,6 @@ impl AuthState {
         if dev_bypass() {
             eprintln!("keebye: KEEBYE_DEV_AUTH_BYPASS active — signed in as dev@keebye.local");
             *lock(&state.user) = Some(UserProfile {
-                id: None,
                 email: "dev@keebye.local".into(),
                 name: Some("Dev Bypass".into()),
                 plan: "pro".into(),
@@ -392,6 +392,15 @@ impl AuthState {
 
     pub fn is_authenticated(&self) -> bool {
         self.authenticated.load(Ordering::Relaxed)
+    }
+
+    /// Tells one signed-in person from another. Work that waits in a terminal
+    /// asks it before it goes on; the page never gets it.
+    pub(crate) fn account_key(&self) -> Option<String> {
+        if !self.is_authenticated() {
+            return None;
+        }
+        lock(&self.user).as_ref().map(|user| user.email.clone())
     }
 
     /// Identifies a sign-in flight without exposing credentials. Refreshes stay
@@ -483,17 +492,6 @@ impl AuthState {
         self.dev_pro.load(Ordering::Relaxed) && self.is_authenticated()
     }
 
-    /// A stable identifier of the signed-in account for derived, non-reversible
-    /// codes (the referral link): the backend id, else the email.
-    pub fn account_key(&self) -> Option<String> {
-        if !self.is_authenticated() {
-            return None;
-        }
-        lock(&self.user)
-            .as_ref()
-            .map(|user| user.id.clone().unwrap_or_else(|| user.email.clone()))
-    }
-
     fn current_capabilities(&self) -> Capabilities {
         let entitlement = lock(&self.entitlement);
         let verified =
@@ -508,6 +506,11 @@ impl AuthState {
     fn dto(&self) -> AuthStateDto {
         let generation = lock(&self.generation);
         self.dto_locked(*generation)
+    }
+
+    /// Why a Pro feature does not run for this account, see [`refusal`].
+    pub fn pro_refusal(&self, needs: &'static str) -> &'static str {
+        refusal(needs, self.dto().premium_verification_required)
     }
 
     /// Call under generation so an expiry notification cannot race a fresh login.
@@ -530,10 +533,7 @@ impl AuthState {
         // `std::sync::Mutex` is not reentrant, so the second read blocks this
         // thread forever and strands the mutex for the upkeep loop and every
         // later `auth_get_state`.
-        // The account id stays in the main process.
-        let user = lock(&self.user)
-            .clone()
-            .map(|user| UserProfile { id: None, ..user });
+        let user = lock(&self.user).clone();
         let mut entitlement = lock(&self.entitlement).clone();
         let authenticated = self.is_authenticated();
         let capabilities = self.current_capabilities();
@@ -570,6 +570,69 @@ impl AuthState {
             entitled: compute_entitled(entitlement.as_ref(), now_ms()),
             entitlement,
         }
+    }
+
+    /// What the Account page says, from what is known right now.
+    fn account_plan(&self, answered: Option<bool>) -> AccountPlanDto {
+        let generation = lock(&self.generation);
+        let session = lock(&self.session).clone();
+        let billing = session.as_ref().and_then(|s| s.billing.as_ref());
+        let pro = lock(&self.entitlement)
+            .as_ref()
+            .is_some_and(|e| e.status == "pro");
+        AccountPlanDto {
+            session_revision: *generation,
+            plan: account_plan(Facts {
+                signed_in: self.is_authenticated(),
+                pro: pro || self.dev_pro_active(),
+                usable: self.current_capabilities().canary,
+                verified_at_ms: session.as_ref().and_then(|s| s.premium_verified_at_ms),
+                proof_until_ms: lock(&self.premium).valid_until_ms(),
+                billing,
+                now_ms: now_ms(),
+            }),
+            signed_in_until_ms: session.as_ref().map(|s| s.expires_at_ms),
+            details_from_ms: billing.map(|b| b.answered_at_ms),
+            answered,
+        }
+    }
+
+    /// Ask the billing service for the plan's price and dates. Returns whether
+    /// a usable answer for the same sign-in arrived. No refusal of this service
+    /// ends the session: only the profile and token requests may do that.
+    async fn refresh_billing(
+        &self,
+        base: &str,
+        save: impl FnOnce(&StoredSession) -> Result<(), String>,
+    ) -> bool {
+        let Some((expected, session)) = self
+            .snapshot()
+            .filter(|(_, session)| self.is_authenticated() && session_usable(session))
+        else {
+            return false;
+        };
+        let answer = match fetch_billing_at(base, &session.token).await {
+            Ok(answer) => read_billing(&answer, now_ms()),
+            Err(e) => {
+                eprintln!("keebye: billing details deferred: {e:?}");
+                None
+            }
+        };
+        let Some(billing) = answer else {
+            return false;
+        };
+        let generation = lock(&self.generation);
+        if *generation != expected {
+            return false;
+        }
+        // Not the session of the request: a plan check may have renewed it.
+        let mut session = lock(&self.session);
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        session.billing = Some(billing);
+        self.record_storage_result(save(session));
+        true
     }
 
     fn issue_login(&self) -> (String, u64) {
@@ -730,11 +793,13 @@ impl AuthState {
         persist: impl FnOnce(Option<&StoredSession>) -> Result<(), String>,
     ) -> bool {
         match result {
-            Ok(session) => {
+            Ok(mut session) => {
                 let generation = lock(&self.generation);
                 if *generation != expected || self.login_in_progress() {
                     return false;
                 }
+                // This request knows nothing of a billing answer that came meanwhile.
+                session.billing = lock(&self.session).as_ref().and_then(|s| s.billing.clone());
                 // Routine success keeps the session identity and browser nonces.
                 // The single-flight guard prevents stale token/profile overwrites.
                 self.write_session(session, true, |session| persist(Some(session)));
@@ -1028,6 +1093,7 @@ async fn refresh_token_at(base: &str, token: &str) -> Result<StoredSession, Auth
         received_at_ms: Some(now_ms()),
         entitlement: None,
         user: None,
+        billing: None,
     })
 }
 
@@ -1056,6 +1122,17 @@ async fn fetch_profile_at(
     let user: UserProfile = serde_json::from_value(data["user"].clone())
         .map_err(|e| AuthError::Transient(format!("profile response missing user: {e}")))?;
     Ok((user, parse_entitlement(&data)))
+}
+
+/// `GET /api/billing/subscription` — the paid plan behind the account: its
+/// price, its next date and whether a payment is due.
+async fn fetch_billing_at(base: &str, token: &str) -> Result<serde_json::Value, AuthError> {
+    request_json(
+        http()
+            .get(format!("{base}/api/billing/subscription"))
+            .bearer_auth(token),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1164,6 +1241,7 @@ pub fn handle_deep_link(app: &AppHandle, raw: &str) {
                     received_at_ms: Some(now_ms()),
                     entitlement,
                     user: Some(user),
+                    billing: None,
                 };
                 // Token verification authenticates the identity; premium needs the
                 // current product-scoped profile, not entitlement claims in a token.
@@ -1380,11 +1458,10 @@ fn publish_auth_state(app: &AppHandle, dto: AuthStateDto) {
     }
     // Includes definitive 401 responses in the background refresh path,
     // which do not go through the explicit sign-out command.
+    // Losing Pro leaves desktop drafts available on Free, and a task that waits
+    // sees for itself whether that is only for now.
     if !dto.authenticated {
         crate::assistant::reset(app);
-    } else if !dto.capabilities.ai_factory {
-        // Losing Pro leaves desktop drafts available on Free.
-        crate::factory_tasks::revoke(app);
     }
     let _ = app.emit("auth-state-changed", dto);
 }
@@ -1635,6 +1712,30 @@ pub fn auth_get_state(app: AppHandle, state: tauri::State<'_, AuthState>) -> Aut
     state.dto()
 }
 
+/// What the Account page says about the plan, without asking anyone.
+#[tauri::command]
+pub fn account_plan_now(state: tauri::State<'_, AuthState>) -> AccountPlanDto {
+    state.account_plan(None)
+}
+
+/// Check the plan and its billing details online, then say what is known.
+#[tauri::command]
+pub async fn account_plan_refresh(app: AppHandle) -> Result<AccountPlanDto, String> {
+    let state = app.state::<AuthState>();
+    if dev_bypass() {
+        return Ok(state.account_plan(None));
+    }
+    sync_background(&app).await;
+    let answered = state.refresh_billing(&backend_url(), keychain_save).await;
+    Ok(state.account_plan(Some(answered)))
+}
+
+/// [`AuthState::pro_refusal`] for code that holds the app only.
+pub(crate) fn pro_refusal(app: &AppHandle, needs: &'static str) -> &'static str {
+    app.try_state::<AuthState>()
+        .map_or(needs, |auth| auth.pro_refusal(needs))
+}
+
 /// Open a page on the hosted site (terms, privacy, pricing) in the system
 /// browser. Lives here so the `KEEBYE_FRONTEND_URL` dev override applies to
 /// every outbound link, not just the login page.
@@ -1670,7 +1771,11 @@ pub fn auth_cancel_login(app: AppHandle, state: tauri::State<'_, AuthState>) {
 /// Sign out: clear the session and show the login window.
 #[tauri::command]
 pub fn auth_logout(app: AppHandle) {
+    let account = app.state::<AuthState>().account_key();
     expire_session(&app);
+    if let Some(account) = account {
+        crate::factory_runs::signed_out(&app, account);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1689,7 +1794,6 @@ mod tests {
             dictation_gate: Arc::new(AtomicBool::new(true)),
             session: Mutex::new(None),
             user: Mutex::new(Some(UserProfile {
-                id: None,
                 email: "a@b.c".into(),
                 name: None,
                 plan: "pro".into(),
@@ -1805,34 +1909,27 @@ mod tests {
         assert!(!state.capabilities().ai_factory);
     }
 
+    /// No sentence of the app needs the account id, so it is not kept.
     #[test]
-    fn account_id_is_kept_for_referral_but_never_sent_to_the_ui() {
-        let (user, _, _) = parse_verify(serde_json::json!({
-            "user": { "id": "u-42", "email": "a@b.c" },
-            "expiresAt": 1i64
-        }))
-        .unwrap();
-        assert_eq!(user.id.as_deref(), Some("u-42"));
-        let (numeric, _, _) = parse_verify(serde_json::json!({
-            "user": { "id": 42, "email": "a@b.c" },
-            "expiresAt": 1i64
-        }))
-        .unwrap();
-        assert_eq!(numeric.id.as_deref(), Some("42"));
-        let state = state_with_entitlement(None);
-        *lock(&state.user) = Some(user);
-        assert_eq!(state.account_key().as_deref(), Some("u-42"));
-        let json = serde_json::to_value(state.dto()).unwrap();
-        assert!(json["user"].get("id").is_none(), "{json}");
-        assert_eq!(json["user"]["email"], "a@b.c");
-    }
-
-    #[test]
-    fn account_key_falls_back_to_email_and_is_none_when_signed_out() {
+    fn the_account_key_is_the_email_and_ends_with_the_session() {
         let state = state_with_entitlement(None);
         assert_eq!(state.account_key().as_deref(), Some("a@b.c"));
         state.authenticated.store(false, Ordering::Relaxed);
         assert_eq!(state.account_key(), None);
+    }
+
+    #[test]
+    fn the_account_id_of_an_answer_or_an_older_session_is_dropped() {
+        for id in [serde_json::json!("u-42"), serde_json::json!(42)] {
+            let (user, _, _) = parse_verify(serde_json::json!({
+                "user": { "id": id, "email": "a@b.c" },
+                "expiresAt": 1i64
+            }))
+            .unwrap();
+            let json = serde_json::to_value(&user).unwrap();
+            assert!(json.get("id").is_none(), "{json}");
+            assert_eq!(json["email"], "a@b.c");
+        }
     }
 
     /// No entitlement at all (older backend / offline first run) fails OPEN.
@@ -2127,6 +2224,7 @@ mod tests {
             expires_at_ms: 123,
             received_at_ms: None,
             user: None,
+            billing: None,
             entitlement: Some(Entitlement {
                 app: Some("keebye".into()),
                 expires_at_ms: None,
@@ -2200,7 +2298,15 @@ mod tests {
             assert!(state.dto().authenticated);
             assert!(state.gate().load(Ordering::Relaxed));
             assert!(state.dto().premium_verification_required);
+            // Paid, so no sentence may ask to buy it.
+            assert_eq!(
+                state.pro_refusal("Needs Pro."),
+                keebye_core::account::PRO_PAUSED
+            );
         }
+        let free = state_with_entitlement(Some(free_entitlement()));
+        assert_eq!(free.pro_refusal("Needs Pro."), "Needs Pro.");
+        assert_eq!(bare_state().pro_refusal("Needs Pro."), "Needs Pro.");
     }
 
     #[test]
@@ -2295,8 +2401,8 @@ mod tests {
             token: "old.jwt.signature".into(),
             expires_at_ms: 1,
             received_at_ms: None,
+            billing: None,
             user: Some(UserProfile {
-                id: None,
                 email: "old@example.test".into(),
                 name: Some("Old".into()),
                 plan: "pro".into(),
@@ -2529,6 +2635,7 @@ mod tests {
             received_at_ms: Some(now_ms()),
             user: Some(user),
             entitlement,
+            billing: None,
         };
         assert!(state.install(generation, session, true, |_| Ok(())));
         assert!(!state.consume_state_nonce(&nonce));
@@ -2666,6 +2773,7 @@ mod tests {
                                     received_at_ms: Some(now_ms()),
                                     user: Some(user),
                                     entitlement,
+                                    billing: None,
                                 },
                             ),
                             "profile" => profiled_session(&base, cached_session()).await,
@@ -2899,6 +3007,145 @@ mod tests {
         assert_eq!(saved.entitlement.unwrap().status, "free");
         assert_eq!(saved.user.unwrap().email, "old@example.test");
         server.join().unwrap();
+    }
+
+    fn signed_in_session() -> StoredSession {
+        StoredSession {
+            received_at_ms: Some(now_ms()),
+            expires_at_ms: now_ms() + 7 * DAY_MS,
+            ..cached_session()
+        }
+    }
+
+    const YEARLY: &str = r#"{"success":true,"data":{"subscription":{"appContext":"keebye","status":"active","interval":"year","amount":15999,"currency":"usd","stripeCustomerId":"cus_1","cardLast4":"4242","currentPeriodEnd":"2099-03-14T09:26:53.000Z","cancelAtPeriodEnd":false},"user":{"plan":"pro","isPlanActive":true}}}"#;
+
+    #[tokio::test]
+    async fn the_account_page_learns_the_plan_from_the_billing_service() {
+        let state = bare_state();
+        state.install(0, signed_in_session(), true, |_| Ok(()));
+        let before = state.account_plan(None);
+        assert_eq!(before.plan.plan, keebye_core::account::Plan::Pro);
+        assert_eq!((before.plan.date_ms, before.details_from_ms), (None, None));
+
+        let (base, _, release, server) = mock_http(200, YEARLY, "GET /api/billing/subscription ");
+        release.send(()).unwrap();
+        let mut saved = None;
+        assert!(
+            state
+                .refresh_billing(&base, |session| {
+                    saved = serde_json::to_string(session).ok();
+                    Ok(())
+                })
+                .await
+        );
+        server.join().unwrap();
+        let after = serde_json::to_value(state.account_plan(Some(true))).unwrap();
+        assert_eq!(after["plan"], "yearly");
+        assert_eq!(after["action"], "manage");
+        assert_eq!(after["price"]["amount"], 159.99);
+        assert_eq!(after["date_ms"], 4_077_163_613_000_i64);
+        assert_eq!(after["answered"], true);
+        assert!(after["details_from_ms"].is_i64());
+        assert!(after["pro_until_ms"].is_i64() && after["signed_in_until_ms"].is_i64());
+        for private in ["old.jwt", "example.test", "cus_1", "4242"] {
+            assert!(!after.to_string().contains(private), "{private}");
+        }
+        // Kept for the next start without internet, without the card.
+        let saved = saved.unwrap();
+        assert!(!saved.contains("cus_1") && !saved.contains("4242"));
+        let stored: StoredSession = serde_json::from_str(&saved).unwrap();
+        assert_eq!(stored.billing, state.snapshot().unwrap().1.billing);
+    }
+
+    #[tokio::test]
+    async fn no_answer_of_the_billing_service_signs_anyone_out() {
+        for (status, body) in [
+            (401, "{}"),
+            (403, "{}"),
+            (404, "not found"),
+            (500, r#"{"success":false,"error":"no"}"#),
+            (503, "{}"),
+            (200, "<html>"),
+            (200, r#"{"success":true,"data":{}}"#),
+        ] {
+            let state = bare_state();
+            let mut session = signed_in_session();
+            session.billing = Some(Billing::default());
+            state.install(0, session, true, |_| Ok(()));
+            let (base, _, release, server) =
+                mock_http(status, body, "GET /api/billing/subscription ");
+            release.send(()).unwrap();
+            let saved = std::cell::Cell::new(false);
+            let answered = state
+                .refresh_billing(&base, |_| {
+                    saved.set(true);
+                    Ok(())
+                })
+                .await;
+            server.join().unwrap();
+            assert!(!answered && !saved.get(), "{status} {body}");
+            assert!(state.is_authenticated() && state.capabilities().canary);
+            // The last good answer stays.
+            assert_eq!(
+                state.snapshot().unwrap().1.billing,
+                Some(Billing::default())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_billing_answer_never_reaches_another_account() {
+        let state = Arc::new(bare_state());
+        state.install(0, signed_in_session(), true, |_| Ok(()));
+        let (base, seen, release, server) =
+            mock_http(200, YEARLY, "GET /api/billing/subscription ");
+        let asking = Arc::clone(&state);
+        let request = tokio::spawn(async move {
+            asking
+                .refresh_billing(&base, |_| panic!("saved for the wrong account"))
+                .await
+        });
+        tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(5)).unwrap())
+            .await
+            .unwrap();
+        assert!(state.clear(None, || Ok(())));
+        let generation = *lock(&state.generation);
+        assert!(state.install(generation, signed_in_session(), true, |_| Ok(())));
+        release.send(()).unwrap();
+        assert!(!request.await.unwrap());
+        server.join().unwrap();
+        assert_eq!(state.snapshot().unwrap().1.billing, None);
+    }
+
+    #[tokio::test]
+    async fn the_billing_answer_survives_a_plan_check_but_not_a_sign_out() {
+        let state = Arc::new(bare_state());
+        state.install(0, signed_in_session(), true, |_| Ok(()));
+        let profile = r#"{"user":{"email":"old@example.test","plan":"pro"},"entitlement":{"app":"keebye","status":"free"}}"#;
+        let (base, seen, release, server) = mock_http(200, profile, "GET /api/user/me ");
+        let checking = Arc::clone(&state);
+        let check = tokio::spawn(async move { checking.sync_background(&base, |_| Ok(())).await });
+        tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(5)).unwrap())
+            .await
+            .unwrap();
+        // The answer arrives while the plan check is still under way.
+        let billing = Billing {
+            answered_at_ms: now_ms(),
+            payment_due: true,
+            ..Billing::default()
+        };
+        lock(&state.session).as_mut().unwrap().billing = Some(billing.clone());
+        release.send(()).unwrap();
+        assert!(check.await.unwrap());
+        server.join().unwrap();
+        assert_eq!(state.snapshot().unwrap().1.billing, Some(billing));
+        assert!(state.clear(None, || Ok(())));
+        let gone = state.account_plan(None);
+        assert_eq!(gone.plan.plan, keebye_core::account::Plan::SignedOut);
+        assert_eq!(
+            (gone.details_from_ms, gone.signed_in_until_ms),
+            (None, None)
+        );
     }
 
     /// Signed in two days ago with a seven-day token.

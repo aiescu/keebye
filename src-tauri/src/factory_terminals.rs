@@ -6,14 +6,22 @@
 //! Every `terminals_*` command answers that window alone.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use keebye_core::autonomy::{Agent, Phase, Plan};
+use keebye_core::autonomy::{Agent, Phase, Plan, Verdict, CONTINUE};
+use keebye_core::chat::Works;
+use keebye_core::delivery;
+use keebye_core::owner::Account;
+use keebye_core::run_limits::{Limits, Work};
+use keebye_core::run_record::{Next, Record};
+use keebye_core::run_state::Report;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
+use crate::factory_runs;
 use crate::factory_tasks::{signed_in, work_scope};
 use crate::local_agents::{self, picker, picker::ProjectOption, Scope};
 use crate::windows::TERMINALS as WINDOW;
@@ -23,15 +31,20 @@ mod first_prompt;
 mod input_line;
 mod keys;
 mod launch;
+pub(crate) use launch::foreign_variables;
 mod output;
 mod pty;
 pub mod quit;
+mod run;
 mod terminal;
 mod tree;
 
+pub use keebye_core::autonomy::Access;
+pub use keebye_core::run_record::{Entry as LogEntry, Event};
+
 use clock::{Clock, Moment};
 use launch::{Launch, Place};
-use terminal::{About, Live, Page, Prepare};
+use terminal::{About, Accounts, Live, Page, Prepare};
 
 /// How many terminals can be open side by side.
 const MAX_TERMINALS: usize = 9;
@@ -40,6 +53,7 @@ const WRONG_WINDOW: &str = "Terminals can only be used from their own window";
 const NEED_PRO: &str = "Terminals need Keebye Pro.";
 const SIGNED_OUT: &str = "Sign in to open a terminal. Terminals are part of Keebye Pro.";
 const GONE: &str = "This terminal is already closed.";
+const OPEN_ALREADY: &str = "This run is already open.";
 const NO_PROJECT: &str = "Choose a project folder for this agent.";
 const ONLY_AGENTS: &str = "Autonomous mode works with Claude Code and Codex.";
 const EMPTY_PROMPT: &str = "Write a prompt first.";
@@ -51,36 +65,13 @@ const MAX_REPEATS: u32 = 50;
 /// Until the next look at a terminal where one has failed.
 const AFTER_A_PANIC: Duration = Duration::from_secs(10);
 
-/// What an agent may do without asking. Neither switches its own safety rules
-/// off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Access {
-    /// It asks before changes and commands, whatever its own settings say.
-    Ask,
-    /// It works on without asking, inside its own safety rules.
-    Auto,
-}
-
-/// What autonomous mode did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Event {
-    Limit,
-    Continued,
-    Repeated,
-    NeedsYou,
-    Finished,
-    Stopped,
-}
-
+/// A prompt that has not arrived, or perhaps not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct LogEntry {
-    /// Unix milliseconds.
-    pub at: i64,
-    pub what: Event,
-    /// When the limit resets, in Unix seconds.
-    pub until: Option<i64>,
+pub struct Draft {
+    /// 0 while it is still on its way.
+    pub id: u64,
+    pub state: delivery::Delivery,
+    pub text: String,
 }
 
 /// A terminal as the page shows it.
@@ -101,20 +92,33 @@ pub struct Terminal {
     pub phase: Phase,
     /// How often Keebye sent the prompt of the plan.
     pub repeats: u32,
+    /// How far autonomous mode may go, or `None` without limits.
+    pub limits: Option<Limits>,
+    /// Finished rounds since the limits were set.
+    pub rounds: u32,
+    /// When the hours of the limits are over, in Unix milliseconds.
+    pub ends_at: Option<i64>,
+    /// How the latest work ended: the agent says that it has finished, or the
+    /// check of the person passed as well.
+    pub result: Option<Verdict>,
+    /// Keebye runs the person's check right now.
+    pub checking: bool,
+    /// Why the check could not run.
+    pub problem: Option<String>,
     /// The person's latest prompt that went through Keebye, so that the page can
     /// offer to go on with it in another agent.
     pub prompt: Option<String>,
+    /// A prompt that waits, is on its way or needs a look of the person.
+    pub draft: Option<Draft>,
     /// Newest last.
     pub log: Vec<LogEntry>,
 }
 
-/// What goes on in the terminals, in numbers, for the tray and the dashboard.
+/// What goes on in the terminals, in numbers, for the dashboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub open: usize,
-    /// Terminals with a question or a text that was not sent.
-    pub needs_you: usize,
     /// For a usage limit to reset.
     pub waiting: usize,
 }
@@ -127,6 +131,8 @@ pub struct OpenRequest {
     /// only a shell may open.
     pub project: String,
     pub access: Access,
+    pub plan: Option<Plan>,
+    pub limits: Option<Limits>,
     pub prompt: Option<String>,
     pub cols: u16,
     pub rows: u16,
@@ -160,6 +166,12 @@ struct Terminals {
     /// The terminal that has the keyboard, as the page says.
     focused: Mutex<Option<String>>,
     page: Arc<dyn Page>,
+    accounts: Arc<dyn Accounts>,
+    /// Who was signed in when that last changed. Asking can take a while, and
+    /// the window must not wait. Whatever is sent asks again.
+    viewer: Mutex<Option<Account>>,
+    /// Somebody may have signed in or out since.
+    account_changed: AtomicBool,
     clock: Arc<Clock>,
 }
 
@@ -169,36 +181,50 @@ struct List {
     open: Vec<Arc<Live>>,
     /// Programs that are starting and not in `open` yet.
     opening: usize,
+    /// Runs of an earlier Keebye among them.
+    again: Vec<String>,
     quitting: bool,
 }
 
-/// A place among the [`MAX_TERMINALS`], given back when the start fails.
-struct Seat<'a>(&'a Terminals);
+impl List {
+    /// Of the terminals that are open or opening again.
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        self.open.iter().map(|live| &live.id).chain(&self.again)
+    }
+}
+
+/// A place among the [`MAX_TERMINALS`], given back when the start fails. With
+/// the ID of a run that opens again, so that nobody opens it twice.
+struct Seat<'a>(&'a Terminals, Option<String>);
 
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
-        self.0.list().opening -= 1;
+        let mut list = self.0.list();
+        list.opening -= 1;
+        list.again.retain(|id| self.1.as_ref() != Some(id));
     }
 }
 
 impl Terminals {
-    fn new(page: Arc<dyn Page>) -> Arc<Self> {
+    fn new(page: Arc<dyn Page>, accounts: Arc<dyn Accounts>) -> Arc<Self> {
         Arc::new(Self {
             list: Mutex::default(),
             focused: Mutex::default(),
             page,
+            accounts,
+            viewer: Mutex::default(),
+            account_changed: AtomicBool::new(true),
             clock: Arc::default(),
         })
     }
 
-    /// Looks at the terminals from now on. `permitted` says whether autonomous
-    /// mode may act right now.
-    fn watch(self: &Arc<Self>, permitted: impl Fn() -> bool + Send + 'static) {
+    /// Looks at the terminals from now on.
+    fn watch(self: &Arc<Self>) {
         let clock = self.clock.clone();
         let all = Arc::downgrade(self);
         let watch = std::thread::Builder::new()
             .name("keebye-terminals".into())
-            .spawn(move || clock::run(&clock, &all, &permitted));
+            .spawn(move || clock::run(&clock, &all));
         if let Err(error) = watch {
             eprintln!("keebye: autonomous mode cannot run: {error}");
         }
@@ -212,11 +238,39 @@ impl Terminals {
         self.list().open.clone()
     }
 
+    fn viewer(&self) -> Option<Account> {
+        let viewer = self.viewer.lock().unwrap_or_else(|p| p.into_inner());
+        viewer.clone()
+    }
+
+    fn set_viewer(&self, now: Option<Account>) {
+        *self.viewer.lock().unwrap_or_else(|p| p.into_inner()) = now;
+    }
+
+    /// Somebody signed in or out, or their login was refreshed. Returns at once.
+    fn account_changed(&self) {
+        self.account_changed.store(true, Ordering::Relaxed);
+        self.clock.wake();
+    }
+
+    /// Looks who is signed in, if that may have changed. What another account
+    /// wrote is no longer shown, and every terminal is looked at.
+    fn follow_account(&self) {
+        if !self.account_changed.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        self.set_viewer(self.accounts.who());
+        for live in self.all() {
+            live.look_next();
+            live.tell_next();
+        }
+        self.page.changed();
+    }
+
     fn overview(&self) -> Overview {
         let all = self.all();
         Overview {
             open: all.len(),
-            needs_you: all.iter().filter(|live| live.needs_person()).count(),
             waiting: all.iter().filter(|live| live.waits()).count(),
         }
     }
@@ -228,7 +282,7 @@ impl Terminals {
         quit::AtWork {
             working: others.iter().filter(|live| live.busy()).count(),
             waiting: waiting.len(),
-            tasks: 0,
+            ..quit::AtWork::default()
         }
     }
 
@@ -238,15 +292,19 @@ impl Terminals {
         found.cloned().ok_or_else(|| GONE.into())
     }
 
-    fn seat(&self) -> Result<Seat<'_>, String> {
+    fn seat(&self, run: Option<&str>) -> Result<Seat<'_>, String> {
         let mut list = self.list();
+        if run.is_some_and(|run| list.ids().any(|id| id == run)) {
+            return Err(OPEN_ALREADY.into());
+        }
         if list.open.len() + list.opening >= MAX_TERMINALS {
             return Err(format!(
                 "{MAX_TERMINALS} terminals are open. Close one of them first."
             ));
         }
         list.opening += 1;
-        Ok(Seat(self))
+        list.again.extend(run.map(Into::into));
+        Ok(Seat(self, run.map(Into::into)))
     }
 
     /// Blocks until the program runs.
@@ -256,11 +314,57 @@ impl Terminals {
         prepare: Prepare,
         prompt: Option<&str>,
         size: portable_pty::PtySize,
+        owner: Account,
     ) -> Result<Terminal, String> {
-        let seat = self.seat()?;
-        let page = self.page.clone();
-        let live = Arc::new(Live::new(about, prepare, page, self.clock.clone()));
-        live.start(size, prompt)?;
+        let seat = self.seat(None)?;
+        let (page, accounts) = (self.page.clone(), self.accounts.clone());
+        let live = Live::new(about, prepare, page, accounts, self.clock.clone());
+        let live = Arc::new(live);
+        live.start(size, prompt, owner.clone())?;
+        self.add(live, seat, &owner)
+    }
+
+    /// Opens a run of an earlier Keebye again. `same` in its conversation, where
+    /// work that was cut short goes on at once.
+    fn go_on(
+        &self,
+        run: Record,
+        same: bool,
+        prepare: Prepare,
+        size: portable_pty::PtySize,
+        owner: Account,
+    ) -> Result<Terminal, String> {
+        let seat = self.seat(Some(&run.id))?;
+        let limits = run.limits.clone().map(Limits::valid).transpose();
+        // Without the limits it had, a run does not go on by itself.
+        let known = limits.is_ok();
+        let prompt = (same && known && run.goes_on()).then_some(CONTINUE);
+        let mut plan = if known {
+            run.plan.clone()
+        } else {
+            Plan::default()
+        };
+        // A prompt is not repeated in a conversation that never had it.
+        plan.repeat.take_if(|_| !same);
+        // What was used of the limits before stays used.
+        let (used, sent) = (run.used, run.sent);
+        let work = limits
+            .ok()
+            .flatten()
+            .map(|limits| Work::resume(limits, Moment::now().unix, used, sent));
+        let (page, accounts) = (self.page.clone(), self.accounts.clone());
+        let live = Live::again(run, prepare, page, accounts, self.clock.clone());
+        let live = Arc::new(live);
+        live.start(size, prompt, owner.clone())?;
+        live.set_plan(plan, Some(&owner));
+        if work.is_some() {
+            live.set_limits(work, Some(&owner));
+        }
+        self.add(live, seat, &owner)
+    }
+
+    /// Puts a terminal that has started on the list.
+    fn add(&self, live: Arc<Live>, seat: Seat<'_>, owner: &Account) -> Result<Terminal, String> {
         let mut list = self.list();
         if list.quitting {
             drop(list);
@@ -273,7 +377,7 @@ impl Terminals {
         // It may have asked to be looked at before the clock could find it.
         self.clock.wake();
         self.page.changed();
-        Ok(live.view())
+        Ok(live.view(Some(owner)))
     }
 
     /// Takes the terminal off the list at once and ends its program meanwhile.
@@ -281,18 +385,24 @@ impl Terminals {
         let live = self.find(id)?;
         self.list().open.retain(|other| other.id != id);
         self.focused().take_if(|focused| focused == id);
+        live.forget();
         std::thread::spawn(move || live.stop());
+        self.page.gone(id);
         self.page.changed();
         Ok(())
     }
 
-    /// Ends all programs side by side. Blocks for up to a second.
+    /// Ends all programs side by side, once their runs are written down as they
+    /// are now. Blocks for up to a second.
     fn quit(&self) {
         let open = {
             let mut list = self.list();
             list.quitting = true;
             std::mem::take(&mut list.open)
         };
+        for live in &open {
+            live.keep();
+        }
         std::thread::scope(|scope| {
             for live in &open {
                 scope.spawn(|| live.stop());
@@ -302,8 +412,10 @@ impl Terminals {
 
     fn send(&self, ids: &[String], text: &str) -> Delivery {
         let mut delivery = Delivery::default();
+        let owner = self.viewer();
         for id in ids {
-            let sent = self.find(id).is_ok_and(|live| live.say(text));
+            let live = self.find(id);
+            let sent = live.is_ok_and(|live| live.say(text, owner.as_ref()));
             let list = if sent {
                 &mut delivery.sent
             } else {
@@ -323,11 +435,22 @@ impl Terminals {
 
     /// Looks at every terminal whose time has come. Returns when the next one
     /// is due.
-    fn look(&self, now: &Moment, permitted: &dyn Fn() -> bool) -> Option<Instant> {
+    fn look(&self, now: &Moment) -> Option<Instant> {
+        self.follow_account();
+        let viewer = self.viewer();
         let look = |live: Arc<Live>| {
             // A panic would end the clock, and autonomous mode in every
             // terminal with it.
-            catch_unwind(AssertUnwindSafe(|| live.look(now, permitted)))
+            let next = AssertUnwindSafe(|| {
+                let look = live.look(now);
+                let tell = live.tell(now, viewer.as_ref());
+                if self.find(&live.id).is_err() {
+                    // Closed while its report was on its way.
+                    self.page.gone(&live.id);
+                }
+                look.into_iter().chain(tell).min()
+            });
+            catch_unwind(next)
                 .unwrap_or_else(|_| Some(live.look_later(now.instant + AFTER_A_PANIC)))
         };
         self.all().into_iter().filter_map(look).min()
@@ -369,10 +492,49 @@ impl Page for TerminalsWindow {
         // Nobody holds a terminal while telling this, so all can be asked.
         let app = self.0.clone();
         let _ = self.0.run_on_main_thread(move || {
-            let overview = overview();
-            crate::tray::set_terminals_waiting(&app, overview.needs_you);
-            let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview);
+            let _ = app.emit_to(crate::windows::SETTINGS, "terminals-overview", overview());
         });
+    }
+
+    fn remember(&self, owner: &Account, record: Record) {
+        factory_runs::recorder(&self.0).keep(owner, record);
+    }
+
+    fn forget(&self, owner: &Account, id: &str) {
+        factory_runs::recorder(&self.0).forget(owner, id);
+    }
+
+    fn stands(&self, report: Report) {
+        crate::notices::report(&self.0, report);
+    }
+
+    fn gone(&self, id: &str) {
+        crate::notices::gone(&self.0, id);
+    }
+}
+
+/// Keebye's account.
+struct SignedIn(AppHandle);
+
+pub(crate) fn who(app: &AppHandle) -> Option<Account> {
+    SignedIn(app.clone()).who()
+}
+
+impl Accounts for SignedIn {
+    fn who(&self) -> Option<Account> {
+        let auth = self.0.try_state::<crate::auth::AuthState>()?;
+        loop {
+            let login = auth.session_epoch();
+            let person = auth.account_key()?;
+            // Somebody else can sign in between the two.
+            if auth.session_epoch() == login {
+                return Some(Account::new(person, login));
+            }
+        }
+    }
+
+    fn may_work(&self) -> bool {
+        work_scope(&self.0).is_some()
     }
 }
 
@@ -397,11 +559,27 @@ pub fn terminals_overview(webview: tauri::Webview) -> Result<Overview, String> {
 
 fn terminals(app: &AppHandle) -> &'static Arc<Terminals> {
     TERMINALS.get_or_init(|| {
-        let terminals = Terminals::new(Arc::new(TerminalsWindow(app.clone())));
-        let account = app.clone();
-        terminals.watch(move || work_scope(&account).is_some());
+        let page = Arc::new(TerminalsWindow(app.clone()));
+        let terminals = Terminals::new(page, Arc::new(SignedIn(app.clone())));
+        terminals.watch();
+        let all = Arc::downgrade(&terminals);
+        app.listen("auth-state-changed", move |_| {
+            if let Some(all) = all.upgrade() {
+                all.account_changed();
+            }
+        });
         terminals
     })
+}
+
+/// Whoever keeps how the terminals stand has forgotten it.
+pub(crate) fn tell_again() {
+    if let Some(terminals) = TERMINALS.get() {
+        for live in terminals.all() {
+            live.tell_next();
+        }
+        terminals.clock.wake();
+    }
 }
 
 /// Keebye quits: every program ends with it.
@@ -411,7 +589,7 @@ pub(crate) fn end_all() {
     }
 }
 
-fn admit(webview: &tauri::Webview) -> Result<(), String> {
+pub(crate) fn admit(webview: &tauri::Webview) -> Result<(), String> {
     crate::windows::only_from(webview.label(), WINDOW, WRONG_WINDOW)
 }
 
@@ -419,22 +597,38 @@ fn admit(webview: &tauri::Webview) -> Result<(), String> {
 /// has no say here.
 fn admit_work(app: &AppHandle, webview: &tauri::Webview) -> Result<Scope, String> {
     admit(webview)?;
-    work_scope(app).ok_or_else(|| blocked(signed_in(app).is_some()).into())
+    work_scope(app).ok_or_else(|| blocked(app).into())
 }
 
-fn blocked(signed_in: bool) -> &'static str {
-    if signed_in {
-        NEED_PRO
+/// The same, and whose work it will be. Asked first, so that a change in
+/// between is noticed before anything starts.
+pub(crate) fn admit_owner(
+    app: &AppHandle,
+    webview: &tauri::Webview,
+) -> Result<(Account, Scope), String> {
+    admit(webview)?;
+    let owner = SignedIn(app.clone()).who();
+    let scope = admit_work(app, webview)?;
+    Ok((owner.ok_or(SIGNED_OUT)?, scope))
+}
+
+fn blocked(app: &AppHandle) -> &'static str {
+    if signed_in(app).is_some() {
+        crate::auth::pro_refusal(app, NEED_PRO)
     } else {
         SIGNED_OUT
     }
 }
 
-fn place(scope: Scope, agent: Agent, project: &str) -> Result<Place, String> {
+fn place(app: &AppHandle, scope: Scope, agent: Agent, project: &str) -> Result<Place, String> {
     match project {
         "" if agent == Agent::Shell => Place::home(),
         "" => Err(NO_PROJECT.into()),
-        project => picker::folder(scope, project).map(Place::Project),
+        project => {
+            let earlier = crate::agent_chat::folders(app);
+            let kind = picker::Kind::Checkout;
+            picker::folder(kind, scope, project, &earlier).map(Place::Project)
+        }
     }
 }
 
@@ -456,6 +650,20 @@ fn checked(agent: Agent, mut plan: Plan) -> Result<Plan, String> {
     Ok(plan)
 }
 
+/// Limits the page may ask for, or what is wrong with them. Keebye has to find
+/// the program of the check in `folder` or where programs are. Looking for it
+/// can take a moment.
+fn within(agent: Agent, limits: Limits, folder: &Path) -> Result<Work, String> {
+    if agent == Agent::Shell {
+        return Err(ONLY_AGENTS.into());
+    }
+    let limits = limits.valid()?;
+    if let Some(check) = &limits.check {
+        factory_runs::check::try_out(check, folder)?;
+    }
+    Ok(Work::new(limits, Moment::now().unix))
+}
+
 /// Runs something that waits for Git or for a program, away from the window.
 async fn away<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -468,8 +676,10 @@ async fn away<T: Send + 'static>(
 #[tauri::command]
 pub fn terminals_list(app: AppHandle, webview: tauri::Webview) -> Result<Vec<Terminal>, String> {
     admit(&webview)?;
-    let all = terminals(&app).all();
-    Ok(all.iter().map(|live| live.view()).collect())
+    let terminals = terminals(&app);
+    let viewer = terminals.viewer();
+    let all = terminals.all();
+    Ok(all.iter().map(|live| live.view(viewer.as_ref())).collect())
 }
 
 #[tauri::command]
@@ -478,16 +688,18 @@ pub async fn terminals_open(
     webview: tauri::Webview,
     request: OpenRequest,
 ) -> Result<Terminal, String> {
-    let scope = admit_work(&app, &webview)?;
+    let (owner, scope) = admit_owner(&app, &webview)?;
     if request.prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT) {
         return Err(TOO_LONG.into());
     }
+    let plan = checked(request.agent, request.plan.unwrap_or_default())?;
     let terminals = terminals(&app).clone();
     away(move || {
         let launch = Launch {
             agent: request.agent,
             access: request.access,
-            place: place(scope, request.agent, &request.project)?,
+            place: place(&app, scope, request.agent, &request.project)?,
+            resume: Mutex::default(),
         };
         let about = About {
             agent: request.agent,
@@ -495,9 +707,82 @@ pub async fn terminals_open(
             project: launch.place.dir().to_string_lossy().into_owned(),
             project_name: launch.place.name(),
         };
+        let limits = request.limits;
+        let work = limits.map(|limits| within(request.agent, limits, launch.place.dir()));
+        let work = work.transpose()?;
         let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
         let size = pty::size(request.cols, request.rows);
-        terminals.open(about, prepare, request.prompt.as_deref(), size)
+        let prompt = request.prompt.as_deref();
+        let opened = terminals.open(about, prepare, prompt, size, owner.clone())?;
+        if plan == Plan::default() && work.is_none() {
+            return Ok(opened);
+        }
+        let live = terminals.find(&opened.id)?;
+        live.set_plan(plan, Some(&owner));
+        live.set_limits(work, Some(&owner));
+        Ok(live.view(Some(&owner)))
+    })
+    .await
+}
+
+/// Opens the agent that Kee works through in a terminal, where the person signs
+/// in to it. Keebye never sees the login.
+#[tauri::command]
+pub async fn agent_sign_in(
+    app: AppHandle,
+    webview: tauri::Webview,
+    works: Works,
+    cols: u16,
+    rows: u16,
+) -> Result<Terminal, String> {
+    let (owner, _) = admit_owner(&app, &webview)?;
+    let terminals = terminals(&app).clone();
+    away(move || {
+        let launch = Launch {
+            agent: match works {
+                Works::Claude => Agent::Claude,
+                Works::Codex => Agent::Codex,
+            },
+            access: Access::Read,
+            place: Place::Own(crate::agent_chat::own_folder()?),
+            resume: Mutex::default(),
+        };
+        let about = About {
+            agent: launch.agent,
+            access: launch.access,
+            project: String::new(),
+            project_name: launch.place.name(),
+        };
+        let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
+        terminals.open(about, prepare, None, pty::size(cols, rows), owner)
+    })
+    .await
+}
+
+/// Opens a run of an earlier Keebye again, the way [`Record::next`] says.
+pub(crate) async fn go_on(
+    app: AppHandle,
+    run: Record,
+    cols: u16,
+    rows: u16,
+    owner: Account,
+) -> Result<Terminal, String> {
+    let terminals = terminals(&app).clone();
+    away(move || {
+        let conversation = match run.next(factory_runs::here(&run)) {
+            Next::Resume(id) => Some(id),
+            Next::Fresh(_) => None,
+            Next::Blocked(why) => return Err(why),
+        };
+        let same = conversation.is_some();
+        let launch = Launch {
+            agent: run.agent,
+            access: run.access,
+            place: Place::Project(picker::reopen(Path::new(&run.project))?),
+            resume: Mutex::new(conversation),
+        };
+        let prepare = Box::new(move |prompt: Option<&str>| launch.prepare(prompt));
+        terminals.go_on(run, same, prepare, pty::size(cols, rows), owner)
     })
     .await
 }
@@ -562,6 +847,31 @@ pub fn terminals_send(
     Ok(terminals(&app).send(&ids, &text))
 }
 
+/// Sends a prompt that did not arrive, as the person has it now, or discards
+/// it without `text`.
+#[tauri::command]
+pub fn terminals_draft(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    draft: u64,
+    text: Option<String>,
+) -> Result<Terminal, String> {
+    admit(&webview)?;
+    if text.as_ref().is_some_and(|text| text.len() > MAX_INPUT) {
+        return Err(TOO_LONG.into());
+    }
+    let empty = |text: &String| keys::prompt(text).is_empty();
+    if text.as_ref().is_some_and(empty) {
+        return Err(EMPTY_PROMPT.into());
+    }
+    let terminals = terminals(&app);
+    let live = terminals.find(&id)?;
+    let viewer = terminals.viewer();
+    live.settle_draft(draft, text.as_deref(), viewer.as_ref())?;
+    Ok(live.view(viewer.as_ref()))
+}
+
 #[tauri::command]
 pub fn terminals_plan(
     app: AppHandle,
@@ -573,11 +883,36 @@ pub fn terminals_plan(
     let live = terminals(&app).find(&id)?;
     let plan = checked(live.about.agent, plan)?;
     // Switching it off is always possible.
-    if plan != Plan::default() {
-        admit_work(&app, &webview)?;
-    }
-    live.set_plan(plan);
-    Ok(live.view())
+    let planner = if plan == Plan::default() {
+        None
+    } else {
+        Some(admit_owner(&app, &webview)?.0)
+    };
+    live.set_plan(plan, planner.as_ref());
+    Ok(live.view(terminals(&app).viewer().as_ref()))
+}
+
+/// How far autonomous mode may go in a terminal. Without `limits` it goes on as
+/// before they were set, which is always possible.
+pub(crate) async fn limit(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    limits: Option<Limits>,
+) -> Result<Terminal, String> {
+    admit(&webview)?;
+    let live = terminals(&app).find(&id)?;
+    let Some(limits) = limits else {
+        live.set_limits(None, None);
+        return Ok(live.view(terminals(&app).viewer().as_ref()));
+    };
+    let (owner, _) = admit_owner(&app, &webview)?;
+    away(move || {
+        let work = within(live.about.agent, limits, Path::new(&live.about.project))?;
+        live.set_limits(Some(work), Some(&owner));
+        Ok(live.view(Some(&owner)))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -588,11 +923,11 @@ pub async fn terminals_restart(
     cols: u16,
     rows: u16,
 ) -> Result<Terminal, String> {
-    admit_work(&app, &webview)?;
+    let (owner, _) = admit_owner(&app, &webview)?;
     let live = terminals(&app).find(&id)?;
     away(move || {
-        live.restart(pty::size(cols, rows))?;
-        Ok(live.view())
+        live.restart(pty::size(cols, rows), owner.clone())?;
+        Ok(live.view(Some(&owner)))
     })
     .await
 }
@@ -611,6 +946,7 @@ pub fn terminals_focus(
 ) -> Result<(), String> {
     admit(&webview)?;
     *terminals(&app).focused() = id;
+    crate::notices::look(&app);
     Ok(())
 }
 
@@ -628,7 +964,8 @@ pub async fn terminals_choose_project(
     app: AppHandle,
     webview: tauri::Webview,
 ) -> Result<Option<ProjectOption>, String> {
-    crate::factory_tasks::choose_project(app, webview, None, admit_work).await
+    let kind = picker::Kind::Checkout;
+    crate::factory_tasks::choose_folder(app, webview, None, kind, admit_work).await
 }
 
 #[tauri::command]
@@ -641,9 +978,7 @@ pub async fn terminals_agents(
     Ok(AgentsHere {
         claude: here.claude,
         codex: here.codex,
-        blocked: work_scope(&app)
-            .is_none()
-            .then(|| blocked(signed_in(&app).is_some()).into()),
+        blocked: work_scope(&app).is_none().then(|| blocked(&app).into()),
     })
 }
 
@@ -706,6 +1041,14 @@ pub(crate) fn press(app: &AppHandle, pane: &Pane, key: PaneKey) -> bool {
 pub(crate) fn hides_input(id: &str) -> bool {
     let terminal = TERMINALS.get().and_then(|all| all.find(id).ok());
     terminal.is_some_and(|live| live.hides_input())
+}
+
+/// The terminals that are open or opening again, also those whose program has
+/// ended.
+pub(crate) fn open_ids() -> Vec<String> {
+    let all = TERMINALS.get();
+    all.map(|all| all.list().ids().cloned().collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn any_running() -> bool {

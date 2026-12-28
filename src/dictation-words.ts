@@ -61,8 +61,8 @@ export const HOME_REASONS: Record<string, string> = {
 export const SECURE_INPUT_HINT = "An app is taking protected input, such as a password, so Keebye does not listen";
 /** The same in the pill, which has no button and says where to go. */
 export const PILL_REASONS: Record<string, string> = {
-  signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access in Account",
-  insertion: "Check typing access in Account",
+  signed_out: "Sign in to dictate", disabled: "Dictation is paused", permissions: "Allow access in Settings",
+  insertion: "Check typing access in Settings",
   secure_input: "Paused for secure input", shortcut: "Choose a shortcut in Settings", busy: "Dictation is busy",
 };
 

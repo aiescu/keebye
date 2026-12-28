@@ -1,5 +1,5 @@
 //! A single directory sheet attached to the invoking settings window.
-use super::{Selection, INVALID, UNAVAILABLE};
+use super::{Kind, Selection, UNAVAILABLE};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSWindow};
@@ -9,7 +9,11 @@ use std::cell::RefCell;
 /// # Safety
 /// The caller must pass the live NSWindow from the initiating Tauri
 /// window on the main thread. The raw pointer is borrowed only here.
-pub(crate) unsafe fn begin(owner: *mut std::ffi::c_void, finish: impl FnOnce(Selection) + 'static) {
+pub(crate) unsafe fn begin(
+    owner: *mut std::ffi::c_void,
+    kind: Kind,
+    finish: impl FnOnce(Selection) + 'static,
+) {
     let Some(mtm) = MainThreadMarker::new() else {
         return finish(Err(UNAVAILABLE.into()));
     };
@@ -23,10 +27,8 @@ pub(crate) unsafe fn begin(owner: *mut std::ffi::c_void, finish: impl FnOnce(Sel
         ));
     }
     let panel = NSOpenPanel::openPanel(mtm);
-    panel.setPrompt(Some(&NSString::from_str("Choose project")));
-    panel.setMessage(Some(&NSString::from_str(
-        "Choose the root folder of a local Git repository or worktree.",
-    )));
+    panel.setPrompt(Some(&NSString::from_str(kind.button())));
+    panel.setMessage(Some(&NSString::from_str(kind.request())));
     panel.setCanChooseDirectories(true);
     panel.setCanChooseFiles(false);
     panel.setCanCreateDirectories(false);
@@ -52,7 +54,7 @@ pub(crate) unsafe fn begin(owner: *mut std::ffi::c_void, finish: impl FnOnce(Sel
                 })
             })
             .and_then(|url| url.to_file_path());
-        finish(selected.map(Some).ok_or_else(|| INVALID.into()));
+        finish(selected.map(Some).ok_or_else(|| kind.unusable().into()));
     });
     panel.beginSheetModalForWindow_completionHandler(window, &handler);
 }

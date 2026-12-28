@@ -143,7 +143,7 @@ export function wireDictationCheck(settings: () => Settings): void {
   clear.addEventListener("click", () => { reset(); field.focus(); });
   done.addEventListener("click", () => panel.close());
   el("check-settings").addEventListener("click", () => { panel.close(); openPage("settings", "hotkey-group"); });
-  el("check-access").addEventListener("click", () => { panel.close(); openPage("account", "permissions-retry"); });
+  el("check-access").addEventListener("click", () => { panel.close(); openPage("settings", "permissions-retry"); });
   panel.addEventListener("close", reset);
   panel.addEventListener("cancel", event => {
     if (testing || recording) event.preventDefault();

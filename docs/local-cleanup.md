@@ -1,4 +1,4 @@
-# Local AI cleanup (polish)
+# Local AI polish
 
 With `polish_mode = "local_llm"` (Pro), the final text of a dictation is
 cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
@@ -95,7 +95,7 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
 ## Lifecycle
 
 - Keebye starts loading the model in the background when a signed-in Pro
-  user selects local AI cleanup and the download is present. If the file
+  user selects **Local AI polish** and the download is present. If the file
   arrives later, warmup starts at the end of the download. Standard cleanup
   handles dictation during warmup or after a failure.
 - The load includes a warm-up generation that compiles the Metal pipelines and

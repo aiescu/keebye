@@ -6,6 +6,8 @@
     <link rel="stylesheet" href="/src/settings.css" />
     <link rel="stylesheet" href="/src/factory.css" />
     <link rel="stylesheet" href="/src/stage.css" />
+    <link rel="stylesheet" href="/src/account.css" />
+    <link rel="stylesheet" href="/src/refer.css" />
     <title>Keebye</title>
     <script type="module" src="/src/settings.ts" defer></script>
   </head>
@@ -17,30 +19,34 @@
             <div class="window-controls" role="group" aria-label="Window"><button type="button" id="window-close" class="window-dot close" aria-label="Close dashboard" data-hover="Close this window. Keebye keeps running in the menu bar." data-hover-windows="Close this window. Keebye keeps running in the tray."><span class="glyph g-close" aria-hidden="true"></span></button><button type="button" id="window-minimize" class="window-dot minimize" aria-label="Minimize dashboard" data-hover="Put this window in the Dock" data-hover-windows="Minimize this window to the taskbar"><span class="glyph g-remove" aria-hidden="true"></span></button><button type="button" id="window-maximize" class="window-dot maximize" aria-label="Maximize dashboard" data-hover="Make this window fill the screen"><span class="glyph g-open-in-full" aria-hidden="true"></span></button></div>
             <button type="button" id="sidebar-toggle" class="icon-button" aria-label="Collapse sidebar" data-hover="Show only icons in the sidebar" aria-expanded="true" aria-controls="dashboard-sidebar"><span class="glyph g-sidebar" aria-hidden="true"></span></button>
           </header>
-          <nav class="tabs" role="tablist" aria-label="Dashboard" aria-orientation="vertical" aria-owns="tab-account">
-            <button type="button" id="tab-home" role="tab" aria-label="Home" aria-controls="panel-home" aria-selected="true" tabindex="0" data-hover="Your shortcut, speech status and today’s dictations"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
-            <button type="button" id="tab-insights" role="tab" aria-label="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1" data-hover="Your words, pace and streak from the last 30 days"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
-            <button type="button" id="tab-factory" role="tab" aria-label="Factory" aria-controls="panel-factory" aria-selected="false" tabindex="-1" aria-describedby="tasks-badge" data-hover="Turn speech into drafts and coding tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="tasks-badge" class="nav-badge" hidden></span></button>
-            <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
-            <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect Factory, your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
-            <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, speech engine, text cleanup, history and setup"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
-          </nav>
-          <button type="button" id="open-terminals" class="refer-open" aria-label="Terminals" data-hover="Opens the window for your terminals" data-open-terminals><span class="glyph g-terminal" aria-hidden="true"></span><span class="nav-label">Terminals</span></button>
-          <div class="sidebar-foot">
-            <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
-              <p id="upgrade-title" class="upgrade-title">Upgrade to <em>Pro</em></p>
-              <ul class="upgrade-list"><li>Coding tasks with Claude Code or Codex</li><li>Terminals side by side</li><li>Terminal mode</li><li>Agent voice tools</li><li>Canary speech and local AI polish</li></ul>
-              <button type="button" id="upgrade-plans" class="primary" data-hover="Opens the Keebye price list in your browser">See plans</button>
-            </section>
-            <button type="button" id="refer-open" class="refer-open" aria-labelledby="refer-label" aria-haspopup="dialog" hidden data-hover="Shows your personal invite link to copy"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label" id="refer-label">Invite friends<span class="nav-preview"> · Preview</span></span></button>
-            <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan, permissions and app updates"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></button>
+          <div class="sidebar-body">
+            <nav class="tabs" aria-label="Dashboard">
+              <!-- The Factory stands among the pages but opens a window of its own, so it is no tab and the list only names those that are. -->
+              <div role="tablist" aria-label="Pages" aria-orientation="vertical" aria-owns="tab-home tab-insights tab-factory tab-dictionary tab-integrations tab-settings tab-invite tab-account"></div>
+              <button type="button" id="tab-home" role="tab" aria-label="Home" aria-controls="panel-home" aria-selected="true" tabindex="0" data-hover="Your shortcut, speech status and today’s dictations"><span class="glyph g-home" aria-hidden="true"></span><span class="nav-label">Home</span></button>
+              <button type="button" id="open-factory" class="refer-open" aria-label="Factory" aria-describedby="factory-badge" data-hover="Opens Kee, your terminals and tasks"><span class="glyph g-layers" aria-hidden="true"></span><span class="nav-label">Factory</span><span id="factory-badge" class="nav-badge" hidden></span></button>
+              <button type="button" id="tab-insights" role="tab" aria-label="Insights" aria-controls="panel-insights" aria-selected="false" tabindex="-1" data-hover="Your words, pace and streak from the last 30 days"><span class="glyph g-bar-chart" aria-hidden="true"></span><span class="nav-label">Insights</span></button>
+              <button type="button" id="tab-factory" role="tab" aria-label="Drafts" aria-controls="panel-factory" aria-selected="false" tabindex="-1" data-hover="Speak or type a draft for ChatGPT or Claude"><span class="glyph g-notes" aria-hidden="true"></span><span class="nav-label">Drafts</span></button>
+              <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
+              <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
+              <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
+            </nav>
+            <div class="sidebar-foot">
+              <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
+                <p id="upgrade-title" class="upgrade-title">Keebye Pro</p>
+                <p id="upgrade-text" class="upgrade-text"></p>
+                <button type="button" id="upgrade-plans" class="pill-button" data-hover="Opens the Keebye price list in your browser">See plans</button>
+              </section>
+              <button type="button" id="tab-invite" class="refer-open" role="tab" aria-label="Invite friends" aria-controls="panel-invite" aria-selected="false" tabindex="-1" data-hover="A message about Keebye that you send yourself"><span class="glyph g-redeem" aria-hidden="true"></span><span class="nav-label">Invite friends</span></button>
+              <button type="button" id="tab-account" class="sidebar-account" role="tab" aria-controls="panel-account" aria-selected="false" tabindex="-1" aria-label="Account" aria-describedby="sidebar-plan" data-hover="Your plan and your sign-in"><span class="account-row"><span class="account-avatar" id="sidebar-avatar" aria-hidden="true">K</span><span class="account-copy"><strong id="sidebar-name">Your account</strong><span id="sidebar-plan">Account</span></span><span id="sidebar-pro" class="pro-badge" hidden>Pro</span></span></button>
+            </div>
           </div>
         </aside>
         <header class="context-bar" data-tauri-drag-region>
           <span id="context-title" data-tauri-drag-region data-hover="Drag the top bar to move this window">Home</span>
           <div class="search" role="search">
             <span class="glyph g-search" aria-hidden="true"></span>
-            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, Factory and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" data-hover="Find any setting, Factory control or integration by name" />
+            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, drafts and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" data-hover="Find any setting, draft control or integration by name" />
             <ul id="search-results" class="search-results" role="listbox" aria-label="Matching settings" hidden></ul>
           </div>
         </header>
@@ -72,14 +78,70 @@
               <span class="glyph g-keyboard-arrow-right" aria-hidden="true"></span>
             </button>
           </header>
-          <aside class="talk-hint" aria-labelledby="home-talk-title">
-            <span id="home-talk-icons" class="talk-apps" aria-hidden="true"></span>
-            <div class="talk-copy">
-              <h2 id="home-talk-title">Draft by voice</h2>
-              <p id="home-talk-text">Draft for ChatGPT, Claude, Claude Code or Codex.</p>
+          <section class="first-steps" id="first-steps" aria-labelledby="first-steps-title" hidden>
+            <div class="today-head">
+              <h2 id="first-steps-title">First steps</h2>
+              <button type="button" id="first-steps-hide" class="quiet" data-hover="Takes this list away for good">Hide</button>
             </div>
-            <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Factory</button>
-          </aside>
+            <ul class="today-card">
+              <li data-first="app">
+                <span class="first-mark" aria-hidden="true"></span>
+                <div><h3>Dictate in another app <span class="visually-hidden"></span></h3><p>Click where you write a mail, a chat or a note, then use your dictation key.</p></div>
+              </li>
+              <li data-first="word">
+                <span class="first-mark" aria-hidden="true"></span>
+                <div><h3>Teach Keebye a word <span class="visually-hidden"></span></h3><p>Enter what Keebye heard and how the name is spelled. From then on it swaps one for the other.</p></div>
+                <button type="button" class="pill-button" data-navigate="dictionary" data-focus="dict-from" data-hover="Opens the dictionary at a new word">Add a word</button>
+              </li>
+              <li data-first="cleanup">
+                <span class="first-mark" aria-hidden="true"></span>
+                <div><h3>Choose your cleanup <span class="visually-hidden"></span></h3><p>Decide how much Keebye tidies up what you say.</p></div>
+                <button type="button" class="pill-button" data-navigate="settings" data-focus="polish-mode" data-hover="Opens Text cleanup in Settings">See the choices</button>
+              </li>
+            </ul>
+          </section>
+          <!-- What else Keebye does (features.ts). Home is a tab panel itself, and what is written for pages asks for role="tab" and
+               role="tabpanel". So the tabs in here carry a second word. A screen reader takes the first one. -->
+          <section class="features" id="features" aria-labelledby="features-title">
+            <div class="today-head">
+              <h2 id="features-title">What else you can do</h2>
+              <button type="button" id="features-hide" class="quiet" data-hover="Takes this part of Home away. Settings brings it back.">Hide</button>
+            </div>
+            <div class="features-card">
+              <div class="feature-list" role="tablist group" aria-labelledby="features-title" aria-orientation="vertical">
+                <button type="button" id="feature-kee" role="tab button" aria-controls="feature-kee-panel" aria-describedby="feature-kee-text" aria-selected="true" data-hover="Plays how a chat with Kee goes"><span class="feature-name">Ask Kee</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-agents" role="tab button" aria-controls="feature-agents-panel" aria-describedby="feature-agents-text" aria-selected="false" tabindex="-1" data-hover="Plays how you answer one of several agents"><span class="feature-name">Run several agents</span><span class="feature-pro" hidden>Pro</span></button>
+                <button type="button" id="feature-draft" role="tab button" aria-controls="feature-draft-panel" aria-describedby="home-talk-text" aria-selected="false" tabindex="-1" data-hover="Plays how the second shortcut takes your words to another app"><span class="feature-name" id="home-talk-title">Draft by voice</span></button>
+                <button type="button" id="feature-name" role="tab button" aria-controls="feature-name-panel" aria-describedby="feature-name-text" aria-selected="false" tabindex="-1" data-hover="Plays how a misheard name is replaced"><span class="feature-name">Teach it a name</span></button>
+                <button type="button" id="feature-text" role="tab button" aria-controls="feature-text-panel" aria-describedby="feature-text-text" aria-selected="false" tabindex="-1" data-hover="Plays how a short phrase becomes a longer text"><span class="feature-name">Insert a saved text</span></button>
+              </div>
+              <div id="feature-kee-panel" class="feature" role="tabpanel group" aria-labelledby="feature-kee">
+                <div class="feature-stage" aria-hidden="true"></div>
+                <p id="feature-kee-text">Say or write what you need. Kee answers with the Claude Code or Codex you already have.</p>
+                <button type="button" class="pill-button" data-open-factory="kee" data-hover="Opens the Factory with Kee in front">Open Kee</button>
+              </div>
+              <div id="feature-agents-panel" class="feature" role="tabpanel group" aria-labelledby="feature-agents" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
+                <p id="feature-agents-text">Up to nine terminals side by side. Click the one that needs you and answer by voice.</p>
+                <button type="button" class="pill-button" data-open-factory="panes" data-hover="Opens the Factory with your terminals in front">Open the terminals</button>
+              </div>
+              <div id="feature-draft-panel" class="feature" role="tabpanel group" aria-labelledby="feature-draft" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
+                <p id="home-talk-text">Draft for ChatGPT or Claude.</p>
+                <button type="button" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go and which keys start one">Open Drafts</button>
+              </div>
+              <div id="feature-name-panel" class="feature" role="tabpanel group" aria-labelledby="feature-name" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
+                <p id="feature-name-text">Enter what Keebye heard and how the name is spelled. From then on it swaps one for the other.</p>
+                <button type="button" class="pill-button" data-navigate="dictionary" data-focus="dict-from" data-hover="Opens the dictionary at a new word">Add a name</button>
+              </div>
+              <div id="feature-text-panel" class="feature" role="tabpanel group" aria-labelledby="feature-text" hidden>
+                <div class="feature-stage" aria-hidden="true"></div>
+                <p id="feature-text-text">Save a text under a short phrase. Say only the phrase, and the whole text lands at your cursor.</p>
+                <button type="button" class="pill-button" data-navigate="dictionary" data-focus="snippet-trigger" data-hover="Opens the dictionary at a new voice snippet">Add a snippet</button>
+              </div>
+            </div>
+          </section>
           <section class="today" aria-labelledby="home-today-title">
             <div class="today-head">
               <h2 id="home-today-title">Today</h2>
@@ -105,7 +167,7 @@
           <header class="page-head"><h1 class="display">Your <em>usage</em></h1></header>
           <div id="insights-body" hidden>
             <dl class="stat-grid">
-              <div class="stat-card spot" data-hover="All words in the dictations History still holds, up to 30 days back"><dt>Words spoken</dt><dd id="insights-words" class="stat-value">—</dd><dd class="stat-note">Last 30 days</dd></div>
+              <div class="stat-card spot" data-hover="All words in your saved dictations of the last 30 days"><dt>Words spoken</dt><dd id="insights-words" class="stat-value">—</dd><dd class="stat-note">Last 30 days</dd></div>
               <div class="stat-card spot" data-hover="Recognized words divided by recording time, pauses included"><dt>Words per minute</dt><dd id="insights-wpm" class="stat-value">—</dd><dd class="stat-note">While you speak</dd></div>
               <div class="stat-card spot" data-hover="Saved recordings. Spoken commands are not counted."><dt>Dictations</dt><dd id="insights-dictations" class="stat-value">—</dd><dd class="stat-note">Last 30 days</dd></div>
               <div class="stat-card spot" data-hover="Days in a row with a dictation. Today counts once you dictate."><dt>Current streak</dt><dd id="insights-streak" class="stat-value">—</dd><dd id="insights-streak-longest" class="stat-note"></dd></div>
@@ -122,22 +184,14 @@
           <p id="insights-empty" class="empty-note" hidden>Your stats appear here once History has saved a dictation on this device.</p>
         </div>
 
-        <!-- Factory -->
+        <!-- Drafts. "factory" in its ids is the name it had before; saved links still use it. -->
         <div id="panel-factory" role="tabpanel" aria-labelledby="tab-factory" tabindex="0" hidden>
-          <aside class="talk-hint terminals-hint" aria-labelledby="terminals-title">
-            <span class="terminals-apps" aria-hidden="true"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /></span>
-            <div class="talk-copy">
-              <h2 id="terminals-title">Your agents, side by side</h2>
-              <p>Open up to nine terminals. They can keep going after a usage limit resets.</p>
-            </div>
-            <button type="button" class="pill-button" data-hover="Opens the window for your terminals" data-open-terminals>Open terminals</button>
-          </aside>
           <header class="factory-head">
             <div class="factory-intro">
               <h1 class="display">Where should your words go?</h1>
               <p class="lede" id="factory-lede">Choose a destination for your second shortcut.</p>
             </div>
-            <div class="factory-switch"><label for="draft-enabled" id="draft-enabled-label">Factory</label><input id="draft-enabled" class="switch" type="checkbox" role="switch" aria-describedby="factory-lede" aria-label="Enable Factory" /></div>
+            <div class="factory-switch"><label for="draft-enabled" id="draft-enabled-label">On</label><input id="draft-enabled" class="switch" type="checkbox" role="switch" aria-describedby="factory-lede" aria-label="Use the draft shortcut" /></div>
           </header>
           <fieldset id="draft-modes" class="draft-modes">
             <legend class="visually-hidden">Draft destination</legend>
@@ -147,9 +201,6 @@
             <label data-hover="Puts your words into the Claude desktop app. You press Send."><input type="radio" name="destination" value="claude" /><span class="destination-card">
               <img class="app-icon" src="/icons/apps/claude.png" alt="" draggable="false" />
               <span><strong>Claude</strong><small>Desktop draft</small></span></span></label>
-            <label data-hover="Drafts work for a coding agent. Nothing runs until you press Start."><input type="radio" name="destination" value="tasks" /><span class="destination-card">
-              <span id="coding-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span>
-              <span><strong>Coding task</strong><small id="coding-agent-name">Claude Code or Codex</small></span></span></label>
           </fieldset>
           <div class="draft-shortcut">
             <div class="draft-keys">
@@ -162,7 +213,7 @@
           </div>
           <section class="draft-recovery" id="draft-recovery" aria-labelledby="unsent-title" hidden>
             <h2 class="section-title" id="unsent-title">Unsent drafts</h2>
-            <p class="hint">Keebye keeps up to eight drafts in memory for 15 minutes. Signing out, quitting or turning off Factory clears them.</p>
+            <p class="hint">Keebye keeps up to eight drafts in memory for 15 minutes. Signing out, quitting or turning off this shortcut clears them.</p>
             <div id="unsent-list"></div>
           </section>
           <section id="draft-desktop" class="draft-desktop" aria-labelledby="draft-title" hidden>
@@ -174,103 +225,6 @@
               <p id="desktop-status" role="status" class="hint"></p>
             </div>
           </section>
-          <div id="coding-setup">
-          <section id="factory-locked" class="locked-note" aria-labelledby="factory-locked-title" hidden><div><h2 id="factory-locked-title">Run a coding agent with Pro</h2><p>Use an installed coding agent with Pro. You can paste drafts into ChatGPT or Claude on the free plan.</p></div><button type="button" id="factory-unlock" class="primary" data-hover="Opens the Keebye price list in your browser">Unlock with Pro</button></section>
-          <div class="agent-choice">
-            <div><label for="coding-agent">Coding agent</label>
-              <p class="hint" id="coding-agent-hint">Choose an installed agent for your next draft.</p></div>
-            <select id="coding-agent" aria-describedby="coding-agent-hint" data-hover="Automatic takes the agent you name, then Claude Code, then Codex">
-              <option value="auto">Automatic</option><option value="claude">Claude Code</option><option value="codex">Codex</option>
-            </select>
-          </div>
-          <div id="start-tasks" class="start-tasks" data-state="loading">
-            <div id="start-loading" class="start-skeleton" role="status"><span class="visually-hidden">Checking tasks…</span><span class="skeleton"></span><span class="skeleton"></span></div>
-            <section id="start-notice" class="start-notice" aria-labelledby="start-notice-title" hidden><h2 id="start-notice-title">Hand off a task by voice</h2><p id="start-notice-text"></p><button type="button" id="start-notice-action" class="primary"></button></section>
-            <div id="start-workspace" class="start-workspace" hidden>
-              <div class="start-column">
-                <section class="start-block composer"><label class="block-title" for="task-input"><span class="step-number" aria-hidden="true">1</span>What should get done?</label><textarea id="task-input" dir="auto" rows="3" maxlength="4000" aria-describedby="task-input-hint" placeholder="Fix the failing login test in the web app and tell me what was wrong."></textarea><div class="row composer-foot"><span class="hint" id="task-input-hint"><kbd>⌘</kbd><kbd>↩</kbd> drafts it. Nothing runs until you press Start.</span><button type="button" id="task-compose" class="primary" data-hover="Turns your words into a task you can check before it runs">Draft task</button></div></section>
-                <section class="start-block easy-block" aria-labelledby="easy-heading"><div class="block-heading"><h2 id="easy-heading" class="block-title">Easy start</h2><button type="button" id="easy-edit" class="quiet" aria-expanded="false" aria-controls="easy-editor" data-hover="Add, change or delete the tasks you ask for often">Edit</button></div>
-                  <div id="easy-list" class="easy-list"></div><p id="easy-empty" class="hint" hidden>No easy tasks yet. Add one for something you ask for often.</p>
-                  <div id="easy-editor" class="easy-editor" hidden><ul id="easy-manage" class="easy-manage"></ul>
-                    <form id="easy-form" class="easy-form" novalidate><h3 id="easy-form-heading">Add an easy task</h3>
-                      <label for="easy-label">Button name</label><input id="easy-label" dir="auto" maxlength="40" placeholder="Review my changes" />
-                      <label for="easy-task">What it asks for</label><textarea id="easy-task" dir="auto" rows="2" maxlength="4000" placeholder="Review my uncommitted changes and list real problems"></textarea>
-                      <label for="easy-project">Project</label><select id="easy-project"><option value="">Suggest a project</option></select>
-                      <label for="easy-autonomy">It may</label><select id="easy-autonomy"><option value="read">Read only</option><option value="edit">Edit files</option></select>
-                      <div class="row"><button id="easy-save" type="submit">Add task</button><button id="easy-cancel" type="button" hidden>Cancel edit</button></div>
-                    </form><p id="easy-status" class="status" role="status" aria-live="polite"></p></div>
-                </section>
-              </div>
-              <section id="task-card" class="task-card" data-state="empty" aria-labelledby="task-card-title"><div class="block-heading"><h2 id="task-card-title" class="block-title"><span class="step-number" aria-hidden="true">2</span>Check and start</h2><span id="task-card-label" class="chip" hidden data-hover="The short name of this draft"></span></div>
-                <div id="task-queued" class="queued-draft" hidden>
-                  <span id="task-queued-note" role="status"></span>
-                  <button type="button" class="quiet" id="task-next" data-hover="Puts the waiting voice draft into this card">Review next</button>
-                </div>
-                <div id="task-card-empty" class="task-card-empty"><p>Review the project, agent and permissions here before starting.</p></div>
-                <div id="task-card-body" class="task-card-body" hidden>
-                  <label id="task-text-label" for="task-text">Task</label><textarea id="task-text" dir="auto" rows="3" maxlength="4000"></textarea>
-                  <dl class="task-facts">
-                    <div class="fact fact-project"><dt><label for="task-project">Project</label>
-                    <button id="task-browse" type="button" class="quiet" aria-label="Browse for a local Git project" data-hover="Choose a folder on this computer that holds a Git project">Browse…</button></dt><dd><select id="task-project" aria-describedby="task-project-path task-project-hint" data-hover="The folder the agent works in"><option value="">Choose a project…</option></select></dd></div>
-                    <div class="fact"><dt>Agent</dt><dd id="task-card-agent" data-hover="The coding agent that will do this task"></dd></div>
-                    <div class="fact"><dt>Access</dt><dd id="task-autonomy"></dd></div>
-                  </dl>
-                  <p id="task-project-path" class="hint" dir="auto" hidden></p>
-                  <p id="task-project-hint" class="hint" hidden>Check the project before starting.</p>
-                  <div id="task-question" class="task-question" hidden><p id="task-question-text" dir="auto"></p><label for="task-answer">Your answer</label><div class="row"><input id="task-answer" dir="auto" /><button type="button" id="task-answer-send">Answer</button></div></div>
-                  <div class="task-options">
-                    <label class="review-setting" id="task-read-wrap" hidden>
-                      <input type="checkbox" id="task-read-only" />
-                      <span>Limit to reading<span class="hint">Inspect this project without editing files.</span></span>
-                    </label>
-                    <div class="review-setting task-follow-up">
-                      <label class="review-choice">
-                        <input type="checkbox" id="task-verify" aria-describedby="task-verify-detail" />
-                        <span><span id="task-verify-title">Add a review</span><span class="hint" id="task-verify-detail"></span></span>
-                      </label>
-                      <label class="review-choice retry-choice" id="task-retry-wrap" hidden>
-                        <input type="checkbox" id="task-retry" aria-describedby="task-verify-detail task-privacy" />
-                        <span>If checks fail, allow up to two more fixes and retest</span>
-                      </label>
-                    </div>
-                    <label class="review-setting" data-hover="Remembers your last choice. You can continue or stop the task at any time.">
-                      <input type="checkbox" id="task-keep-going" />
-                      <span>Keep going at the usage limit<span class="hint">Keebye waits for the reset, continues the same conversation and keeps this computer awake for waits of up to 12 hours.</span></span>
-                    </label>
-                    <div class="review-setting repeat-setting" id="task-repeat">
-                      <span><label for="task-times">Send this prompt</label><span class="hint" id="task-times-hint">Every round continues the same conversation, and a question or a failure ends them early.</span></span>
-                      <select id="task-times" aria-describedby="task-times-hint" data-hover="Every round uses your provider’s limits. The next draft starts with Once again."><option value="1">Once</option><option value="2">2 times</option><option value="3">3 times</option><option value="5">5 times</option><option value="10">10 times</option></select>
-                    </div>
-                  </div>
-                  <p class="hint" id="task-privacy">Your agent may share the task and project context with its provider. Usage limits apply.</p>
-                  <div class="row task-actions"><button type="button" id="task-start" class="primary" aria-describedby="task-privacy">Start task</button><button type="button" id="task-discard" data-hover="Throws this draft away. Nothing has run yet.">Discard</button></div>
-                </div>
-                <div class="row task-status-row"><p id="task-status" class="status" role="status" aria-live="polite"></p><button type="button" id="task-view-tasks" class="quiet" hidden data-hover="Jumps to the task list below">See tasks</button></div>
-              </section>
-            </div>
-          </div>
-          </div>
-
-          <section class="jobs" id="factory-jobs" aria-labelledby="jobs-title">
-            <div class="section-head"><h2 id="jobs-title" class="section-title">Tasks</h2><button type="button" id="tasks-refresh" class="quiet" data-hover="Reads the state of all tasks again">Refresh</button></div>
-            <ul id="tasks-list" class="tasks-list" aria-busy="true"><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li><li class="task-row skeleton-row" aria-hidden="true"><span class="skeleton"></span><span class="skeleton short"></span></li></ul>
-            <div id="tasks-message" class="empty-note tasks-message" hidden><p id="tasks-message-text" role="status"></p><button type="button" id="tasks-message-action" class="pill-button"></button></div>
-          </section>
-
-          <div class="factory-guide" id="factory-guide">
-            <section id="talk-help" class="guide-card" aria-labelledby="talk-help-title"><h2 id="talk-help-title" class="block-title">From speech to a task</h2>
-              <ul class="talk-list">
-                <li id="talk-help-hold"><span aria-hidden="true">1</span><span id="talk-help-hold-text">Hold <span id="talk-help-keys" class="key-combo compact" role="img"></span> and say a task.</span></li>
-                <li><span aria-hidden="true">2</span><span>Check the wording, agent and project. Choose what the agent may change.</span></li>
-                <li><span aria-hidden="true">3</span><span>Press <strong>Start task</strong>. Follow progress here, answer a question or stop the run.</span></li>
-                <li id="talk-help-commands" hidden><span aria-hidden="true">↵</span><span>Voice commands apply only during regular dictation. A Factory draft never presses Return.</span></li>
-              </ul>
-            </section>
-            <section id="works-with" class="guide-card works-with" aria-labelledby="works-with-title" hidden><h2 id="works-with-title" class="block-title">Works with</h2>
-              <div id="works-with-agents-group" class="works-group"><h3>Coding agents</h3><ul id="works-with-agents" class="chip-list"></ul></div>
-              <div id="works-with-terminals-group" class="works-group"><h3>Terminal apps</h3><ul id="works-with-terminals" class="chip-list"></ul></div>
-            </section>
-          </div>
         </div>
 
         <!-- Dictionary -->
@@ -327,7 +281,7 @@
           <header class="page-head"><h1 class="display">Connect Keebye to your <em>tools</em></h1></header>
           <div class="int-layout">
             <nav class="int-cats" aria-label="Integration categories">
-              <button type="button" class="int-cat" data-cat="factory" aria-controls="int-factory" aria-current="true" data-hover="The second shortcut, its destination and your installed agents">Factory</button>
+              <button type="button" class="int-cat" data-cat="factory" aria-controls="int-factory" aria-current="true" data-hover="The coding agents on this computer">Factory</button>
               <button type="button" class="int-cat" data-cat="terminal" aria-controls="int-terminal" aria-current="false" data-hover="Turns speech into commands and file paths in a terminal">Terminal mode</button>
               <button type="button" class="int-cat" data-cat="agents" aria-controls="int-agents" aria-current="false" data-hover="Spoken commands, and answers to your agent’s questions">Agent tools</button>
               <button type="button" class="int-cat" data-cat="developer" aria-controls="int-developer" aria-current="false" data-hover="Commands that connect a coding agent to Keebye">Developer</button>
@@ -336,8 +290,6 @@
               <section id="int-factory" class="int-section" aria-labelledby="int-factory-title">
                 <h2 id="int-factory-title" class="group-title">Factory</h2>
                 <ul class="group-list int-list">
-                  <li class="int-row"><span class="int-icon" aria-hidden="true"><span class="glyph g-layers" aria-hidden="true"></span></span><div class="int-copy"><label class="int-title" id="factory-target-title" for="factory-target">Factory drafts</label><p class="hint" id="factory-target-hint">Hold the extra key first to create a draft in your chosen app.</p></div><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="factory-target" aria-describedby="factory-target-hint" /></li>
-                  <li class="int-row"><span id="int-destination-icon" class="int-icon" aria-hidden="true"><span class="glyph g-terminal" aria-hidden="true"></span></span><div class="int-copy"><span class="int-title">Destination</span><p class="hint" id="int-destination">Choose a desktop app or a coding task.</p></div><button type="button" class="pill-button" data-navigate="factory" data-hover="Opens Factory, where you pick the app or a coding task">Choose</button></li>
                   <li class="int-row" data-pro="aiFactory" data-agent="claude"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/claude-code.png" alt="" draggable="false" /></span><div class="int-copy"><span class="int-title">Claude Code</span><p class="hint">Run the installed Claude Code command-line app.</p></div><span class="pro-badge" hidden data-hover="Part of the paid Pro plan">Pro</span><span class="int-status"></span></li>
                   <li class="int-row" data-pro="aiFactory" data-agent="codex"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/codex.png" alt="" draggable="false" /></span><div class="int-copy"><span class="int-title">Codex</span><p class="hint">Run the installed Codex command-line app.</p></div><span class="pro-badge" hidden data-hover="Part of the paid Pro plan">Pro</span><span class="int-status"></span></li>
                 </ul>
@@ -348,7 +300,7 @@
                   <li class="int-row" data-pro="terminalMode"><span class="int-icon" aria-hidden="true"><img class="app-icon" src="/icons/apps/terminal.png" alt="" draggable="false" /></span><div class="int-copy"><label class="int-title" id="terminal-mode-title" for="terminal-mode">Terminal mode</label><p class="hint" id="terminal-mode-hint">In a terminal, turns what you say into commands and real file paths, and never presses Return.</p></div><span class="pro-badge" hidden data-hover="Part of the paid Pro plan">Pro</span><span class="int-status"></span><input type="checkbox" class="switch" role="switch" id="terminal-mode" aria-describedby="terminal-mode-hint" /><button type="button" class="int-unlock" aria-describedby="terminal-mode-title" hidden data-hover="Opens the Keebye price list in your browser">Unlock with Pro</button></li>
                 </ul>
                 <h3 class="sub-title" data-mac-only id="int-targets-title">Where it works</h3>
-                <p class="hint sub-hint" data-mac-only id="int-targets-hint">At a shell prompt you get commands and real file paths. Say “quote” before words that need quotation marks, and “end quote” after them. Inside Claude Code or Codex you get polished prompts, with files as @mentions. Say “Use dash dash all dash features” to get “Use --all-features.” Review the prompt before you press Return.</p>
+                <p class="hint sub-hint" data-mac-only id="int-targets-hint">At a shell prompt you get commands and real file paths. Say “quote” before words that need quotation marks, and “end quote” after them. Inside Claude Code or Codex you get polished prompts, with files as @mentions. Say “Use dash dash all dash features” to get “Use <span class="flag">--all-features</span>.” Review the prompt before you press Return.</p>
                 <ul id="int-targets" data-mac-only class="group-list int-list" aria-labelledby="int-targets-title"></ul>
               </section>
               <section id="int-agents" class="int-section" aria-labelledby="int-agents-title" hidden>
@@ -391,6 +343,14 @@
               <div class="set-row"><div class="set-copy"><label for="restore-clipboard">Give back your clipboard</label><p class="hint" id="restore-clipboard-hint">Puts back what you had copied after Keebye pastes your words.</p></div><input type="checkbox" class="switch" role="switch" id="restore-clipboard" aria-describedby="restore-clipboard-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="mic-idle-release">Release the microphone when idle</label><p class="hint" id="mic-idle-release-hint">After 5 minutes without dictation Keebye stops using the microphone, so macOS no longer shows it as in use. The next time, start speaking when the pill says Listening.</p></div><input type="checkbox" class="switch" role="switch" id="mic-idle-release" aria-describedby="mic-idle-release-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="autostart">Launch at login</label><p class="hint" id="autostart-hint">Starts Keebye in the menu bar when you log in.</p></div><input type="checkbox" class="switch" role="switch" id="autostart" aria-describedby="autostart-hint" /></div>
+            </div>
+          </section>
+          <section class="group" aria-labelledby="permissions-title">
+            <div class="group-head"><h2 id="permissions-title" class="group-title">Permissions</h2><button id="permissions-retry" type="button" class="quiet" data-hover="Reads what your computer allows again">Check again</button></div>
+            <div class="group-list">
+              <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Microphone</span><p class="hint">While the mic is active, local dictation can include up to half a second before you press the shortcut. That audio stays in memory.</p></div><span id="permission-mic-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-mic" type="button" class="pill-button" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Allow microphone</button></div>
+              <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Accessibility</span><p class="hint">Inserts text into your apps.</p></div><span id="permission-ax-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-ax" type="button" class="pill-button" data-hover="Lets Keebye put words where your cursor is">Allow Accessibility</button></div>
+              <p id="permissions-status" class="hint" role="status">Checking permissions…</p>
             </div>
           </section>
           <section class="group" aria-labelledby="settings-speech">
@@ -462,7 +422,7 @@
                 <div id="language-chips" class="chip-picker" role="group" aria-labelledby="languages-label" aria-describedby="languages-hint"></div>
               </div>
               <div class="set-row"><div class="set-copy"><label for="auto-gain">Boost quiet speech</label><p class="hint">Raises a quiet microphone before it is transcribed.</p></div><input type="checkbox" class="switch" role="switch" id="auto-gain" /></div>
-              <div class="set-row polish-row"><div class="set-copy"><label for="polish-mode">Text cleanup</label><p id="polish-status" class="hint" role="status"></p><p id="premium-hint" class="hint"></p></div><div class="set-control"><select id="polish-mode" aria-describedby="polish-status premium-hint"><option value="rule_based">Standard cleanup</option><option value="local_llm">Local AI polish · Pro · ~1.28 GB</option></select><button id="polish-download" aria-describedby="polish-status" type="button" class="pill-button" hidden data-hover="Once it is here, the cleanup runs on this device">Download polish model (~1.28 GB)</button><button id="speech-upgrade" type="button" class="pill-button" data-hover="Opens the Keebye price list in your browser">Explore Pro</button></div></div>
+              <div class="set-row polish-row"><div class="set-copy"><label for="polish-mode">Text cleanup</label><p id="polish-status" class="hint" role="status"></p><p id="premium-hint" class="hint"></p></div><div class="set-control"><select id="polish-mode" aria-describedby="polish-status premium-hint"><option value="rule_based">Standard cleanup</option><option value="local_llm">Local AI polish · Pro · ~1.28 GB</option></select><button id="polish-download" aria-describedby="polish-status" type="button" class="pill-button" hidden data-hover="Once it is here, AI polish runs on this device">Download polish model (~1.28 GB)</button><button id="speech-upgrade" type="button" class="pill-button" data-hover="Opens the Keebye price list in your browser">Explore Pro</button></div></div>
               <div class="set-row"><div class="set-copy"><label for="enh-default">Clean up transcripts by default</label><p class="hint">Removes filler words and fixes punctuation.</p></div><input type="checkbox" class="switch" role="switch" id="enh-default" /></div>
               <div class="set-row stack"><div class="set-copy"><span class="set-label">Per-app cleanup</span><p id="perapp-empty" class="hint">No per-app overrides.</p></div><ul id="perapp-list" class="perapp"></ul><button id="add-current-app" type="button" class="pill-button" data-hover="Adds the app you used last, with the opposite of your default">Add current app…</button></div>
             </div>
@@ -470,12 +430,22 @@
           <section class="group" aria-labelledby="settings-factory">
             <h2 id="settings-factory" class="group-title">Factory</h2>
             <div class="group-list">
-              <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold this key first</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier" aria-describedby="factory-shortcut"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option><option value="RightOption">Right Option ⌥</option><option value="RightShift">Right Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go">Open Factory</button></div></div>
+              <div class="set-row"><div class="set-copy"><label for="factory-modifier">Hold this key first</label><p class="hint" id="factory-shortcut"></p></div><div class="set-control"><select id="factory-modifier" aria-describedby="factory-shortcut"><option value="Option">Option ⌥</option><option value="Control">Control ⌃</option><option value="Shift">Shift ⇧</option><option value="RightOption">Right Option ⌥</option><option value="RightShift">Right Shift ⇧</option></select><button type="button" id="factory-open-controls" class="pill-button" data-navigate="factory" data-hover="Choose where drafts go">Open Drafts</button></div></div>
+              <div class="set-row"><div class="set-copy"><label for="task-speak">Speak a task</label><p class="hint" id="task-speak-hint"></p></div><input type="checkbox" class="switch" role="switch" id="task-speak" aria-describedby="task-speak-hint" /></div>
               <div class="set-row"><div class="set-copy"><label for="task-agent">Run tasks on</label><p class="hint" id="task-agent-hint">Automatic picks the agent you name when you speak, else Claude Code, else Codex.</p></div><select id="task-agent" aria-describedby="task-agent-hint"><option value="auto">Automatic</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select></div>
-              <div class="set-row"><div class="set-copy"><label for="task-autonomy-cap">One-click permission</label><p class="hint" id="task-autonomy-cap-hint">Choose Read only to require a second confirmation before an agent can edit local files.</p></div><select id="task-autonomy-cap" aria-describedby="task-autonomy-cap-hint"><option value="read">Read only</option><option value="edit">Edit files</option></select></div>
+              <div class="set-row"><div class="set-copy"><label for="task-autonomy-cap">One-click permission</label><p class="hint" id="task-autonomy-cap-hint">Choose Only reads to require a second confirmation before an agent can edit local files.</p></div><select id="task-autonomy-cap" aria-describedby="task-autonomy-cap-hint"><option value="read">Only reads</option><option value="edit">Edits files</option></select></div>
               <div class="set-row"><div class="set-copy"><label for="task-review-default">Review each coding task</label><p class="hint" id="task-review-default-hint">Preselect one extra agent turn of up to 10 minutes on new drafts, with the same permissions and provider usage limits.</p></div><input type="checkbox" class="switch" role="switch" id="task-review-default" aria-describedby="task-review-default-hint" /></div>
-              <div class="set-row"><div class="set-copy"><label for="task-voice-alerts">Speak when a task finishes</label><p class="hint" id="task-voice-alerts-hint">Keebye says out loud when a task is done or fails, and “Task in <em>project</em> needs you” when it waits for you. It does not read the question. Uses your computer's built-in voice.</p></div><input type="checkbox" class="switch" role="switch" id="task-voice-alerts" aria-describedby="task-voice-alerts-hint" /></div>
+              <div class="set-row"><div class="set-copy"><label for="task-voice-alerts">Speak when a task finishes</label><p class="hint" id="task-voice-alerts-hint">Keebye says out loud when a task is done or fails, and “Task in <em>project</em> needs you” when it waits for you. It does not read the question, and it waits while you dictate. Uses your computer's built-in voice.</p></div><input type="checkbox" class="switch" role="switch" id="task-voice-alerts" aria-describedby="task-voice-alerts-hint" /></div>
               <p class="hint" id="factory-detect">Looking for installed coding agents…</p>
+            </div>
+          </section>
+          <section class="group" aria-labelledby="settings-notices">
+            <h2 id="settings-notices" class="group-title">Notices</h2>
+            <div class="group-list">
+              <div class="set-row"><div class="set-copy"><label for="notices-level">Show notices</label><p class="hint" id="notices-level-hint">A small card at the bottom of the screen says when an agent needs you or is ready. It never takes the keyboard, and it waits while you dictate.</p></div><select id="notices-level" aria-describedby="notices-level-hint"><option value="everything">Everything</option><option value="needs_me">Only when something needs me</option><option value="off">Off</option></select></div>
+              <div class="set-row"><div class="set-copy"><label for="notice-figures">Show figures</label><p class="hint" id="notice-figures-hint">Without them the card shows only names and buttons.</p></div><input type="checkbox" class="switch" role="switch" id="notice-figures" aria-describedby="notice-figures-hint" /></div>
+              <div class="set-row"><div class="set-copy"><label for="notice-question">Show the question on the card</label><p class="hint" id="notice-question-hint">Anyone who sees your screen can read it. Off, the card says only who needs an answer.</p></div><input type="checkbox" class="switch" role="switch" id="notice-question" aria-describedby="notice-question-hint" /></div>
+              <div class="set-row"><div class="set-copy"><label for="notice-sound">Play a soft tone</label><p class="hint" id="notice-sound-hint">One short tone when an agent needs you, at most every 30 seconds.</p></div><input type="checkbox" class="switch" role="switch" id="notice-sound" aria-describedby="notice-sound-hint" /></div>
             </div>
           </section>
           <section class="group" aria-labelledby="settings-history">
@@ -489,34 +459,8 @@
           <section class="group" aria-labelledby="settings-setup">
             <h2 id="settings-setup" class="group-title">Setup</h2>
             <div class="group-list">
-              <div class="set-row"><div class="set-copy"><label for="rerun-setup">Re-run setup</label><p class="hint" id="rerun-setup-hint">Walks through permissions, your key and a test dictation again.</p></div><button type="button" id="rerun-setup" class="pill-button" aria-describedby="rerun-setup-hint">Re-run setup</button></div>
-            </div>
-          </section>
-        </div>
-
-        <!-- Account -->
-        <div id="panel-account" role="tabpanel" aria-labelledby="tab-account" tabindex="0" hidden>
-          <header class="page-head"><h1 class="display">Account</h1><p class="lede">Your plan, app access and updates.</p></header>
-          <section class="group" aria-labelledby="account-title">
-            <h2 id="account-title" class="group-title">Plan</h2>
-            <div class="group-list">
-              <p id="account-loading" class="hint">Checking your account…</p>
-              <div id="account-storage-error" role="alert" hidden><p id="account-storage-message" class="hint"></p><button id="storage-sign-out" type="button" class="pill-button">Retry sign out</button></div><div id="account-error" hidden role="alert"><p id="account-error-message"></p></div><p id="account-verification" class="hint" role="status" hidden>Connect to the internet and check Pro access to verify your existing plan. Free dictation remains available.</p><button id="account-retry" type="button" class="pill-button" hidden data-hover="Asks the server for your plan again">Retry account</button>
-              <div id="account-signed-in" class="set-row" hidden><div class="set-copy"><span id="account-email" class="set-label"></span><span id="account-plan" class="plan-badge" data-hover="The plan of the account you are signed in with"></span></div><div class="set-control"><button id="upgrade" type="button" class="primary" hidden data-hover="Opens the Keebye price list in your browser">Upgrade to Pro</button><button id="sign-out" type="button" class="pill-button" data-hover="Dictation pauses until you sign in again">Sign out</button></div></div>
-              <div id="account-signed-out" class="set-row" hidden><p class="hint">Not signed in. Dictation is paused until you sign in.</p><button id="sign-in" type="button" class="primary" data-hover="Opens the sign-in window">Sign in…</button></div>
-              <dl class="plan-features" aria-label="Features and limits">
-                <div><dt id="plan-base">Free</dt><dd>Local dictation. No monthly word or minute quota. <span data-mac-only>Native and all </span>Parakeet models, dictionary, voice snippets and standard cleanup.</dd></div>
-                <div><dt id="plan-extra">Pro adds</dt><dd>Coding tasks with Claude Code or Codex, terminals side by side, Terminal mode, agent voice tools, Canary multilingual speech and local AI polish. Pro access needs an online check at least every 7 days.</dd></div>
-                <div><dt>All plans</dt><dd>5-minute safety cap per recording · 100 snippets · 30-day history. Snippet phrases: 120 characters; expansions: 10,000.</dd></div>
-              </dl>
-            </div>
-          </section>
-          <section class="group" aria-labelledby="permissions-title">
-            <div class="group-head"><h2 id="permissions-title" class="group-title">Permissions</h2><button id="permissions-retry" type="button" class="quiet" data-hover="Reads what your computer allows again">Check again</button></div>
-            <div class="group-list">
-              <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Microphone</span><p class="hint">While the mic is active, local dictation can include up to half a second before you press the shortcut. That audio stays in memory.</p></div><span id="permission-mic-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-mic" type="button" class="pill-button" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Allow microphone</button></div>
-              <div class="set-row permission-row"><div class="set-copy"><span class="set-label">Accessibility</span><p class="hint">Insert text into your apps</p></div><span id="permission-ax-state" class="permission-state" data-state="unknown">Checking…</span><button id="permission-ax" type="button" class="pill-button" data-hover="Lets Keebye put words where your cursor is">Allow Accessibility</button></div>
-              <p id="permissions-status" class="hint" role="status">Checking permissions…</p>
+              <div class="set-row"><div class="set-copy"><label for="features-shown">Show what else you can do</label><p class="hint" id="features-shown-hint">Short scenes on Home of what Keebye does besides dictation.</p></div><input type="checkbox" class="switch" role="switch" id="features-shown" aria-describedby="features-shown-hint" checked /></div>
+              <div class="set-row"><div class="set-copy"><label for="rerun-setup">Re-run setup</label><p class="hint" id="rerun-setup-hint">Walks through languages, permissions, your key and a practice dictation again.</p></div><button type="button" id="rerun-setup" class="pill-button" aria-describedby="rerun-setup-hint" data-hover="Opens the setup window. Nothing changes until you change it there.">Re-run setup</button></div>
             </div>
           </section>
           <section class="group" aria-labelledby="updates-title">
@@ -525,6 +469,93 @@
               <div class="set-row"><div class="set-copy"><p id="update-state" class="set-label" role="status">Checking update status…</p><p id="update-notes" class="hint"></p></div><div class="set-control"><button id="update-check" type="button" class="pill-button" data-hover="Asks now whether there is a newer version">Check for updates</button><button id="update-install" type="button" class="primary" hidden data-hover="Installs it now. It takes effect the next time Keebye starts.">Install update</button><button id="update-download" type="button" class="primary" hidden data-hover="Opens keebye.com in your browser">Open download page</button></div></div>
             </div>
           </section>
+        </div>
+
+        <!-- Invite friends -->
+        <div id="panel-invite" role="tabpanel" aria-labelledby="tab-invite" tabindex="0" hidden>
+          <header class="page-head"><h1 class="display">Who might like it too?</h1><p class="lede">Send them a few words of your own. Keebye sends nothing by itself.</p></header>
+          <section class="invite" aria-label="Your invitation">
+            <div class="invite-sky">
+              <div id="invite-wave"></div>
+              <p>Your message, one bar for every word</p>
+              <div class="invite-link"><strong>keebye.com</strong><button id="invite-link" type="button" class="pill-button" data-hover="Copies https://keebye.com">Copy link</button></div>
+            </div>
+            <div class="invite-paper">
+              <label for="invite-text" class="visually-hidden">Your message</label>
+              <textarea id="invite-text" dir="auto" maxlength="1500" aria-describedby="invite-hint"></textarea>
+              <p id="invite-hint" class="hint"></p>
+              <div class="invite-actions"><button id="invite-copy" type="button" class="primary" data-hover="Copies the message with the link">Copy message</button><button id="invite-mail" type="button" class="pill-button" data-hover="Opens your mail app with this message">Mail</button><button id="invite-messages" type="button" class="pill-button" data-mac-only data-hover="Opens Messages and copies this message">Messages</button><button id="invite-reset" type="button" class="quiet" hidden data-hover="Brings back the message you started with">Use the first message</button></div>
+              <p id="invite-status" class="hint" role="status"></p>
+            </div>
+          </section>
+        </div>
+
+        <!-- Account -->
+        <div id="panel-account" role="tabpanel" aria-labelledby="tab-account" tabindex="0" data-waiting hidden>
+          <div id="account-storage-error" class="account-notice" role="alert" hidden><p id="account-storage-message"></p><button id="storage-sign-out" type="button" class="pill-button" data-hover="Removes the sign-in from this computer">Sign out</button></div>
+          <div class="pass-edge">
+            <section id="account-pass" class="pass" data-tone="empty" aria-labelledby="account-plan" aria-busy="true">
+              <div class="pass-main">
+                <p class="pass-who"><strong id="account-name" hidden></strong><span id="account-email" hidden></span></p>
+                <h1 id="account-plan" class="display">Account</h1>
+                <div class="pass-month"><div id="account-wave"></div><p id="account-words" hidden></p></div>
+              </div>
+              <div class="pass-stub">
+                <div role="status"><p id="account-when" hidden></p><p id="account-until" class="pass-until">Checking your plan…</p><p id="account-more" hidden></p></div>
+                <button id="manage-plan" type="button" class="pill-button" hidden data-hover="Opens your billing page on keebye.com">Manage plan</button>
+                <button id="update-payment" type="button" class="pill-button" hidden data-hover="Opens your billing page on keebye.com">Update payment</button>
+                <button id="upgrade" type="button" class="primary" hidden data-hover="Opens the Keebye price list in your browser">Upgrade to Pro</button>
+                <button id="account-retry" type="button" class="pill-button" hidden data-hover="Asks the server for your plan again">Try again</button>
+                <button id="sign-in" type="button" class="primary" hidden data-hover="Opens the sign-in window">Sign in…</button>
+              </div>
+            </section>
+          </div>
+          <p id="account-note" class="hint account-line" role="status" hidden></p>
+          <section id="account-month" class="account-part" aria-labelledby="account-month-title" hidden>
+            <div class="today-head">
+              <h2 id="account-month-title">The last 30 days</h2>
+              <dl id="month-stats" class="today-stats">
+                <div class="today-stat" data-hover="Saved recordings. Spoken commands are not counted."><dt>dictations</dt><dd id="month-dictations"></dd></div>
+                <div class="today-stat"><dt>saved<span id="month-saved-than" class="visually-hidden"></span></dt><dd id="month-saved"></dd></div>
+                <div class="today-stat" data-hover="Days with at least one dictation"><dt>days in use</dt><dd id="month-days"></dd></div>
+              </dl>
+              <button type="button" id="month-insights" class="quiet" data-navigate="insights" data-hover="Shows your pace, your streak and every single day">See Insights</button>
+            </div>
+            <div id="month-start" class="group-list" hidden><div class="set-row"><div class="set-copy"><span id="month-start-count" class="set-label">No dictations yet</span><p id="month-start-text" class="hint"></p></div><button type="button" id="month-test" class="pill-button" data-test-dictation aria-haspopup="dialog" data-hover="Opens a practice box for your dictation key">Test dictation</button><button type="button" id="month-history" class="pill-button" hidden data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div></div>
+            <ol id="month-apps" class="today-card month-apps" aria-label="Share of your dictations by app"></ol>
+            <p id="month-note" class="today-note"></p>
+          </section>
+          <section id="account-computer" class="account-part" aria-labelledby="account-computer-title" hidden>
+            <h2 id="account-computer-title">This computer</h2>
+            <div class="group-list">
+              <div id="offline-row" class="set-row"><div class="set-copy"><p id="account-offline"></p><p id="account-checked" class="hint" role="status"></p></div><button id="pro-check" type="button" class="pill-button" hidden data-hover="Asks the server for your plan now">Check now</button></div>
+              <div class="set-row"><div class="set-copy"><span class="set-label">What is saved here</span><p id="account-kept" class="hint"></p></div><button type="button" id="kept-settings" class="pill-button" data-navigate="settings" data-focus="history-enabled" data-hover="Opens Dictation history in Settings">History settings</button></div>
+              <div id="dictionary-row" class="set-row" hidden><div class="set-copy"><span class="set-label">Your dictionary</span><p id="account-dictionary" class="hint"></p></div><button type="button" class="pill-button" data-navigate="dictionary" data-hover="Shows your replacements and snippets">Open dictionary</button></div>
+            </div>
+          </section>
+          <section id="account-away" class="account-part" aria-labelledby="account-away-title" hidden>
+            <h2 id="account-away-title"></h2>
+            <div class="group-list">
+              <div id="away-history" class="set-row" hidden><div class="set-copy"><span class="set-label">Earlier dictations</span><p class="hint">Read and copy them without signing in, until they are 30 days old.</p></div><button id="away-open" type="button" class="pill-button" data-hover="Shows every dictation of the last 30 days">Open history</button></div>
+              <div class="set-row"><div class="set-copy"><span class="set-label">Your dictionary</span><p id="away-dictionary" class="hint"></p></div><button type="button" class="pill-button" data-navigate="dictionary" data-hover="Shows your replacements and snippets">Open dictionary</button></div>
+            </div>
+          </section>
+          <section id="account-help" class="account-part" aria-labelledby="account-help-title" hidden>
+            <h2 id="account-help-title"></h2>
+            <div class="group-list">
+              <div id="away-how" class="set-row"><div class="set-copy"><span class="set-label">It happens in your browser</span><p class="hint">With Google or a code sent to your email. Nothing you dictated goes along.</p></div></div>
+              <div class="set-row"><div class="set-copy"><span id="away-trouble" class="set-label">Trouble signing in?</span><p class="hint">Write to hello@keebye.com and say what you see.</p></div><button id="away-write" type="button" class="pill-button" data-hover="Starts an email to hello@keebye.com">Write to us</button></div>
+            </div>
+          </section>
+          <div class="account-foot" hidden>
+            <button id="write-to-us" type="button" class="quiet" data-hover="Starts an email to hello@keebye.com">Write to us</button>
+            <button id="account-billing" type="button" class="quiet" hidden data-hover="Opens your billing page on keebye.com">Billing page</button>
+            <button id="sign-out-ask" type="button" class="quiet" hidden data-hover="Asks once more before it signs you out">Sign out…</button>
+          </div>
+          <div id="sign-out-answer" role="group" aria-label="Sign out now?" aria-describedby="sign-out-lost" hidden>
+            <p id="sign-out-lost" class="hint"><strong>Sign out now?</strong> Dictation stops until you sign in again. Open drafts are cleared, and tasks and chats that are at work end. Your chats with Kee are hidden until you are back. Your dictionary, history and settings stay on this computer.</p>
+            <button id="sign-out" type="button" class="pill-button danger" data-hover="Signs you out on this computer">Sign out</button><button id="sign-out-stay" type="button" class="pill-button" data-hover="Keeps you signed in">Stay signed in</button>
+          </div>
         </div>
       </main>
       <footer class="statusbar"><button id="settings-retry" type="button" hidden data-hover="Reads your saved settings again">Reload settings</button><p id="status" class="status" role="status" aria-live="polite"></p></footer>
@@ -547,26 +578,11 @@
           <p class="hint" id="check-help"></p>
           <footer class="check-buttons">
             <button type="button" id="check-settings" class="quiet" data-hover="Closes the test and opens the shortcut in Settings">Change shortcut</button>
-            <button type="button" id="check-access" class="quiet" data-hover="Closes the test and opens Permissions in Account">Permissions</button>
+            <button type="button" id="check-access" class="quiet" data-hover="Closes the test and opens Permissions in Settings">Permissions</button>
             <button type="button" id="check-done" class="primary">Done</button>
           </footer>
         </div>
       </dialog>
-
-      <div id="refer-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="refer-title" hidden>
-        <div class="modal-backdrop" data-close></div>
-        <div class="modal-card">
-          <button type="button" id="refer-close" class="icon-button modal-close" aria-label="Close" data-close data-hover="Closes this window without copying"><span class="glyph g-close" aria-hidden="true"></span></button>
-          <span id="refer-preview" class="preview-badge" hidden>Preview</span>
-          <h2 id="refer-title" class="display">Invite friends</h2>
-          <p id="refer-terms" class="refer-terms" hidden>They get a free month of Pro, you get a free month when they dictate 2,000 words.</p>
-          <ol class="refer-steps" aria-label="How it works" hidden><li>Share your link</li><li>They get a month of Pro</li><li>You get a month once they dictate 2,000 words</li></ol>
-          <label for="refer-link" class="set-label">Your invite link</label>
-          <div class="copy-field"><input id="refer-link" readonly /><button type="button" id="refer-copy" class="primary" data-hover="Copies the link. Keebye does not send it to anyone.">Copy</button></div>
-          <p id="refer-invited" class="hint"></p>
-          <p id="refer-status" class="status" role="status" aria-live="polite"></p>
-        </div>
-      </div>
     </div>
   </body>
 </html>

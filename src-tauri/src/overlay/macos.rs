@@ -29,7 +29,7 @@
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewUrl};
 use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelBuilder, PanelLevel, StyleMask};
 
-use super::{bottom_center, PILL_HEIGHT, PILL_WIDTH};
+use super::Floating;
 
 // Panel subclass: a floating panel that can never become the key/main window,
 // so it cannot take keyboard focus from the dictation target.
@@ -43,18 +43,14 @@ tauri_panel! {
     })
 }
 
-/// Create the pill panel during setup and leave it ordered-in but visually
-/// empty. Returns once the panel exists; JS takes over from there.
-pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let (x, y) = bottom_center(app);
-
-    let panel = PanelBuilder::<_, PillPanel>::new(app, "pill")
-        .url(WebviewUrl::App("pill.html".into()))
+/// Create a panel and leave it ordered-in but visually empty. Returns once the
+/// panel exists; its JS takes over from there.
+pub(crate) fn float(app: &AppHandle, floating: &Floating) -> tauri::Result<()> {
+    let ((x, y), (width, height)) = (floating.position, floating.size);
+    let panel = PanelBuilder::<_, PillPanel>::new(app, floating.label)
+        .url(WebviewUrl::App(floating.url.into()))
         .position(Position::Logical(LogicalPosition { x, y }))
-        .size(Size::Logical(LogicalSize {
-            width: PILL_WIDTH,
-            height: PILL_HEIGHT,
-        }))
+        .size(Size::Logical(LogicalSize { width, height }))
         .level(PanelLevel::Floating)
         .has_shadow(false)
         .collection_behavior(CollectionBehavior::new().can_join_all_spaces().stationary())
@@ -77,8 +73,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         let _ = window.set_ignore_cursor_events(true);
     }
 
-    // Order in without making key/activating. Invisible (transparent bg + pill
-    // starts at opacity 0), so no flash and no focus change.
+    // Order in without making key/activating. Invisible (transparent bg + the
+    // page starts empty), so no flash and no focus change.
     panel.order_front_regardless();
 
     Ok(())

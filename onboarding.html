@@ -41,41 +41,11 @@
         </svg>
       </header>
       <main class="ob-stage" id="ob-stage" data-dir="forward">
-        <!-- 1. Permissions -->
-        <section class="ob-step" data-step="permissions" aria-labelledby="t-permissions" hidden>
-          <h1 id="t-permissions" tabindex="-1">Let Keebye <em>hear and type</em></h1>
-          <p class="ob-lede"><span id="perm-intro">On-device dictation keeps your audio on this computer.</span><span id="perm-cloud" hidden> Cloud dictation sends audio online.</span></p>
-          <ul class="ob-card ob-rows">
-            <li class="ob-row" id="perm-mic">
-              <span class="ob-icon" aria-hidden="true">
-                <span class="glyph g-mic" aria-hidden="true"></span>
-              </span>
-              <span class="ob-row-text"><strong>Microphone</strong><span id="perm-mic-info">Local dictation can include up to half a second of audio before you press the key.</span></span>
-              <button type="button" class="ob-enable" id="perm-mic-btn" aria-label="Enable microphone access" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Enable</button>
-              <span class="ob-pill" id="perm-mic-ok" hidden>Enabled ✓</span>
-            </li>
-            <li class="ob-row" id="perm-ax">
-              <span class="ob-icon" aria-hidden="true">
-                <span class="glyph g-keyboard" aria-hidden="true"></span>
-              </span>
-              <span class="ob-row-text"><strong>Accessibility</strong><span id="perm-ax-info">Keebye uses this to type where your cursor is.</span></span>
-              <button type="button" class="ob-enable" id="perm-ax-btn" aria-label="Enable Accessibility" aria-describedby="perm-ax-info" data-hover="Opens the Mac setting that lets Keebye type for you">Enable</button>
-              <span class="ob-pill" id="perm-ax-ok" hidden>Enabled ✓</span>
-            </li>
-          </ul>
-          <p class="ob-fine" id="settings-problem" role="status" data-tone="warn" hidden></p>
-          <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
-          <details class="ob-fine" id="perm-help">
-            <summary>Already allowed Accessibility?</summary>
-            In Privacy &amp; Security, look for Accessibility or System &amp; App Protection Override.
-            Check which apps <strong id="perm-app-name">Keebye</strong> can control. If it’s missing, check + → Recently Requested or choose the app.
-          </details>
-        </section>
-
-        <!-- 2. Languages -->
+        <!-- 1. Languages -->
         <section class="ob-step" data-step="languages" aria-labelledby="t-languages" hidden>
-          <h1 id="t-languages" tabindex="-1">Which languages do <em>you speak?</em></h1>
-          <p class="ob-lede">Choose every language you’ll speak.</p>
+          <h1 id="t-languages" tabindex="-1">Which languages do you speak?</h1>
+          <p class="ob-lede" id="lang-lede">Choose every language you will dictate in.</p>
+          <p class="ob-fine" id="settings-problem" role="status" data-tone="warn" hidden></p>
           <fieldset id="languages-controls" class="ob-controls" aria-labelledby="t-languages">
             <div class="ob-picked" id="lang-picked" role="group" aria-label="Selected languages" aria-describedby="lang-picked-keys"></div>
             <span class="ob-sr" id="lang-picked-keys">Use left and right arrows to move between selected languages. Enter removes one.</span>
@@ -93,80 +63,100 @@
               <span class="ob-sr" id="lang-status" role="status"></span>
             </div>
             <p class="ob-fine" id="lang-hint" role="status"></p>
+            <p class="ob-fine" id="lang-model"></p>
           </fieldset>
         </section>
 
-        <!-- 3. Use cases -->
-        <section class="ob-step" data-step="use" aria-labelledby="t-use" hidden>
-          <h1 id="t-use" tabindex="-1">How will you use <em>Keebye?</em></h1>
-          <p class="ob-lede">Choose what you’d like to practice.</p>
-          <fieldset id="use-controls" class="ob-controls" aria-labelledby="t-use">
-            <ul class="ob-uses" id="use-list" aria-label="Use cases"></ul>
-            <label class="ob-other">
-              <span>Anything else?</span>
-              <input type="text" id="use-other" dir="auto" maxlength="140" placeholder="Optional" autocomplete="off" />
-            </label>
-            <details class="ob-spelling" id="spell">
-              <summary>Remember a spelling <span id="spell-count">Optional</span></summary>
-              <p class="ob-fine">Save a name or phrase to Dictionary to use it in future dictations.</p>
-              <div class="ob-spell-fields">
-                <label>Heard as<input type="text" id="spell-heard" placeholder="key by" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
-                <span aria-hidden="true">→</span>
-                <label>Write instead<input type="text" id="spell-written" placeholder="Keebye" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>
+        <!-- 2. Microphone -->
+        <section class="ob-step" data-step="microphone" aria-labelledby="t-microphone" hidden>
+          <h1 id="t-microphone" tabindex="-1">Let Keebye hear you</h1>
+          <p class="ob-lede"><span id="perm-intro">Your voice is turned into text on this computer.</span><span id="perm-cloud" hidden> Cloud dictation sends audio online.</span></p>
+          <div class="ob-card ob-row" id="perm-mic">
+            <span class="ob-icon" aria-hidden="true">
+              <span class="glyph g-mic" aria-hidden="true"></span>
+            </span>
+            <span class="ob-row-text"><strong id="mic-name">Microphone</strong><span id="perm-mic-info" role="status">Keebye listens while you dictate.</span></span>
+            <button type="button" class="ob-enable" id="perm-mic-btn" aria-describedby="perm-mic-info" data-hover="Asks your computer to let Keebye hear you" data-hover-windows="Opens the microphone page of Windows Settings">Allow microphone</button>
+            <button type="button" id="mic-sound" data-hover="Opens the page where you choose a microphone and its level" hidden>Sound settings</button>
+            <span class="ob-pill" id="perm-mic-ok" hidden>Allowed</span>
+          </div>
+          <p class="ob-fine" id="perm-windows" hidden>In Windows Settings, turn on microphone access and allow desktop apps to use it.</p>
+          <p class="ob-fine" id="mic-note"></p>
+        </section>
+
+        <!-- 3. Typing, only on a Mac -->
+        <section class="ob-step" data-step="typing" aria-labelledby="t-typing" hidden>
+          <h1 id="t-typing" tabindex="-1">Let Keebye type for you</h1>
+          <p class="ob-lede" id="typing-intro">Your words go where your cursor is, in the app you are using.</p>
+          <div class="ob-card">
+            <div class="ob-row" id="perm-ax">
+              <span class="ob-icon" aria-hidden="true">
+                <span class="glyph g-keyboard" aria-hidden="true"></span>
+              </span>
+              <span class="ob-row-text"><strong>Typing in other apps</strong><span id="perm-ax-info" role="status">macOS wants your permission for this.</span></span>
+              <button type="button" class="ob-enable" id="perm-ax-btn" aria-describedby="perm-ax-info" data-hover="Opens the Mac setting that lets Keebye type for you">Open System Settings</button>
+              <span class="ob-pill" id="perm-ax-ok" hidden>Allowed</span>
+            </div>
+            <!-- The way in the words of macOS. The names stand exactly like this in System Settings. -->
+            <div id="typing-way">
+              <div class="ob-way" data-typing-page="accessibility" hidden>
+                <ol>
+                  <li>Open System Settings at <b>Accessibility</b>.</li>
+                  <li>Turn on the switch beside <b data-app-name>Keebye</b>.</li>
+                </ol>
+                <div class="ob-sys" aria-hidden="true">
+                  <span class="ob-sys-title">Accessibility</span>
+                  <span class="ob-sys-row"><img src="/icons/mark.png" alt="" /><span data-app-name>Keebye</span><i class="ob-sys-switch"></i></span>
+                </div>
               </div>
-              <label class="ob-spell-example" id="spell-example-row" hidden>
-                Try it in a sentence <span>Optional · preview only</span>
-                <input type="text" id="spell-example" maxlength="180" placeholder="Include the phrase from “Heard as”" dir="auto" autocomplete="off" spellcheck="false" autocapitalize="off" />
-              </label>
-              <div class="ob-spell-actions">
-                <p id="spell-preview" role="status" aria-atomic="true" dir="auto"></p>
-                <button type="button" class="ob-link" id="spell-clear" hidden>Clear</button>
-                <button type="button" id="spell-save" aria-describedby="spell-preview" disabled data-hover="Keebye then writes it this way in every dictation">Save to Dictionary</button>
+              <div class="ob-way" data-typing-page="override" hidden>
+                <ol>
+                  <li>Open System Settings at <b>System &amp; App Protection Override</b>.</li>
+                  <li>Press <b>+</b> below the list and choose <b data-app-name>Keebye</b> under Recently Requested.</li>
+                  <li>Pick <b>Override System Protections</b> to dictate in every app. For single apps, pick <b>Choose Apps</b> and set each one to <b>Always</b>.</li>
+                </ol>
+                <div class="ob-sys" aria-hidden="true">
+                  <span class="ob-sys-title">System &amp; App Protection Override</span>
+                  <span class="ob-sys-foot"><i class="ob-sys-add">+</i></span>
+                  <span class="ob-sys-menu"><small>Recently Requested</small><span class="ob-sys-row"><img src="/icons/mark.png" alt="" /><span data-app-name>Keebye</span></span></span>
+                </div>
               </div>
-            </details>
-          </fieldset>
+            </div>
+          </div>
+          <p class="ob-fine" id="typing-why">macOS warns you, because this access is wide. Keebye uses it to notice your key, find the text field and type your words.</p>
         </section>
 
         <!-- 4. Shortcut -->
         <section class="ob-step" data-step="shortcut" aria-labelledby="t-shortcut" hidden>
-          <h1 id="t-shortcut" tabindex="-1">Choose your <em>dictation key</em></h1>
-          <p class="ob-lede">Pick a key below or select the keycap and press your shortcut.</p>
-          <button type="button" class="ob-capture" id="hk-capture" aria-describedby="hk-status" data-hover="Click, then press the key or keys you want">
-            <span class="ob-keys" id="hk-keys"></span>
-            <span class="ob-capture-hint">
+          <h1 id="t-shortcut" tabindex="-1">Press your dictation key</h1>
+          <p class="ob-lede" id="hk-lede"></p>
+          <div class="ob-teach" id="hk-teach">
+            <div class="ob-board" id="hk-board" aria-hidden="true"></div>
+            <div class="ob-keys" id="hk-keys" hidden></div>
+            <p class="ob-teach-hint">
               <span class="glyph g-check-circle" aria-hidden="true"></span>
-              <span id="hk-status" role="status">Record a shortcut</span>
-            </span>
-          </button>
-          <button type="button" class="ob-link" id="hk-access" hidden>Review permissions</button>
-          <div class="ob-chips" id="hk-chips" role="group" aria-label="Recommended keys"></div>
-          <div class="ob-mode" role="radiogroup" aria-label="How you dictate" aria-describedby="hk-mode-hint">
-            <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
-            <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
+              <span id="hk-status" role="status"></span>
+            </p>
+            <button type="button" class="ob-enable" id="hk-access" data-hover="Opens the step or the setting that lets Keebye hear your key" hidden>Allow typing</button>
           </div>
-          <p class="ob-fine" id="hk-mode-hint">A quick tap keeps recording, even in Hold mode. Tap again to stop or press Escape to cancel.</p>
-          <details class="ob-factory" id="hk-routing">
-            <summary>Factory drafts <span id="hk-draft-status" role="status"></span></summary>
-            <p class="ob-fine" id="hk-factory"></p>
-            <button type="button" class="ob-link" id="hk-quick" aria-describedby="hk-factory" hidden></button>
-            <div class="ob-draft-controls">
-              <label for="hk-destination">Destination</label>
-              <select id="hk-destination" aria-describedby="hk-destination-note" disabled>
-                <option value="tasks">Review in Factory</option>
-                <option value="chatgpt">ChatGPT desktop</option>
-                <option value="claude">Claude desktop</option>
-              </select>
-              <label class="ob-draft-switch">Enable drafts
-                <span class="ob-switch"><input type="checkbox" role="switch" id="hk-enabled" aria-describedby="hk-destination-note hk-factory" disabled /><span></span></span>
-              </label>
+          <details class="ob-choice" id="hk-more">
+            <summary data-hover="Another key, a shortcut of your own, or tap instead of hold">Choose another key</summary>
+            <div class="ob-chips">
+              <span id="hk-chips" role="group" aria-label="Recommended keys"></span>
+              <button type="button" class="ob-chip" id="hk-capture" aria-describedby="hk-status" data-hover="Click, then press the key or keys you want">Record your own</button>
             </div>
-            <p class="ob-fine" id="hk-destination-note" role="status"></p>
+            <p class="ob-fine" id="hk-altgr" data-tone="warn" role="status" hidden>Right Alt types characters on some keyboards. Right Ctrl does not.</p>
+            <div class="ob-mode" role="radiogroup" aria-label="How you dictate" aria-describedby="hk-mode-hint">
+              <label><input type="radio" name="dictation-mode" value="hold" /><span><strong>Hold</strong> to talk, let go to type</span></label>
+              <label><input type="radio" name="dictation-mode" value="tap" /><span><strong>Tap</strong> to start, tap to stop</span></label>
+            </div>
+            <p class="ob-fine" id="hk-mode-hint">A quick tap keeps recording, even in Hold mode. Tap again to stop or press Escape to cancel.</p>
           </details>
         </section>
 
         <!-- 5. Setup -->
         <section class="ob-step" data-step="setup" aria-labelledby="t-setup" hidden>
-          <h1 id="t-setup" tabindex="-1">Your <em>speech model</em></h1>
+          <h1 id="t-setup" tabindex="-1">Your speech model</h1>
           <p class="ob-lede">It turns your speech into text. Standard cleanup needs no extra download.</p>
           <div class="ob-card ob-mac">
             <span class="ob-mac-glyph" aria-hidden="true">
@@ -206,14 +196,14 @@
 
         <!-- 6. Downloads -->
         <section class="ob-step" data-step="download" aria-labelledby="t-download" hidden>
-          <h1 id="t-download" tabindex="-1">Downloading your <em>models</em></h1>
+          <h1 id="t-download" tabindex="-1">Downloading your models</h1>
           <p class="ob-lede" id="dl-help" role="status">You can continue while your models download.</p>
           <ul class="ob-card ob-downloads" id="dl-list"></ul>
         </section>
 
         <!-- 7. First dictation -->
         <section class="ob-step" data-step="try" aria-labelledby="t-try" hidden>
-          <h1 id="t-try" tabindex="-1">Try your first <em>dictation</em></h1>
+          <h1 id="t-try" tabindex="-1">Try your first dictation</h1>
           <p class="ob-lede" id="try-how"></p>
           <div class="ob-chat" id="try-practice" hidden>
             <div class="ob-bubble">
@@ -231,21 +221,39 @@
               <span class="ob-burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
             </div>
             <p class="ob-cheer" id="try-cheer" role="status"></p>
+            <button type="button" class="ob-link" id="try-mic" data-hover="Shows whether Keebye hears you, then comes back here" hidden>Check the microphone</button>
           </div>
           <p class="ob-fine" id="try-model" role="status" hidden></p>
+          <div class="ob-card ob-wait" id="try-wait" data-model-view hidden>
+            <p><span data-part="text" role="status"></span> <span class="tabular" data-part="amount"></span></p>
+            <div class="dl-bar" role="progressbar" aria-label="Speech model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+            <button type="button" class="primary" data-part="act" data-hover="Gets the speech model again" hidden></button>
+          </div>
+          <button type="button" class="ob-link" id="try-choose" data-hover="Shows the other speech models and AI polish" hidden>Choose another model</button>
           <button type="button" class="ob-recover" id="try-recover" aria-describedby="try-model" hidden>Choose a speech model</button>
         </section>
 
         <!-- 8. Done -->
         <section class="ob-step" data-step="done" aria-labelledby="t-done" hidden>
-          <h1 id="t-done" tabindex="-1">Checking <em>dictation</em></h1>
+          <h1 id="t-done" tabindex="-1">Checking dictation</h1>
           <p class="ob-lede" id="done-how" role="status"></p>
           <button type="button" class="ob-recover" id="done-recover" aria-describedby="done-how" hidden>Choose a speech model</button>
+          <div class="ob-card ob-wait" id="done-wait" data-model-view hidden>
+            <p><span data-part="text" role="status"></span> <span class="tabular" data-part="amount"></span></p>
+            <div class="dl-bar" role="progressbar" aria-label="Speech model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+            <button type="button" class="primary" data-part="act" data-hover="Gets the speech model again" hidden></button>
+          </div>
           <div class="ob-keys ob-keys-done" id="done-keys" aria-hidden="true" hidden></div>
-          <p class="ob-fine" id="done-draft" hidden><strong></strong> <span></span></p>
+          <p class="ob-cheer" id="done-status" role="status" hidden></p>
+          <p class="ob-fine" id="done-draft">Later, try Drafts in the dashboard. It puts a longer spoken request into ChatGPT or Claude, for you to check and send.</p>
         </section>
       </main>
 
+      <div class="ob-model" id="ob-model" data-model-view hidden>
+        <p><span data-part="text" role="status"></span> <span class="tabular" data-part="amount"></span></p>
+        <button type="button" class="ob-link" data-part="act" data-hover="Gets the speech model again" hidden></button>
+        <div class="dl-bar" role="progressbar" aria-label="Speech model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+      </div>
       <footer class="ob-nav">
         <div class="ob-nav-start">
           <button type="button" class="ob-back" id="ob-back" aria-label="Back" data-hover="Go to the step before. Your choices stay.">

@@ -30,7 +30,7 @@ afterEach(()=>{ removeWindowListeners(); vi.restoreAllMocks(); });
 let views: string[];
 async function boot() { views=[]; const module=await import('../src/dashboard'); module.wireDashboard(report, id=>views.push(id)); await settle(); return module; }
 
-test('Home opens first, its Factory hint navigates and keyboard Home returns there', async()=>{
+test('Home opens first, its hint about drafts navigates and keyboard Home returns there', async()=>{
   await boot(); expect(el('panel-home').hidden).toBe(false); expect(el('panel-settings').hidden).toBe(true);
   expect(el('tab-home').getAttribute('aria-selected')).toBe('true');
   expect(el('home-status').textContent).toBe('Ready to dictate');
@@ -40,28 +40,63 @@ test('Home opens first, its Factory hint navigates and keyboard Home returns the
   expect(document.activeElement?.id).toBe('tab-home');expect(el('context-title').textContent).toBe('Home');
   expect(document.querySelectorAll('[role="tabpanel"]:not([hidden])')).toHaveLength(1);
 });
-test('Factory and the sidebar open the terminals window, and a failure is said', async () => {
-  await boot();
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-open-terminals]')) button.click();
-  await settle();
-  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(2);
-  expect(el('panel-factory').firstElementChild!.textContent).toContain('Open terminals');
-  ipc.invoke.mockRejectedValue('no window');
-  el('open-terminals').click();
-  await settle();
-  expect(report).toHaveBeenCalledWith('Could not open the terminals. Try again.');
+test('Home asks a new user only once to teach it a word', async () => {
+  localStorage.setItem('keebye.first_steps', '[]');
+  const module = await boot(), settings = { dictionary: [] } as unknown as Settings;
+  module.renderHomeSettings(settings, false);
+  expect([el('first-steps').hidden, el('feature-name').hidden]).toEqual([false, true]);
+  // With the step done, or the list put away, the other list has the line.
+  module.renderHomeSettings({ ...settings, dictionary: [['kibai', 'Keebye']] }, false);
+  expect([el('first-steps').hidden, el('feature-name').hidden]).toEqual([false, false]);
+  localStorage.setItem('keebye.first_steps', '[]');
+  module.renderHomeSettings(settings, false);
+  expect(el('feature-name').hidden).toBe(true);
+  el('first-steps-hide').click();
+  expect([el('first-steps').hidden, el('feature-name').hidden]).toEqual([true, false]);
 });
-test('the terminals buttons say how many are open and what they wait for', async () => {
-  const answer = ipc.invoke.getMockImplementation()!;
-  ipc.invoke.mockImplementation(async (cmd, args) => cmd === 'terminals_overview' ? { open: 1, needsYou: 0, waiting: 0 } : answer(cmd, args));
+test('the sidebar has one entry for the Factory, and a failure to open it is said', async () => {
   await boot();
-  const says = () => [...document.querySelectorAll<HTMLElement>('[data-open-terminals]')].map(button => button.dataset.hover);
-  expect(says()).toEqual(Array(2).fill('1 terminal is open.'));
-  const tell = (payload: unknown) => (events['terminals-overview'] as (event: unknown) => void)({ payload });
-  tell({ open: 4, needsYou: 1, waiting: 2 });
-  expect(says()).toEqual(Array(2).fill('4 terminals are open, 1 needs you, 2 wait for a usage limit.'));
-  tell({ open: 0, needsYou: 0, waiting: 0 });
-  expect(says()).toEqual(Array(2).fill('Opens the window for your terminals'));
+  expect([...document.querySelectorAll('.sidebar button')].filter(button => /factory|terminals/i.test(button.textContent!)).map(button => button.id)).toEqual(['open-factory']);
+  el('open-factory').click();
+  await settle();
+  expect(ipc.invoke.mock.calls.filter(([command]) => command === 'open_terminals')).toHaveLength(1);
+  ipc.invoke.mockRejectedValue('no window');
+  el('open-factory').click();
+  await settle();
+  expect(report).toHaveBeenCalledWith('Could not open the Factory. Try again.');
+});
+test('the entry for the Factory says what is open and how many need the person', async () => {
+  let tasks: unknown = [];
+  const answer = ipc.invoke.getMockImplementation()!;
+  ipc.invoke.mockImplementation(async (cmd, args) => {
+    if (cmd === 'terminals_overview') return { open: 1, waiting: 0 };
+    if (cmd === 'factory_needs_you') return 0;
+    if (cmd === 'tasks_list') { if (typeof tasks === 'string') throw tasks; return tasks; }
+    return answer(cmd, args);
+  });
+  // More than one part of the page listens for the account.
+  const heard: [string, (event: unknown) => void][] = [];
+  ipc.listen.mockImplementation(async (name, fn) => { heard.push([name, fn]); return () => {}; });
+  await boot();
+  const badge = el('factory-badge'), says = () => [badge.hidden ? '' : badge.textContent, el('open-factory').dataset.hover];
+  const tell = async (name: string, payload?: unknown) => { for (const [of, fn] of heard) if (of === name) fn({ payload }); await settle(); };
+  expect(says()).toEqual(['', '1 terminal is open.']);
+  await tell('terminals-overview', { open: 4, waiting: 2 });
+  await tell('factory-needs-you', 1);
+  expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
+  tasks = [{ state: 'needs_you' }, { state: 'running', limit: { resets_at: null, retry_at: null } }, { state: 'done' }];
+  await tell('tasks-changed');
+  await tell('factory-needs-you', 2);
+  expect(says()).toEqual(['2', '4 terminals are open, 2 tasks are in the background, 2 need you, 3 wait for a usage limit.']);
+  expect(badge.getAttribute('aria-label')).toBe('2 need you');
+  // Signed out, the tasks of the account are gone.
+  tasks = 'Sign in first.';
+  await tell('auth-state-changed', { authenticated: false });
+  await tell('factory-needs-you', 1);
+  expect(says()).toEqual(['1', '4 terminals are open, 1 needs you, 2 wait for a usage limit.']);
+  await tell('terminals-overview', { open: 0, waiting: 0 });
+  await tell('factory-needs-you', 0);
+  expect(says()).toEqual(['', 'Opens Kee, your terminals and tasks']);
 });
 test('sidebar toggles, persists, and keeps accessible rail names', async()=>{
   await boot();el('sidebar-toggle').click();
@@ -87,7 +122,8 @@ test('without the names in the sidebar the hover text says which page it is', as
   expect(el('sidebar-toggle').dataset.hover).toBe('Show only icons in the sidebar');
   el('sidebar-toggle').click();
   expect(el('tab-insights').dataset.hover).toBe('Insights. Your words, pace and streak from the last 30 days');
-  expect(el('refer-open').dataset.hover).toBe('Invite friends. Shows your personal invite link to copy');
+  expect(el('open-factory').dataset.hover).toBe('Factory. Opens Kee, your terminals and tasks');
+  expect(el('tab-invite').dataset.hover).toBe('Invite friends. A message about Keebye that you send yourself');
   expect(el('sidebar-toggle').dataset.hover).toBe('Show the page names');
   el('sidebar-toggle').click();
   expect(el('tab-insights').dataset.hover).toBe('Your words, pace and streak from the last 30 days');
@@ -104,28 +140,20 @@ test('a saved rail opens at its final width and only animates deliberate changes
   expect(document.body.dataset.collapsed).toBe('false');
 });
 
-test.each([true, false])('the page slides with the sidebar only on a deliberate change, with motion allowed: %s', async allowed => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') === allowed, addEventListener: () => {} }));
-  // jsdom has no layout: the page begins where the sidebar ends.
-  const moved: Array<[string, unknown]> = [];
-  for (const part of [document.querySelector<HTMLElement>('.context-bar')!, el('panel-home')]) {
-    part.getBoundingClientRect = () => ({ left: document.body.dataset.collapsed === 'true' ? 72 : 210 }) as DOMRect;
-    part.animate = ((frames: Keyframe[]) => { moved.push([part.id || part.className, frames[0].transform]); }) as unknown as Element['animate'];
-  }
+test('folding is left to the styles: no script moves or measures anything, however fast one clicks', async () => {
+  await boot();
+  const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+  const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get'), height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get');
+  const animate = vi.fn(); Element.prototype.animate = animate as unknown as Element['animate'];
   try {
-    localStorage.setItem('keebye.sidebar.collapsed', 'true');
-    await boot();
-    expect(document.body.dataset.collapsed).toBe('true');
-    expect(moved).toEqual([]);
-    el('sidebar-toggle').click();
-    // The new state is there at once, only the picture follows.
-    expect(document.body.dataset.collapsed).toBe('false');
-    expect(moved).toEqual(allowed ? [['context-bar', 'translateX(-138px)'], ['panel-home', 'translateX(-138px)']] : []);
-    moved.length = 0;
-    window.dispatchEvent(new Event('resize'));
-    expect(moved).toEqual([]);
-    expect(document.body.dataset.collapsed).toBe('false');
-  } finally { vi.unstubAllGlobals(); }
+    for (const folded of ['true', 'false', 'true']) {
+      el('sidebar-toggle').click();
+      // The new state is there at once, only the picture follows.
+      expect(document.body.dataset.collapsed).toBe(folded);
+      expect(document.body.hasAttribute('data-animate-sidebar')).toBe(true);
+    }
+    for (const read of [measured, top, height, animate]) expect(read).not.toHaveBeenCalled();
+  } finally { delete (Element.prototype as Partial<Element>).animate; }
 });
 test('sidebar remains usable when storage rejects access', async()=>{
   vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw Error('blocked');});
@@ -138,7 +166,7 @@ test('model and permission gates never show ready from one successful prerequisi
   el('home-status-action').click();expect(el('panel-settings').hidden).toBe(false);expect(document.activeElement?.id).toBe('stt-engine');
   ipc.invoke.mockImplementation(async cmd=>cmd==='dictation_availability'?{available:false,reason:'permissions'}:cmd==='effective_model_status'?{status:'ready'}:[]);
   events['dictation-availability']();await settle();
-  expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-account').hidden).toBe(false);
+  expect(el('home-status').textContent).toBe('Allow access to start dictating');el('home-status-action').click();expect(el('panel-settings').hidden).toBe(false);
   expect(document.activeElement).toBe(el('permissions-retry'));
 });
 
@@ -153,7 +181,7 @@ test('a live keyboard listener with blocked insertion points to access, not anot
   expect(el('home-instruction').hidden).toBe(true);
   expect(el('home-status-action').textContent).toBe('Review permissions');
   el('home-status-action').click();
-  expect(el('panel-account').hidden).toBe(false);
+  expect(el('panel-settings').hidden).toBe(false);
   expect(document.activeElement).toBe(el('permissions-retry'));
 });
 
@@ -395,7 +423,9 @@ test('the window bar owns the collapse control and the profile is the only Accou
   expect(el('sidebar-toggle').closest('.window-bar')).not.toBeNull();
   expect(document.querySelector('.context-bar #sidebar-toggle')).toBeNull();
   expect(document.querySelector('.tabs #tab-account')).toBeNull();
-  expect(document.querySelector('.tabs')?.getAttribute('aria-owns')).toBe('tab-account');
+  // The list of tabs names all of them, those in the foot of the sidebar too.
+  const owned=document.querySelector('[role="tablist"]')!.getAttribute('aria-owns')!.split(' ');
+  expect(owned).toEqual([...document.querySelectorAll('[role="tab"]')].map(tab=>tab.id));
   expect(el('tab-account').classList.contains('sidebar-account')).toBe(true);
   expect(document.querySelectorAll('[aria-controls="panel-account"]')).toHaveLength(1);
   el('tab-account').click();
@@ -404,6 +434,14 @@ test('the window bar owns the collapse control and the profile is the only Accou
   expect(document.activeElement?.id).toBe('tab-home'); expect(el('panel-account').hidden).toBe(true);
   el('tab-home').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}));
   expect(document.activeElement?.id).toBe('tab-account'); expect(el('panel-account').hidden).toBe(false);
+});
+test('a link to a control opens the page the control is on now, even under the name of its old page', async () => {
+  const { openPage } = await boot();
+  expect(openPage('account', 'rerun-setup')).toBe(true);
+  expect(el('panel-settings').hidden).toBe(false); expect(el('panel-account').hidden).toBe(true);
+  expect(document.activeElement).toBe(el('rerun-setup'));
+  expect(openPage('account', 'no-such-control')).toBe(true);
+  expect(el('panel-account').hidden).toBe(false);
 });
 test('Dictionary contains both editors and all tabs target one visible page', async () => {
   await boot(); el('tab-dictionary').click();
@@ -461,7 +499,7 @@ test('each page tells its owner it was opened, in the order clicked', async () =
 });
 test('every capability switch and select has a label and a one-sentence description', async () => {
   await boot();
-  const ids = ['terminal-mode','factory-target','task-agent','task-review-default','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
+  const ids = ['terminal-mode','task-agent','task-review-default','task-autonomy-cap','agents-can-ask','dictation-mode','live-preview','recognition-hints','history-enabled','history-encrypted','restore-clipboard'];
   for (const id of ids) {
     expect(document.querySelectorAll(`#${id}`)).toHaveLength(1);
     expect(['panel-settings', 'panel-integrations']).toContain(el(id).closest('[role="tabpanel"]')?.id);
@@ -707,29 +745,28 @@ test('the draft guide distinguishes setup from a working shortcut and explains t
   const home = await boot();
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: false };
   home.renderHomeSettings(prefs, false);
-  // Words spoken now stay in the current app, so say first that Factory is off.
-  expect(el('home-talk-text').textContent).toBe('Factory is off. Turn it on to draft for ChatGPT, Claude, Claude Code or Codex.');
+  // Words spoken now stay in the current app, so say first that the shortcut is off.
+  expect(el('home-talk-text').textContent).toBe('The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.');
   expect(el('home-talk-title').textContent).not.toContain('Draft in Claude');
   home.renderHomeSettings({ ...prefs, factory_target: true }, false);
   expect(el('home-talk-title').textContent).toBe('Draft in Claude');
-  expect(el('home-factory-keys').getAttribute('aria-label')).toMatch(/Right Option.*then.*Right Command/);
-  expect(el('home-talk-text').textContent).toMatch(/then/i);
+  expect(el('home-talk-text').textContent).toBe('Hold Right Option, then Right Command and speak. Review before sending.');
 });
 
-test('the Factory row reads as a finished sentence before the settings arrive', () => {
+test('the line for drafts reads as a finished sentence before the settings arrive', () => {
   expect(el('home-talk-title').textContent).toBe('Draft by voice');
-  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT or Claude.');
 });
 
 test('settings that cannot be read are no reason to ask for different keys', async () => {
   const home = await boot();
   home.renderHomeSettings(spoken, true);
-  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT, Claude, Claude Code or Codex.');
+  expect(el('home-talk-text').textContent).toBe('Draft for ChatGPT or Claude.');
 });
 
-test('the Factory row comes before the list, which can be long', async () => {
+test('the line for drafts comes before the list, which can be long', async () => {
   await boot();
-  const row = el('home-talk-title').closest('aside')!;
+  const row = el('home-talk-title').closest('section')!;
   expect(row.compareDocumentPosition(el('home-recent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
@@ -738,11 +775,11 @@ test('an overdue Pro check is named on Home instead of a coding task that would 
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'tasks', factory_target: true };
   const row = () => [el('home-talk-title').textContent, el('home-talk-text').textContent];
   home.renderHomeSettings(prefs, false);
-  home.renderHomeAccount({ ...signedIn, plan_label: 'Pro · verification needed', premium_verification_required: true });
+  home.renderHomeAccount({ ...signedIn, plan_label: 'Pro, check needed', premium_verification_required: true });
   expect(row()).toEqual(['Draft by voice', 'Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude.']);
   // Drafts for ChatGPT and Claude need no Pro, so nothing else is promised and they still work.
   home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(row()[1]).toBe('Factory is off. Turn it on to draft for ChatGPT or Claude.');
+  expect(row()[1]).toBe('The draft shortcut is off. Turn it on to draft for ChatGPT or Claude.');
   home.renderHomeSettings({ ...prefs, factory_destination: 'claude' }, false);
   expect(row()[0]).toBe('Draft in Claude');
   home.renderHomeSettings(prefs, false);
@@ -750,13 +787,12 @@ test('an overdue Pro check is named on Home instead of a coding task that would 
   expect(row()[0]).toBe('Start a coding task');
 });
 
-test('the draft card shows available apps and follows the selected destination', async () => {
+test('the scene for drafts shows the app that gets them', async () => {
   const home = await boot();
-  const logos = () => [...document.querySelectorAll<HTMLImageElement>('.talk-apps img')]
+  el('feature-draft').click();
+  const logos = () => [...document.querySelectorAll<HTMLImageElement>('#feature-draft-panel .fs-window img')]
     .map(icon => icon.getAttribute('src')?.split('/').pop());
   const prefs: Settings = { ...spoken, factory_modifier: 'RightOption', factory_destination: 'claude', factory_target: true };
-  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
   home.renderHomeSettings(prefs, false);
   expect(logos()).toEqual(['claude.png']);
   home.renderHomeSettings({ ...prefs, factory_destination: 'chatgpt' }, false);
@@ -765,6 +801,7 @@ test('the draft card shows available apps and follows the selected destination',
   expect(logos()).toEqual(['codex.png']);
   home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', task_agent: 'claude' }, false);
   expect(logos()).toEqual(['claude-code.png']);
-  home.renderHomeSettings({ ...prefs, factory_target: false }, false);
-  expect(logos()).toEqual(['chatgpt.png', 'claude.png', 'terminal.png']);
+  // Off, it shows what a draft would be like, and that needs no Pro.
+  home.renderHomeSettings({ ...prefs, factory_destination: 'tasks', factory_target: false }, false);
+  expect(logos()).toEqual(['chatgpt.png']);
 });

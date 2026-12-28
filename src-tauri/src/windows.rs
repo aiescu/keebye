@@ -31,6 +31,8 @@ pub const LOGIN: &str = "login";
 
 /// Window label of the pill overlay (created in `overlay`).
 pub(crate) const PILL: &str = "pill";
+/// Window label of the notice beside it (created in `notices`).
+pub(crate) const NOTICE: &str = "notice";
 
 /// What a window shows, and its first size.
 struct Page {
@@ -50,7 +52,7 @@ const DASHBOARD_PAGE: Page = Page {
 const TERMINALS_PAGE: Page = Page {
     label: TERMINALS,
     url: "terminals.html",
-    title: "Keebye Terminals",
+    title: "Keebye Factory",
     size: frames::TERMINALS_SIZE,
 };
 
@@ -202,7 +204,7 @@ pub fn show_history(app: &AppHandle) -> tauri::Result<()> {
         &Page {
             label: HISTORY,
             url: "history.html",
-            title: "Keebye — Dictation History",
+            title: "Keebye Dictation History",
             size: (900.0, 720.0),
         },
     )
@@ -213,7 +215,7 @@ pub fn show_terminals_deferred(app: &AppHandle) {
     show_deferred(app, "terminals", stage::open);
 }
 
-/// The tray's "Terminals…". An unfinished setup comes first.
+/// The tray's "Factory…". An unfinished setup comes first.
 pub fn show_terminals_from_tray(app: &AppHandle) {
     if app.get_webview_window(ONBOARDING).is_some() {
         show_onboarding_deferred(app);
@@ -343,8 +345,11 @@ fn build(
             ) {
                 state.end_hotkey_capture(owner);
             }
+            crate::first_run::left(label);
         }
         match (event, label) {
+            // A notice about what the person looks at stays away.
+            (WindowEvent::Focused(_), TERMINALS) => crate::notices::look(&app_for_close),
             (WindowEvent::CloseRequested { .. }, TERMINALS) => {
                 stage::remember_size(&app_for_close);
             }
@@ -444,7 +449,9 @@ mod tests {
         };
         let mut all = windows(include_str!("../capabilities/default.json"));
         all.sort();
-        let mut labels = [PILL, SETTINGS, ONBOARDING, HISTORY, TERMINALS, LOGIN];
+        let mut labels = [
+            PILL, NOTICE, SETTINGS, ONBOARDING, HISTORY, TERMINALS, LOGIN,
+        ];
         labels.sort();
         assert_eq!(all, labels);
         assert_eq!(

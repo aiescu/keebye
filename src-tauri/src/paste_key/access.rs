@@ -68,6 +68,11 @@ pub(crate) fn covers(app: &NSRunningApplication) -> bool {
     target.is_some_and(|target| trusted_for(key, target))
 }
 
+/// Whether this macOS gives the access per app, on a page of its own.
+pub(crate) fn typing_moved() -> bool {
+    target_key().is_some()
+}
+
 pub(crate) fn scope() -> &'static str {
     if !can_post() {
         return "blocked";

@@ -138,6 +138,9 @@ pub struct Job {
     /// The access the task and every reply to it run with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<String>,
+    /// Who does it: `"claude"` or `"codex"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// Omitted for ordinary single-turn tasks and replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
@@ -474,6 +477,7 @@ mod tests {
             task: String::new(),
             state,
             autonomy: None,
+            agent: None,
             verification: None,
             limit: None,
             round: None,

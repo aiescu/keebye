@@ -1,23 +1,27 @@
 import { preventHeldActivation, write } from "./activation";
 import { afterPress, released } from "./press";
-import { canaryLabel, isCanary } from "./canary";
+import { isCanary } from "./canary";
+import { ENGINE_NAMES } from "./engine-names";
 import { correctionButton, syncCorrectionSession } from "./correction";
-import { appIcon, appLabel, destinationIcon, glyph, terminalIcon } from "./app-icons";
+import { appLabel, glyph } from "./app-icons";
+import { isPro } from "./pro";
 import { appName } from "./app-name";
-import { altGrHint, conflictingKeys, destinations, isDestination, reservedForAltGr, shortcutOrder, tapStopHint } from "./factory-route";
-import { factoryKeys, formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
+import { formatHotkey, isWindows, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { speechLanguage, type Language } from "./onboarding-data";
 import { readStats, refreshInsights, type InsightsStats } from "./insights";
 import { HOME_REASONS, modelProblem, SECURE_INPUT_HINT, UNKNOWN, type Availability, type SpeechModel } from "./dictation-words";
 import { historyProblem } from "./history-problem";
 import { copyShortcut, copyText, firstWords } from "./copy";
-import { countChange, glide, prefersMotion, TRAVEL } from "./motion";
+import { countChange, glide } from "./motion";
 import { wireSpotlight } from "./spotlight";
+import { landedBefore, renderFirstSteps, wireFirstSteps } from "./first-steps";
+import { offerName, renderFeaturePlan, renderFeatures, wireFeatures } from "./features";
 import { giveWay, wireDashboardStage } from "./stage";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Settings } from "./settings-types";
+import type { Job } from "./tasks";
 
 const byId = (id: string) => document.getElementById(id)!;
 const COLLAPSE_KEY = "keebye.sidebar.collapsed";
@@ -43,16 +47,16 @@ function speechRoute() {
   if (model !== saved.engine && !fallback) return;
   if (isCanary(model)) {
     if (!speechAccess?.canary || !saved.language) return;
-    if (!saved.translate) return { label: saved.language.name + " dictation", detail: canaryLabel(model) + " · On device", focus: "stt-language" };
+    if (!saved.translate) return { label: saved.language.name + " dictation", detail: ENGINE_NAMES[model] + " · On device", focus: "stt-language" };
     if (saved.language.code === "en") return;
-    return { label: saved.language.name + " → English", detail: "Translation on · " + canaryLabel(model), focus: "translate-english" };
+    return { label: saved.language.name + " → English", detail: "Translation on · " + ENGINE_NAMES[model], focus: "translate-english" };
   }
   if (saved.translate) return;
   if (model === "native" && !isWindows()) return { label: "System language", detail: "Apple Speech · On device" };
   if (model === "cloud" && speechAccess?.cloud) return { label: "Cloud dictation", detail: "Sends audio to Keebye" };
-  const build = model === "parakeet_int8" ? "Standard"
-    : model === "parakeet_int8_202612" ? "Dec 2026" : model === "parakeet_fp32" ? "Max" : null;
-  if (build) return { label: "Auto-detect language", detail: "Parakeet " + build + " · On device" };
+  if (model === "parakeet_int8" || model === "parakeet_int8_202612" || model === "parakeet_fp32") {
+    return { label: "Auto-detect language", detail: ENGINE_NAMES[model] + " · On device" };
+  }
 }
 
 function renderSpeechRoute(): void {
@@ -86,15 +90,37 @@ function renderSpeechRoute(): void {
     ? label.replace(" → ", " to ") + ". " + detail + ". Open Speech settings." : "Speech settings");
 }
 
-interface TerminalsOverview { open: number; needsYou: number; waiting: number }
+interface TerminalsOverview { open: number; waiting: number }
 
-/** What goes on in the terminals, for the buttons that open their window. */
-function terminalsNow({ open, needsYou, waiting }: TerminalsOverview): string {
-  if (!open) return "Opens the window for your terminals";
-  const parts = [open === 1 ? "1 terminal is open" : `${open} terminals are open`];
-  if (needsYou) parts.push(needsYou === 1 ? "1 needs you" : `${needsYou} need you`);
-  if (waiting) parts.push(waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`);
-  return parts.join(", ") + ".";
+let terminals: TerminalsOverview = { open: 0, waiting: 0 };
+/** Terminals and tasks that need the person, as the list in the Factory and the menu count them. */
+let needs = 0;
+let jobs: Pick<Job, "state" | "limit">[] = [];
+let jobsGeneration = 0;
+
+/** What goes on in the Factory, on the button that opens it. Terminals and tasks count alike. */
+function renderFactory(): void {
+  const count = (which: (job: (typeof jobs)[number]) => boolean) => jobs.filter(which).length;
+  const { open } = terminals, tasks = count(job => ["queued", "running", "needs_you"].includes(job.state));
+  const waiting = terminals.waiting + count(job => job.state === "running" && !!job.limit);
+  const badge = byId("factory-badge"), need = needs === 1 ? "1 needs you" : `${needs} need you`;
+  badge.hidden = !needs;
+  write(badge, String(needs));
+  badge.setAttribute("aria-label", need);
+  const parts = [open && (open === 1 ? "1 terminal is open" : `${open} terminals are open`),
+    tasks && (tasks === 1 ? "1 task is in the background" : `${tasks} tasks are in the background`),
+    needs && need, waiting && (waiting === 1 ? "1 waits for a usage limit" : `${waiting} wait for a usage limit`)].filter(Boolean);
+  const text = parts.length ? parts.join(", ") + "." : "Opens Kee, your terminals and tasks";
+  setHover("open-factory", document.body.dataset.collapsed === "true" ? `Factory. ${text}` : text);
+}
+
+async function refreshJobs(): Promise<void> {
+  const generation = ++jobsGeneration;
+  // Signed out, or without an answer, nothing is known to wait.
+  const list = await invoke<typeof jobs>("tasks_list").catch(() => []);
+  if (generation !== jobsGeneration) return;
+  jobs = Array.isArray(list) ? list : [];
+  renderFactory();
 }
 
 export function renderHomeSettings(settings: Settings, failed: boolean): void {
@@ -120,61 +146,8 @@ export function renderHomeSettings(settings: Settings, failed: boolean): void {
     : "History is paused. Dictations saved earlier stay here.";
   // A pause explains why the list stopped growing, so it goes above it.
   note.parentElement!.querySelector(historyPaused ? ".today-head" : ".today-card")!.after(note);
-  renderTalkHint(failed ? null : settings);
-}
-
-/** The two Factory keys as keycaps, in the order they are pressed. */
-function factoryKeycaps(settings: Settings): HTMLElement {
-  const keys = document.createElement("span");
-  keys.id = "home-factory-keys";
-  keys.className = "key-combo";
-  keys.setAttribute("role", "img");
-  keys.setAttribute("aria-label", shortcutOrder(settings));
-  keys.dataset.hover = `${factoryKeys(settings)[0]} first. The other way round starts a normal dictation.`;
-  const [modifier, hotkey] = factoryKeys(settings);
-  const kbd = (label: string) => { const node = document.createElement("kbd"); node.textContent = label; return node; };
-  const then = document.createElement("span"); then.className = "plus"; then.textContent = "then";
-  keys.append(kbd(modifier), then, kbd(hotkey));
-  return keys;
-}
-
-let talkSettings: Settings | null = null;
-/** Signed in without Pro, which coding tasks need, or with an online check of Pro that is overdue. */
-let codingNeedsPro = false;
-let proCheckDue = false;
-
-/** Home's Factory row: the gesture as keycaps, or what to do instead. */
-function renderTalkHint(settings: Settings | null): void {
-  talkSettings = settings;
-  const text = byId("home-talk-text");
-  const dest = settings?.factory_destination;
-  const target = isDestination(dest) ? destinations[dest] : "Factory";
-  const unavailable = settings && shortcutFailure(settings);
-  const locked = codingNeedsPro && dest === "tasks";
-  const usable = !locked && !unavailable && !!settings && settings.factory_target && settings.hotkey !== "Custom" && !conflictingKeys(settings);
-  const logos = byId("home-talk-icons");
-  setHover("home-talk-icons", !usable ? "Apps that can take a spoken draft" : dest === "tasks" ? "The coding agent that gets your task" : `Your drafts go to ${target}`);
-  if (usable && isDestination(dest)) {
-    logos.replaceChildren(destinationIcon(dest, settings.task_agent));
-  } else {
-    logos.replaceChildren(appIcon("chatgpt"), appIcon("claude"));
-    if (!codingNeedsPro) logos.append(terminalIcon());
-  }
-  byId("home-talk-title").textContent = !usable ? "Draft by voice" : dest === "tasks" ? "Start a coding task" : "Draft in " + target;
-  if (usable) {
-    text.replaceChildren(factoryKeycaps(settings),
-      settings.dictation_mode === "tap" ? "Hold the first key and tap the second to speak." : "Hold both keys in order and speak.",
-      tapStopHint(settings), dest === "tasks" ? " Review before starting." : " Review before sending.");
-  } else {
-    const apps = codingNeedsPro ? "ChatGPT or Claude" : "ChatGPT, Claude, Claude Code or Codex";
-    text.replaceChildren(!settings ? `Draft for ${apps}.`
-      : unavailable ? "Check your dictation shortcut in Settings before drafting by voice."
-      : !settings.factory_target ? `Factory is off. Turn it on to draft for ${apps}.`
-      : locked && proCheckDue ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
-      : locked ? "Coding tasks need Keebye Pro. Choose ChatGPT or Claude in Factory to draft by voice."
-      : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
-      : "Choose two different keys in Factory to dictate a draft.");
-  }
+  renderFeatures(failed ? null : settings);
+  if (!failed) renderFirstSteps(settings);
 }
 
 async function refreshSavedSummary(): Promise<void> {
@@ -186,7 +159,7 @@ async function refreshSavedSummary(): Promise<void> {
     if (generation !== summaryGeneration) return;
     savedSpeech = undefined;
     shortcutWarning = "";
-    renderTalkHint(null);
+    renderFeatures(null);
     byId("home-hotkey").textContent = "—";
     setHover("home-hotkey", "");
     byId("home-instruction").textContent = "";
@@ -197,7 +170,7 @@ async function refreshSavedSummary(): Promise<void> {
 export interface HomeAuth {
   authenticated: boolean;
   session_revision?: number;
-  capabilities?: { canary: boolean; cloudStt?: boolean };
+  capabilities?: { canary: boolean; cloudStt?: boolean; aiFactory?: boolean };
   user: { name: string | null } | null;
   entitlement: { status: string } | null;
   premium_verification_required?: boolean;
@@ -206,19 +179,11 @@ export interface HomeAuth {
   plan_label?: string | null;
 }
 
-/** Whether the account has Pro, verified or not. The backend's plan label
- * decides when it sends one ("Pro (dev)" has no Pro entitlement). */
-export const isPro = (auth: HomeAuth): boolean => {
-  if (!auth.authenticated) return false;
-  const label = auth.plan_label?.trim();
-  return label ? /^pro\b/i.test(label) : auth.entitlement?.status === "pro";
-};
-
 /** Many accounts store the name in lower case. Any other spelling is the user's own. */
 const displayName = (name: string): string => name !== name.toLocaleLowerCase() ? name
   : name.replace(/(^|[\s-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toLocaleUpperCase());
 
-export function renderHomeAccount(auth: HomeAuth): void {
+export function renderHomeAccount(auth: HomeAuth, paymentDue = false): void {
   syncCorrectionSession(auth);
   const verified = auth.authenticated && !auth.premium_verification_required;
   speechAccess = {
@@ -227,15 +192,15 @@ export function renderHomeAccount(auth: HomeAuth): void {
     cloud: verified && auth.capabilities?.cloudStt === true,
   };
   renderSpeechRoute();
-  proCheckDue = auth.authenticated && auth.premium_verification_required === true;
-  codingNeedsPro = auth.authenticated && (proCheckDue || !isPro(auth));
-  renderTalkHint(talkSettings);
+  const proCheckDue = auth.authenticated && auth.premium_verification_required === true;
+  renderFeaturePlan(auth);
   const name = auth.authenticated ? displayName(auth.user?.name?.trim() ?? "") : "";
   const first = name.split(/\s+/)[0];
   write(byId("sidebar-name"), name || (auth.authenticated ? "Your account" : "Sign in"));
   write(byId("sidebar-avatar"), name ? Array.from(name)[0].toLocaleUpperCase() : "K");
   write(byId("sidebar-plan"), !auth.authenticated ? "Account"
-    : auth.premium_verification_required ? "Pro · verification needed"
+    : paymentDue ? "Payment due"
+    : auth.premium_verification_required ? "Pro, check needed"
     : auth.plan_label?.trim() ? auth.plan_label.trim()
     : auth.entitlement?.status === "pro" ? "Pro plan" : "Free plan");
   const greeting = byId("home-greeting");
@@ -245,10 +210,9 @@ export function renderHomeAccount(auth: HomeAuth): void {
     greeting.replaceChildren("Welcome back, ", em);
   } else greeting.replaceChildren("Welcome back");
   const pro = isPro(auth);
-  byId("upgrade-card").hidden = !auth.authenticated || pro;
-  // "Pro · verification needed" takes the whole line and says Pro itself, so the badge makes room for it.
-  byId("sidebar-pro").hidden = !pro || proCheckDue;
-  byId("sidebar-plan").hidden = pro && !proCheckDue;
+  // "Pro, check needed" takes the whole line and says Pro itself, so the badge makes room for it.
+  byId("sidebar-pro").hidden = !pro || proCheckDue || paymentDue;
+  byId("sidebar-plan").hidden = pro && !proCheckDue && !paymentDue;
   write(byId("sidebar-pro"), auth.plan_label?.trim() || "Pro");
 }
 
@@ -273,8 +237,8 @@ async function refreshReadiness(): Promise<void> {
       signed_out: ["Open account", "account", ""],
       disabled: ["Resume dictation", "resume", ""],
       secure_input: ["Check again", "recheck", ""],
-      permissions: ["Review permissions", "account", "permissions-retry"],
-      insertion: ["Review permissions", "account", "permissions-retry"],
+      permissions: ["Review permissions", "settings", "permissions-retry"],
+      insertion: ["Review permissions", "settings", "permissions-retry"],
       shortcut: ["Choose a shortcut", "settings", "hotkey-group"],
       speech: ["Open speech settings", "settings", "stt-engine"],
     };
@@ -287,7 +251,7 @@ async function refreshReadiness(): Promise<void> {
     setHover("home-status-action", {
       ready: "Pick a different dictation key in Settings", busy: "Pick a different dictation key in Settings",
       signed_out: "Sign in on the Account page", disabled: "Switches dictation on again",
-      permissions: "See what is allowed on the Account page", insertion: "See what is allowed on the Account page",
+      permissions: "See what is allowed in Settings", insertion: "See what is allowed in Settings",
       speech: "Choose or download a speech model",
     }[reason]);
     byId("home-paste-hint").hidden = reason !== "insertion";
@@ -323,6 +287,10 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padSt
 /** The typing speed "time saved" is measured against. */
 export const TYPING_WPM = 40;
 
+/** Minutes that `words` would have taken longer to type. Nobody knows without a pace. */
+export const savedMinutes = (words: number, wpm: number | null): number | null =>
+  wpm === null ? null : Math.max(0, words / TYPING_WPM - words / wpm);
+
 export interface TodayStats { words: number; dictations: number; wpm: number | null; savedMinutes: number | null }
 
 /**
@@ -334,8 +302,7 @@ export function todayStats(stats: InsightsStats | null, todays: Array<{ text: st
   const words = day ? day.words : todays.reduce((sum, item) => sum + (item.text.match(/\S+/g)?.length ?? 0), 0);
   const dictations = day ? day.dictations : todays.length;
   const wpm = stats?.wpm != null && stats.wpm > 0 ? Math.round(stats.wpm) : null;
-  const savedMinutes = wpm === null ? null : Math.max(0, words / TYPING_WPM - words / wpm);
-  return { words, dictations, wpm, savedMinutes };
+  return { words, dictations, wpm, savedMinutes: savedMinutes(words, wpm) };
 }
 
 /** "22 min", "1 h 5 min", "<1 min". */
@@ -470,6 +437,7 @@ async function refreshHistory(): Promise<void> {
     for (const text of list.querySelectorAll<HTMLElement>(".recent-text")) {
       if (text.scrollHeight > text.clientHeight + 1) text.dataset.hover = `${text.dataset.words} in all. View all shows the whole text.`;
     }
+    landedBefore(Array.isArray(items) ? items : []);
     today = todayStats(stats, todays, now);
     renderToday();
     message.hidden = todays.length > 0;
@@ -549,7 +517,7 @@ export const openPage = (page: string, focusId?: string): boolean => navigate(pa
 /**
  * Wire the window chrome, the sidebar views and the dictation summaries.
  * `onView` is told which view was just opened so its owner can re-read what it
- * shows (the Factory page lives in `tasks.ts`).
+ * shows (drafts live in `factory.ts`).
  */
 export function wireDashboard(reportError: (message: string) => void, onView?: (tabId: string) => void): void {
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
@@ -566,10 +534,12 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     onView?.(id);
   };
   navigate = (page, focusId) => {
-    const index = tabs.findIndex(tab => tab.id === `tab-${page}`);
+    const target = focusId ? document.getElementById(focusId) : null;
+    // A control can have moved to another page since the link was written.
+    const home = target?.closest('[role="tabpanel"]')?.id;
+    const index = tabs.findIndex(tab => home ? tab.getAttribute("aria-controls") === home : tab.id === `tab-${page}`);
     if (index < 0) return false;
     select(index);
-    const target = focusId ? document.getElementById(focusId) : null;
     if (target) {
       target.scrollIntoView?.({ block: "center" });
       // A row's first control can be a hidden filter or a switch that needs Pro.
@@ -589,14 +559,15 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
       event.preventDefault(); select(index); tabs[index].focus();
     });
   });
-  const openTerminals = [...document.querySelectorAll<HTMLButtonElement>("[data-open-terminals]")];
-  for (const button of openTerminals) {
-    button.addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the terminals. Try again.")); });
-  }
+  byId("open-factory").addEventListener("click", () => { void giveWay().catch(() => reportError("Could not open the Factory. Try again.")); });
   wireDashboardStage();
-  const sayTerminals = (now: TerminalsOverview) => { for (const button of openTerminals) button.dataset.hover = terminalsNow(now); };
+  const sayTerminals = (now?: TerminalsOverview) => { if (now) terminals = now; renderFactory(); };
+  const sayNeeds = (now?: number) => { if (typeof now === "number") needs = now; renderFactory(); };
+  void listen<number>("factory-needs-you", event => sayNeeds(event.payload)).catch(() => {})
+    .then(() => invoke<number>("factory_needs_you")).then(sayNeeds).catch(() => {});
   void listen<TerminalsOverview>("terminals-overview", event => sayTerminals(event.payload)).catch(() => {})
     .then(() => invoke<TerminalsOverview>("terminals_overview")).then(sayTerminals).catch(() => {});
+  void Promise.all(["tasks-changed", "auth-state-changed"].map(name => listen(name, () => void refreshJobs()).catch(() => {}))).then(refreshJobs);
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-navigate]")) {
     button.addEventListener("click", async event => {
       // Once Resume has worked, the same button opens Settings. A double click is still only for Resume.
@@ -625,33 +596,35 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     });
   }
   byId("home-status-action").addEventListener("keydown", preventHeldActivation);
+  wireFirstSteps(asks => offerName(!asks));
+  wireFeatures(reportError);
   wireSpotlight(document);
   const toggle = byId("sidebar-toggle");
-  const railTexts = [...tabs, byId("refer-open")].map(button =>
-    [button, button.getAttribute("aria-label") ?? "Invite friends", button.dataset.hover ?? ""] as const);
+  const railTexts = tabs.map(button => [button, button.getAttribute("aria-label") ?? "", button.dataset.hover ?? ""] as const);
   let collapsed = false;
   try { const saved = localStorage.getItem(COLLAPSE_KEY); if (saved !== null) collapsed = saved === "true"; } catch { /* UI remains usable without storage. */ }
   const renderCollapse = (animate = false) => {
     const compact = collapsed || window.innerWidth <= 700;
-    // Restore the saved width without first showing the full sidebar.
+    // Only a click moves, and the styles do that. A saved state and a new window size are there at once.
     document.body.toggleAttribute("data-animate-sidebar", animate);
-    const moving = animate && prefersMotion() ? [...document.querySelectorAll<HTMLElement>('.context-bar, [role="tabpanel"]:not([hidden])')] : [];
-    const before = moving[0]?.getBoundingClientRect().left ?? 0;
     document.body.dataset.collapsed = String(compact);
     toggle.setAttribute("aria-expanded", String(!compact));
     toggle.setAttribute("aria-label", compact ? "Expand sidebar" : "Collapse sidebar");
     toggle.dataset.hover = compact ? "Show the page names" : "Show only icons in the sidebar";
     // Without the names beside the icons the text says which page it is.
     for (const [button, name, text] of railTexts) button.dataset.hover = compact ? `${name}. ${text}` : text;
+    renderFactory();
+  };
+  const settle = () => {
+    renderCollapse();
+    // Folding leaves every row where it is. Their height depends on the window.
     const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true");
     if (selected) moveIndicator(selected);
-    const way = before - (moving[0]?.getBoundingClientRect().left ?? 0);
-    if (way) for (const part of moving) part.animate([{ transform: `translateX(${way}px)` }, { transform: "none" }], TRAVEL);
   };
-  renderCollapse();
-  window.addEventListener("resize", () => renderCollapse());
+  settle();
+  window.addEventListener("resize", settle);
   // WebKit can run this file before the style sheet is there. The marker is measured again once it is.
-  window.addEventListener("load", () => renderCollapse());
+  window.addEventListener("load", settle);
   toggle.addEventListener("click", () => {
     collapsed = !collapsed;
     renderCollapse(true);
@@ -684,5 +657,5 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
   )).then(() => void refreshReadiness());
   void listen("history-updated", () => { void refreshHistory(); if (insightsOpen()) void refreshInsights(); }).catch(() => {}).then(() => { void refreshHistory(); });
   // Regaining focus reconciles events missed while the window was inactive.
-  window.addEventListener("focus", () => { void refreshHistory(); void refreshSavedSummary(); void refreshReadiness(); if (insightsOpen()) void refreshInsights(); });
+  window.addEventListener("focus", () => { void refreshJobs(); void refreshHistory(); void refreshSavedSummary(); void refreshReadiness(); if (insightsOpen()) void refreshInsights(); });
 }

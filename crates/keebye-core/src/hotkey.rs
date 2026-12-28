@@ -73,6 +73,10 @@ pub enum Note {
     /// press that ends it, unless a [`Note::Chord`] follows. The audio from
     /// here on is a key click, not speech.
     StopPress,
+    /// The key was worked as if to dictate, but the press was not Keebye's to
+    /// take ([`HotkeyMachine::pass`]) or its start was refused. Told on the
+    /// release, when it is certain that it was no shortcut of another app.
+    Refused,
 }
 
 /// How the hotkey is worked (the `dictation_mode` setting).
@@ -134,6 +138,9 @@ pub struct HotkeyMachine {
     note: Option<Note>,
     /// Whether [`TAP_MAX_HOLD`] applies (see [`HotkeyMachine::for_chord`]).
     tap_limit: bool,
+    /// When the key went down in a press that is not Keebye's, as long as
+    /// nothing else was pressed with it.
+    passed_at_ms: Option<u64>,
 }
 
 impl Default for HotkeyMachine {
@@ -152,6 +159,7 @@ impl HotkeyMachine {
             wanted: Trigger::Hold,
             note: None,
             tap_limit: true,
+            passed_at_ms: None,
         }
     }
 
@@ -195,6 +203,34 @@ impl HotkeyMachine {
         )
     }
 
+    /// The key went down between gestures and the app in front has it, since
+    /// Keebye cannot dictate now. `modified` as in [`Self::preset_down`].
+    pub fn pass(&mut self, now_ms: u64, modified: bool) {
+        self.passed_at_ms = (!modified).then_some(now_ms);
+    }
+
+    /// The release of such a press. [`Self::key_up`] sees to it as well, for a
+    /// start that was refused.
+    pub fn passed_up(&mut self, now_ms: u64) {
+        let Some(pressed) = self.passed_at_ms.take() else {
+            return;
+        };
+        let held = now_ms.saturating_sub(pressed);
+        let meant = match self.wanted {
+            Trigger::Hold => held >= HOLD_THRESHOLD.as_millis() as u64,
+            Trigger::Tap => held <= TAP_MAX_HOLD.as_millis() as u64,
+        };
+        if meant {
+            self.note = Some(Note::Refused);
+        }
+    }
+
+    /// The start that the last press asked for was refused.
+    pub fn refuse(&mut self) {
+        self.mode = Mode::Idle;
+        self.passed_at_ms = Some(self.pressed_at_ms);
+    }
+
     pub fn key_down(&mut self, now_ms: u64) -> Cmd {
         self.preset_down(now_ms, false)
     }
@@ -214,6 +250,7 @@ impl HotkeyMachine {
                 };
                 self.pressed_at_ms = now_ms;
                 self.started_at_ms = now_ms;
+                self.passed_at_ms = None;
                 Cmd::StartRecording
             }
             Mode::Toggled { modified: started } => {
@@ -237,6 +274,7 @@ impl HotkeyMachine {
     }
 
     pub fn key_up(&mut self, now_ms: u64) -> Cmd {
+        self.passed_up(now_ms);
         match self.mode {
             Mode::PressedUndecided { modified, chorded } => {
                 if now_ms.saturating_sub(self.pressed_at_ms) >= HOLD_THRESHOLD.as_millis() as u64 {
@@ -279,6 +317,7 @@ impl HotkeyMachine {
     /// current recording running. A plain hold goes on, since it may yet be a
     /// long one, but a quick release now cancels it.
     pub fn other_key(&mut self) -> Cmd {
+        self.passed_at_ms = None;
         if self.is_held() {
             self.note = Some(Note::Chord);
         }
@@ -807,5 +846,60 @@ mod tests {
         assert_eq!(m.escape(), Cmd::Cancel);
         assert_eq!(m.key_down(1_000), Cmd::StartRecording);
         assert_eq!(m.key_up(1_600), Cmd::StopAndInsert);
+    }
+
+    // -- a press left to the app in front ------------------------------------
+
+    #[test]
+    fn a_press_that_was_meant_as_dictation_is_told_on_release() {
+        let mut m = HotkeyMachine::new();
+        m.pass(0, false);
+        assert_eq!(m.take_note(), None);
+        m.passed_up(399);
+        assert_eq!(m.take_note(), None, "a brush against the key");
+        m.pass(1_000, false);
+        m.passed_up(1_400);
+        assert_eq!(m.take_note(), Some(Note::Refused));
+        m.passed_up(1_500);
+        assert_eq!(m.take_note(), None, "once");
+
+        // Under the tap trigger a press that would have started one.
+        let mut m = tap_machine();
+        m.pass(0, false);
+        m.passed_up(100);
+        assert_eq!(m.take_note(), Some(Note::Refused));
+        m.pass(1_000, false);
+        m.passed_up(1_601);
+        assert_eq!(m.take_note(), None);
+    }
+
+    #[test]
+    fn a_shortcut_of_the_app_in_front_is_never_told_as_a_refusal() {
+        for mut m in [HotkeyMachine::new(), tap_machine()] {
+            // Command-C: held as long as it takes.
+            m.pass(0, false);
+            assert_eq!(m.other_key(), Cmd::None);
+            m.passed_up(500);
+            assert_eq!(m.take_note(), None);
+            // With Shift or Option already down.
+            m.pass(1_000, true);
+            m.passed_up(1_500);
+            assert_eq!(m.take_note(), None);
+        }
+    }
+
+    #[test]
+    fn a_start_that_was_refused_counts_from_its_press() {
+        let mut m = HotkeyMachine::new();
+        assert_eq!(m.key_down(1_000), Cmd::StartRecording);
+        m.refuse();
+        assert!(!m.is_active());
+        assert_eq!(m.key_up(1_400), Cmd::None);
+        assert_eq!(m.take_note(), Some(Note::Refused));
+        // A gesture that is accepted forgets the press before it.
+        m.pass(2_000, false);
+        assert_eq!(m.key_down(3_000), Cmd::StartRecording);
+        assert_eq!(m.key_up(3_500), Cmd::StopAndInsert);
+        assert_eq!(m.take_note(), None);
     }
 }

@@ -33,7 +33,9 @@ export function place(box: DOMRect, tip: { width: number; height: number }, view
   rail?: number, covered: (at: Edges) => number = () => 0): { x: number; y: number } {
   const inside = (value: number, size: number, room: number) => Math.max(EDGE, Math.min(value, room - size - EDGE));
   const y = inside(box.top + (box.height - tip.height) / 2, tip.height, view.height);
-  if (rail !== undefined && rail + GAP + tip.width + EDGE <= view.width) return { x: rail + GAP, y };
+  // The button that folds the sidebar stands past its edge when there is no room inside.
+  const beside = rail === undefined ? undefined : Math.max(rail, box.right) + GAP;
+  if (beside !== undefined && beside + tip.width + EDGE <= view.width) return { x: beside, y };
   // On something wide the text stays near the pointer.
   const middle = box.width > tip.width * 1.5 ? Math.max(box.left + tip.width / 2, Math.min(pointerX, box.right - tip.width / 2)) : box.left + box.width / 2;
   const below = box.bottom + GAP, above = box.top - GAP - tip.height;
@@ -195,7 +197,8 @@ export function wireHover(): void {
     const node = event.target as HTMLElement;
     if (!byKeyboard || !node.matches(":focus-visible")) return;
     const marked = node.matches(MARKED) ? node : node.closest<HTMLElement>("label:is(" + MARKED + ")");
-    if (marked) show(marked); else hide();
+    // A line on Home begins its scene when the keyboard reaches it. The text would lie over it, and the sentence there says more.
+    if (marked && !marked.closest(".feature-list")) show(marked); else hide();
   });
   on("focusout", () => { if (byKeyboard) hide(); });
   document.documentElement.addEventListener("pointerleave", hide);

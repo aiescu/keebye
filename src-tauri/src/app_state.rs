@@ -52,6 +52,8 @@ mod maintenance;
 mod models;
 mod pane;
 pub(crate) mod speech_menu;
+#[cfg(test)]
+mod upgrade_tests;
 mod utterance;
 #[cfg(target_os = "windows")]
 mod windows_microphone;
@@ -156,7 +158,7 @@ struct CulpritPayload {
     culprit: Option<String>,
 }
 
-/// High-level model lifecycle for the persistent pill widget, sent as the
+/// High-level model lifecycle for the pill, sent as the
 /// `model-status` payload and returned by [`model_status`]. Completion and
 /// error events use the same identifier as progress, even after switching
 /// the selected engine or losing access to a paid model.
@@ -234,7 +236,7 @@ impl Drop for DownloadGuard {
 /// Mic + accessibility grant snapshot, returned by [`permissions_status`].
 #[derive(Clone, Serialize)]
 pub struct PermissionsStatus {
-    microphone: bool,
+    pub(crate) microphone: bool,
     accessibility: bool,
 }
 
@@ -351,7 +353,9 @@ fn check_mac_capture_grants(
     }
     gate.suspend();
     if !grants.accessibility {
-        anyhow::bail!("Accessibility permission was revoked — reopen System Settings");
+        anyhow::bail!(
+            "Accessibility permission was revoked. Allow Keebye again in System Settings."
+        );
     }
     anyhow::bail!("Allow microphone access for Keebye in System Settings.");
 }
@@ -398,7 +402,7 @@ impl AppRecorder {
         #[cfg(not(target_os = "macos"))]
         anyhow::ensure!(
             ax_trusted(),
-            "Accessibility permission was revoked — reopen System Settings"
+            "Accessibility permission was revoked. Allow Keebye again in System Settings."
         );
         #[cfg(target_os = "windows")]
         if !windows_microphone::available() {
@@ -627,8 +631,7 @@ impl AppStt {
     #[cfg(not(target_os = "macos"))]
     fn transcribe_native(&mut self, _samples: &[i16]) -> anyhow::Result<String> {
         Err(anyhow::anyhow!(
-            "Native speech is macOS-only for now — Windows Speech support is coming. \
-             Pick a Parakeet option for now."
+            "Apple Speech needs macOS. Choose Parakeet in Settings → Speech."
         ))
     }
 }
@@ -1192,7 +1195,7 @@ impl Dispatcher for AppDispatcher {
         }
         let s = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         if !s.factory_target {
-            return Err("Factory is off. Nothing was sent.".into());
+            return Err("The draft shortcut is off. Nothing was sent.".into());
         }
         let destination = s.factory_destination;
         let translated = source.translated;
@@ -1264,7 +1267,7 @@ impl Answerer for AppAnswerer {
     ) -> Result<String, String> {
         match plan_injection(&focus::focus_info(), text) {
             InjectPlan::Skip => {
-                return Err("Nothing heard — the question is still waiting".to_string())
+                return Err("Nothing heard. The question is still waiting.".to_string())
             }
             InjectPlan::Refuse { reason } => return Err(format!("Not answered: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
@@ -1540,6 +1543,11 @@ impl AppState {
         self.history.clone()
     }
 
+    /// Why it did not, in the words of the History window.
+    pub(crate) fn history_problem(&self) -> Option<String> {
+        self.history_problem.clone()
+    }
+
     /// The history database, or why it could not be opened. An isolated debug
     /// session has neither.
     fn saved_history(&self) -> Result<Option<&Db>, String> {
@@ -1666,7 +1674,7 @@ impl AppState {
             }
         }
     }
-    fn current_settings(&self) -> Settings {
+    pub(crate) fn current_settings(&self) -> Settings {
         lock_settings(&self.settings)
     }
 
@@ -1681,13 +1689,6 @@ impl AppState {
         }
         let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         settings.factory_target && settings.factory_destination == destination
-    }
-
-    pub(crate) fn voice_tasks_on(&self) -> bool {
-        self.settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .factory_target
     }
 
     /// The most a voice task may do without a second confirmation.
@@ -1901,8 +1902,9 @@ pub fn set_settings(
         let prepare = should_prepare_model(&old, &guard, caps);
         (old, prepare)
     };
+    // The switch means only the second shortcut. Running tasks go on.
     if old.factory_target && !new.factory_target {
-        crate::assistant::reset(&app);
+        crate::assistant::forget_drafts(&app);
     }
     if old.agents_can_ask != new.agents_can_ask {
         state.ask.sync(new.agents_can_ask);
@@ -2380,7 +2382,7 @@ fn speech_engine(
     }
     if settings.translate_to_english && !kind.is_canary() {
         return Err(
-            "English translation needs Pro. Turn off Translate into English in Settings → Speech.",
+            "English translation needs Pro. Check your plan in Account, or turn off Translate into English in Settings → Speech.",
         );
     }
     if kind.is_canary() {
@@ -2695,7 +2697,7 @@ fn cleanup_request_owner(
     expected_session: Option<u64>,
     expected_engine: Option<&str>,
 ) -> Result<u64, &'static str> {
-    let owner = current.ok_or("Local AI cleanup requires Pro.")?;
+    let owner = current.ok_or("Local AI polish requires Pro.")?;
     match (expected_session, expected_engine) {
         (None, None) => Ok(owner),
         (Some(session), Some(engine))
@@ -2972,17 +2974,17 @@ impl HistoryProblem {
         match self {
             Self::KeyMissing => format!(
                 "Your saved history is locked, and its key is no longer in {store}. \
-                 Nothing was deleted, but new dictations are not being saved. \
+                 Nothing was deleted, but new dictations and chats are not being saved. \
                  If you can restore the key from a backup, do that and restart Keebye. {start_over}"
             ),
             Self::KeyUnavailable => format!(
                 "Keebye could not get the key to your saved history from {store}. \
-                 Nothing was deleted, but new dictations are not being saved. \
+                 Nothing was deleted, but new dictations and chats are not being saved. \
                  Restart Keebye, and allow access if you are asked."
             ),
             Self::CannotOpen => format!(
                 "Keebye could not open your saved history. \
-                 Nothing was deleted, but new dictations are not being saved. \
+                 Nothing was deleted, but new dictations and chats are not being saved. \
                  Restart Keebye to try again. {start_over}"
             ),
         }
@@ -3433,6 +3435,7 @@ fn try_spawn_tap(
     let armed_auth = Arc::clone(auth_ok);
     let admission = Arc::clone(admission);
     let armed_admission = Arc::clone(&admission);
+    let note_admission = Arc::clone(&admission);
     // Whether the hotkey should be *captured* at all. The tap consults this
     // between gestures and passes the key through to the focused app when it is
     // closed, so a disabled or unentitled Keebye never sits on the user's key —
@@ -3455,6 +3458,9 @@ fn try_spawn_tap(
         if let Some(state) = capture_app.try_state::<AppState>() {
             state.expire_hotkey_capture();
         }
+        if crate::first_run::lesson_claims(active) {
+            return true;
+        }
         let open = if cfg!(target_os = "windows") {
             armed_admission.gesture_claimed(active)
         } else {
@@ -3464,6 +3470,10 @@ fn try_spawn_tap(
             || (armed_dictation.load(Ordering::Relaxed) && armed_auth.load(Ordering::Relaxed)))
     };
     let on_cmd = move |cmd, held: Modifiers| {
+        // A press that setup only wants to see never becomes a recording.
+        if crate::first_run::lesson_took(&gate_app, cmd) {
+            return true;
+        }
         // Master gate (tray "Enable Dictation") plus the sign-in/entitlement
         // gate (signed in, composed in auth.rs). Re-checked
         // here because a flag can flip between the tap's arm check and this
@@ -3511,13 +3521,18 @@ fn try_spawn_tap(
     // What the tap noticed besides commands goes to the gate, which the
     // recorder reads when the recording ends: a hotkey used as a modifier
     // makes a recording that gave nothing say nothing, and the press that
-    // ends a tap recording marks where its key click begins.
+    // ends a tap recording marks where its key click begins. A refused press
+    // goes to the pill, which knows why, unless Settings asked for that key.
     let note_app = app.clone();
     let on_note = move |note| {
         if let Some(state) = note_app.try_state::<AppState>() {
             match note {
                 Note::Chord => state.mic_gate.chord(),
                 Note::StopPress => state.mic_gate.stop_pressed(audio::clock_ms()),
+                Note::Refused if note_admission.gesture_claimed(false) => {
+                    let _ = note_app.emit_to(crate::windows::PILL, "press-refused", ());
+                }
+                Note::Refused => {}
             }
         }
     };
@@ -3857,7 +3872,7 @@ mod premerge_state_tests {
             HistoryProblem::CannotOpen,
         ] {
             let message = problem.message(&folder.join("keebye.db"));
-            assert!(message.contains("new dictations are not being saved"));
+            assert!(message.contains("new dictations and chats are not being saved"));
             assert!(message.contains("Nothing was deleted"));
             assert!(message.contains("estart Keebye"));
             // A new history cannot be started while the key cannot be read.
@@ -5057,7 +5072,7 @@ fn validate_premium_change(
         && new.polish_mode == POLISH_MODE_LOCAL_LLM
         && !caps.local_llm
     {
-        return Err("Local LLM polish requires Pro.".into());
+        return Err("Local AI polish requires Pro.".into());
     }
     Ok(())
 }

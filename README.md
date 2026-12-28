@@ -41,11 +41,11 @@
   <img alt="Any app with a text field" src="https://img.shields.io/badge/%2B%20any%20app%20with%20a%20text%20field-555555">
 </p>
 
-![Keebye presentation: terminal mode turns spoken commands into real syntax, then setup in a minute with languages, hotkey and on-device models](docs/readme/presentation.gif)
+![Home in Keebye: the dictation key, the speech model that runs on this computer, what else you can do, and the dictations of today](docs/readme/home.png)
 
 ## Watch the 2-minute demo
 
-A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by voice.
+A walkthrough of setup, the dashboard, local AI polish and starting an agent by voice. It was recorded with an earlier version, so some pages look different today.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=M7VKhFTTMXw">
@@ -53,20 +53,38 @@ A walkthrough of setup, the dashboard, local AI cleanup and starting an agent by
   </a>
 </p>
 
+## One agent to talk to
+
+![A chat with Kee: a question about two sign-in flows, the answer with a table, and the field for the next message](docs/readme/kee.png)
+
+**Kee** answers in a chat, not in a terminal. Say or write what should get done: a question, a letter, a comparison, or work on the files of a folder. Kee only looks until you allow it to change files. It works through the Claude Code or Codex you already have, with your own account. The [guide to Kee](docs/kee.md) has the details.
+
+## Several agents in one window
+
+![The Factory with four terminals: one agent needs an answer, one is finished, one works and one waits for its limit](docs/readme/factory.png)
+
+The **Factory** opens on Kee and holds up to nine terminals side by side: Claude Code, Codex or a plain shell, each in its own project. The list at the left says who needs you, who is ready and who still works. Speak to the terminal you clicked, or send one prompt to several.
+
+- **Long runs.** At a usage limit Keebye can wait for the reset and let the agent go on. **Work until** ends a run after a number of hours or prompts, and runs your own check, such as `npm test`, after each round.
+- **Notices.** A small card at the bottom of the screen says when an agent needs you or is ready.
+- **After a restart.** Keebye still knows which agents were open. Each one waits until you press **Continue**.
+
+The [guide to terminals](docs/terminals.md) covers all of this. Kee and the terminals need Pro.
+
 ## Send a draft or start a task
 
-**Factory** adds a second shortcut. Choose a destination in Keebye. Ordinary dictation still types at your cursor.
+A second shortcut takes your words somewhere else, while the ordinary key still types at your cursor.
 
-| Draft in ChatGPT or Claude | Start a coding task with your installed agent |
-| --- | --- |
-| ![Factory with ChatGPT selected and a draft ready to paste](docs/readme/factory.png) | ![Reviewing a spoken task, project, access and optional second pass](docs/readme/agent.png) |
-| Focus the chat’s message box. Review the pasted draft and press Send yourself. A failed handoff keeps the draft available for retry. | Choose a local project, check permissions and press **Start task**. An optional second pass reviews the work in the same session. |
+- **Drafts.** Choose ChatGPT or Claude under **Drafts**. Keebye pastes what you said into the message box of the desktop app. Review it and press Send yourself. A draft that could not be pasted stays in Keebye for another try.
+- **Tasks in the background.** Speak or type what should get done. Check the project, the agent and the access, then press **Start task**. An optional second pass reviews the work in the same session.
 
-With the Factory preset, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. [Terminals](docs/terminals.md) covers several agents side by side and autonomous mode. The screenshots use sample data.
+![Checking a task before it starts: its text, project, agent, access and an optional review](docs/readme/agent.png)
+
+With the right-side keys, hold **Right Option** then **Right Command** on Mac, or **Right Shift** then **Right Ctrl** on Windows. The [shortcut guide](docs/voice-tasks.md) covers hands-free use, CLI permissions and recovery. The screenshots use sample data.
 
 | Terminal mode on Mac | Supported editors and agents |
 | --- | --- |
-| ![Spoken words become a command to review before pressing Enter](docs/readme/terminal-mode-small.gif) | ![Terminal applications and coding agents](docs/readme/works-with.gif) |
+| ![Spoken words become a command to review before pressing Enter](docs/readme/terminal-mode-small.gif) | ![The terminals and coding agents that terminal mode knows](docs/readme/works-with.png) |
 
 ## What it does
 
@@ -76,7 +94,7 @@ With the Factory preset, hold **Right Option** then **Right Command** on Mac, or
 - **Give a coding agent instructions.** Dictate directly into its terminal, start an approved task with Claude Code or Codex, or [answer an agent’s questions by voice](docs/ask-by-voice.md).
 - **Translate into English.** Choose the language you speak in Canary. Switch between a translation and a transcript from the menu bar or Windows tray.
 - **Your vocabulary.** In Home or History, choose **Correct** on a recent dictation. Preview every match, copy the corrected text once or save the spelling to Dictionary. The original entry stays intact.
-- **A choice of local models.** In **Settings → Speech**, choose between three Parakeet builds on Free, or two Canary builds as well on Pro. The December 2026 versions install separately. You can switch back at any time. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
+- **A choice of local models.** In **Settings → Speech**, choose between three Parakeet builds on Free, or two Canary builds as well on Pro. The two versions from December 2026 install separately. You can switch back at any time. [Compare recognition on English, Romanian and technical speech](docs/dictation-quality.md).
 - **Keep an encrypted local history.** Review up to 30 days of dictation text. You can turn off saving in Settings.
 
 See the [terminal and agent compatibility notes](docs/compatibility.md) for platform differences.
@@ -89,7 +107,7 @@ If you’re switching tools, start with the terms you dictate most often. Try th
 | --- | --- |
 | [Wispr Flow’s dictionary and corrections](https://docs.wisprflow.ai/articles/4052411709-Teach-Flow-your-words-with-the-dictionary) | Select **Correct** in a recent dictation. Save an unusual spelling after checking its preview. |
 | [Superwhisper’s vocabulary and replacements](https://superwhisper.com/docs/get-started/interface-vocabulary) or [OpenWhispr’s dictionary and snippets](https://docs.openwhispr.com/guides/custom-dictionary) | Add the words you say and the exact replacement you want in **Dictionary**. Use a snippet for a longer passage. |
-| [Handy’s local Parakeet models](https://github.com/cjpais/Handy) | Compare Standard and December on your own recordings, then try dictating a task with its project and permissions visible. |
+| [Handy’s local Parakeet models](https://github.com/cjpais/Handy) | Compare **Parakeet Standard** and **Parakeet · Dec 2026** on your own recordings, then try dictating a task with its project and permissions visible. |
 
 [Recognition tests](docs/dictation-quality.md) compare specific speech models on shared audio. A desktop app may apply further corrections or formatting.
 
@@ -100,7 +118,9 @@ Download from [keebye.com](https://keebye.com/#download) or [Releases](https://g
 - **Mac:** Apple Silicon, macOS 13.4 or later (`.dmg`).
 - **Windows** runs on 64-bit Windows 10 and 11 (`.exe` or `.msi`). See [Windows setup](docs/WINDOWS.md) for input methods, permission checks and terminal limitations.
 
-Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choose your key, download a model and try your first dictation in setup. This README describes the source branch. Check the installed version for available features.
+Check your system before you install. Keebye does not open on a Mac with an Intel processor, on macOS 13.3 or older, or on 32-bit Windows.
+
+Open Keebye, sign in and choose your languages. Allow the microphone and grant Accessibility on Mac. The speech model downloads meanwhile. Try your key and a first dictation in setup, then dictate into an app of your own. This README describes the source branch. Check the installed version for available features.
 
 ## Free and Pro
 
@@ -110,10 +130,11 @@ Open Keebye, sign in, allow the microphone and grant Accessibility on Mac. Choos
 | Custom dictionary, snippets, encrypted history | Yes | Yes |
 | Paste reviewed drafts in ChatGPT or Claude | Yes | Yes |
 | Canary engine: 25 European languages, translation to English | | Yes |
-| Local AI cleanup | | Yes |
+| Local AI polish | | Yes |
 | Terminal mode and voice commands (on Windows, in terminals you open in Keebye) | | Yes |
 | Answer questions from coding agents by voice | | Yes |
 | Start coding agents by voice (beta) | | Yes |
+| Kee, the agent you talk to in a chat (beta) | | Yes |
 | Up to nine terminals side by side, with autonomous mode (beta) | | Yes |
 
 Sign in to use Free. The desktop app checks your Keebye plan for Pro features. [See plans and pricing](https://keebye.com/#pricing).
@@ -125,8 +146,8 @@ On public read speech, the three local models produced the following word error 
 | Model | English · 1,089 recordings | Romanian · 387 recordings |
 | --- | ---: | ---: |
 | Parakeet Standard | 2.54% | 20.88% |
-| Parakeet December | 2.33% | 13.40% |
-| Canary with the spoken language selected | 2.69% | 9.23% |
+| Parakeet · Dec 2026 | 2.33% | 13.40% |
+| Canary Multilingual with the spoken language selected | 2.69% | 9.23% |
 
 The [full results](docs/dictation-quality.md) include technical dictation, quiet speech and the effect of text cleanup. Read speech and spontaneous prompts differ. Check the words you care about before choosing a model.
 
@@ -141,7 +162,7 @@ The default Parakeet engine processes audio locally. While the microphone is act
 <details>
 <summary><b>Does it work offline?</b></summary>
 
-Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection.
+Yes, with a downloaded local model and a valid sign-in session. The session renews itself while you are online and lasts about a week without a connection. Pro features also need your plan checked online at least every seven days, or sooner when the plan ends. **Account** shows the date that comes first.
 </details>
 
 <details>
@@ -171,7 +192,7 @@ The default model runs on the CPU and needs about 671 MB of disk. See [model dow
 <details>
 <summary><b>Why do I need to sign in?</b></summary>
 
-The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager, and no dictation text or audio is sent with it.
+The account holds your plan. The session is stored in the macOS Keychain or Windows Credential Manager together with your plan, its price and its next date. No dictation text or audio is sent with it. **Account** shows what you have and until when, what you dictated in the last 30 days and what is saved on this computer. **Manage plan** opens your billing page on the website.
 </details>
 
 ## Build from source

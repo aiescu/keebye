@@ -18,3 +18,9 @@ test.each(pages)("the hover texts in %s are short and plain", (_file, html) => {
     expect(own.title, tag).toBeUndefined();
   }
 });
+
+test("a button or link that opens or changes something says so before the click", () => {
+  const html = pages.map(([, text]) => text).join("") + readFileSync("src/custom-hotkey.ts", "utf8");
+  for (const id of ["rerun-setup", "custom-hotkey-save", "terms", "privacy"])
+    expect(attributes(html.match(new RegExp(`<[^<>]* id="${id}"[^<>]*>`))![0])["data-hover"], id).toBeTruthy();
+});

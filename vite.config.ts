@@ -8,7 +8,7 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
 
   // Multi-page build: the pill overlay (src-tauri/src/overlay.rs) loads
-  // `pill.html`; the tray/onboarding open `settings.html` / `onboarding.html`.
+  // `pill.html`, the notices beside it `notice.html`; the tray/onboarding open `settings.html` / `onboarding.html`.
   // There is no default/index window — Keebye is tray-only at launch, so we do
   // not build a scaffold entry page.
   build: {
@@ -19,6 +19,7 @@ export default defineConfig(async () => ({
     rollupOptions: {
       input: {
         pill: fileURLToPath(new URL("./pill.html", import.meta.url)),
+        notice: fileURLToPath(new URL("./notice.html", import.meta.url)),
         settings: fileURLToPath(new URL("./settings.html", import.meta.url)),
         onboarding: fileURLToPath(new URL("./onboarding.html", import.meta.url)),
         history: fileURLToPath(new URL("./history.html", import.meta.url)),

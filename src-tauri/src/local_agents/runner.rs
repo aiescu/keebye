@@ -1,6 +1,7 @@
 //! One supervisor owns a job until its requested turns settle. No prompt is
 //! written until the process is registered for cancellation and access is
 //! rechecked. Only the supervisor can publish a final result.
+use super::exchange::{End, IO_FAILED, STOPPED};
 use super::{
     activity_for, command, event_for,
     process::{Cancellation, Process},
@@ -14,19 +15,18 @@ use keebye_core::task_limit::{
     explain, next_round, resume_prompt, stays_awake, Limit, Next, Watch,
 };
 use serde_json::Value;
-use std::io::{BufReader, Write};
-use std::sync::{atomic::Ordering, mpsc, Arc};
+use std::sync::{atomic::Ordering, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const STOPPED: &str = "The task was stopped before the agent could continue.";
-const IO_FAILED: &str = "Keebye couldn't read the agent's response.";
 const REVIEW_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// How often a wait looks at the clock. A computer that slept through the
 /// reset goes on this soon after it wakes.
 const WAIT_STEP: Duration = Duration::from_secs(5);
 const REPAIR_LIMIT: u8 = 2;
+pub(super) const CHECK_DUE: &str =
+    "Waiting until Keebye has checked your account. Connect to the internet.";
 const REVIEW_EXPIRED: &str = "The extra review reached its ten-minute limit.";
 
 enum Turn<'a> {
@@ -88,11 +88,21 @@ impl Outcome {
     }
 }
 
+/// Whether the account behind a task may still work with agents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Permit {
+    Open,
+    /// The same person. Their login or their Pro has to be checked first.
+    Paused,
+    /// For this reason nothing more may start.
+    Closed(&'static str),
+}
+
 pub struct Context {
     pub scope: Scope,
-    pub permitted: Box<dyn Fn() -> bool + Send + Sync>,
+    pub permit: Box<dyn Fn() -> Permit + Send + Sync>,
     pub changed: Box<dyn Fn() + Send + Sync>,
-    pub alert: fn(String),
+    pub alert: Box<dyn Fn(String) + Send + Sync>,
     /// Seconds since 1970.
     pub now: Box<dyn Fn() -> i64 + Send + Sync>,
     /// Sleep for this long, or until the thread is unparked.
@@ -163,10 +173,44 @@ impl Ticket {
     fn check(&self) -> Result<(), String> {
         // Both callbacks can call into Tauri and read the store. Invoke
         // them outside the store lock, even on error and cancellation paths.
-        if !(self.context.permitted)() || self.with_run(|r| !r.cancelled) != Some(true) {
+        if let Permit::Closed(why) = (self.context.permit)() {
+            return Err(why.into());
+        }
+        if self.with_run(|r| !r.cancelled) != Some(true) {
             return Err(STOPPED.into());
         }
         Ok(())
+    }
+
+    /// Waits until the account has been checked, if that is due. The computer
+    /// may have slept or been offline for longer than the login lasts.
+    fn until_open(&self) -> Result<(), String> {
+        self.check()?;
+        if (self.context.permit)() == Permit::Open {
+            return Ok(());
+        }
+        (self.context.keep_awake)(false);
+        self.say(CHECK_DUE, Some(Cancellation::waiting()));
+        while (self.context.permit)() == Permit::Paused {
+            self.check()?;
+            (self.context.pause)(WAIT_STEP);
+        }
+        self.check()?;
+        (self.context.keep_awake)(true);
+        self.say("Going on with the task…", None);
+        Ok(())
+    }
+
+    fn say(&self, line: &str, child: Option<Cancellation>) {
+        self.with_run(|run| {
+            if !run.cancelled {
+                run.child = child;
+                run.job.summary = Some(line.into());
+                run.info(line);
+                touch(&mut run.job);
+            }
+        });
+        (self.context.changed)();
     }
 
     /// One review may follow the user's initial request. Only an explicit
@@ -357,7 +401,7 @@ impl Ticket {
     }
 
     fn turn(&self, turn: Turn<'_>, mut evidence: Evidence) -> Result<Outcome, Halt> {
-        self.check()?;
+        self.until_open()?;
         let (agent, project, autonomy, expected, allow_repair, cmd) = self
             .with_run(|r| {
                 (
@@ -447,16 +491,16 @@ impl Ticket {
         evidence.incomplete |= end.incomplete;
         let session = transcript.session(expected.as_deref());
         let reason = if end.finished {
-            match transcript.outcome(expected.as_deref(), end.failure, evidence) {
+            match transcript.outcome(expected.as_deref(), end.printed.hint(), evidence) {
                 Ok(outcome) => return Ok(outcome),
                 Err(reason) => reason,
             }
         } else {
-            end.failure.into()
+            end.printed.hint().into()
         };
         // Only now that the turn has failed can a limit be the cause.
         let (now, offset) = clock();
-        let Some(limit) = watch.limit(&end.complaint, now, offset) else {
+        let Some(limit) = watch.limit(end.printed.last_line(), now, offset) else {
             return Err(reason.into());
         };
         self.with_run(|run| run.session = session);
@@ -534,129 +578,22 @@ impl Ticket {
             alert
         });
         (self.context.changed)();
-        if let Some(line) = alert
-            .flatten()
-            .filter(|_| VOICE_ALERTS.load(Ordering::SeqCst) && (self.context.permitted)())
-        {
+        if let Some(line) = alert.flatten().filter(|_| {
+            VOICE_ALERTS.load(Ordering::SeqCst) && (self.context.permit)() == Permit::Open
+        }) {
             (self.context.alert)(line);
         }
     }
 }
 
-/// How the program ended once it had nothing more to say.
-#[derive(Debug)]
-struct End {
-    /// It read its input and left without an error.
-    finished: bool,
-    /// Part of its output was lost.
-    incomplete: bool,
-    /// What to tell the person if the turn failed.
-    failure: &'static str,
-    /// The last line of its standard error, only to look for a usage limit.
-    complaint: String,
-}
-
-/// Keep the group leader unreaped until every pipe has closed. A helper can
-/// inherit any one of them after the CLI exits. Only the supervisor may update
-/// a job, so a reader that outlives cancellation cannot publish a late result.
+/// One exchange with the agent, within the time that the turn has.
 fn exchange(
     process: Process,
     turn: &Turn<'_>,
     input: impl FnOnce() -> Result<String, String>,
-    mut observe: impl FnMut(&[u8]) -> Result<(), Halt>,
+    observe: impl FnMut(&[u8]) -> Result<(), Halt>,
 ) -> Result<End, Halt> {
-    enum Pipe {
-        Line(Vec<u8>),
-        End(std::io::Result<bool>),
-        Written(bool),
-        Diagnostics(&'static str, String),
-    }
-
-    let budget = turn
-        .remaining()?
-        .map(|left| process.limit(left))
-        .transpose()
-        .map_err(|_| IO_FAILED)?;
-    let (mut stdin, stdout, stderr) = process.pipes().ok_or(IO_FAILED)?;
-    // Backpressure keeps a chatty agent from buffering unbounded output.
-    let (input_tx, rx) = mpsc::sync_channel(1);
-    let diagnostics = input_tx.clone();
-    thread::Builder::new()
-        .name("keebye-agent-err".into())
-        .spawn(move || {
-            let (hint, complaint) = command::failure_hint(stderr);
-            let _ = diagnostics.send(Pipe::Diagnostics(hint, complaint));
-        })
-        .map_err(|_| IO_FAILED)?;
-    let output = input_tx.clone();
-    thread::Builder::new()
-        .name("keebye-agent-out".into())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut incomplete = false;
-            loop {
-                let mut line = Vec::new();
-                match command::next_event(&mut reader, &mut line, &mut incomplete) {
-                    Ok(true) => {
-                        if output.send(Pipe::Line(line)).is_err() {
-                            break;
-                        }
-                    }
-                    end => {
-                        let _ = output.send(Pipe::End(end.map(|_| incomplete)));
-                        break;
-                    }
-                }
-            }
-        })
-        .map_err(|_| IO_FAILED)?;
-    let input = input()?;
-    turn.remaining()?;
-    thread::Builder::new()
-        .name("keebye-agent-in".into())
-        .spawn(move || {
-            let written = stdin.write_all(input.as_bytes()).is_ok();
-            drop(stdin);
-            let _ = input_tx.send(Pipe::Written(written));
-        })
-        .map_err(|_| IO_FAILED)?;
-
-    let mut written = false;
-    let mut failure = None;
-    let mut incomplete = None;
-    loop {
-        // A pipe may even escape the process group. Never join a blocked
-        // reader or writer on the cancellation or deadline path.
-        let interval = Duration::from_millis(100);
-        let stopped = process.stopped();
-        let wait = turn.remaining()?.unwrap_or(interval).min(interval);
-        if stopped {
-            return Err(STOPPED.into());
-        }
-        match rx.recv_timeout(wait) {
-            Ok(Pipe::Line(line)) => observe(&line)?,
-            Ok(Pipe::End(result)) => incomplete = Some(result.map_err(|_| IO_FAILED)?),
-            Ok(Pipe::Diagnostics(hint, complaint)) => failure = Some((hint, complaint)),
-            Ok(Pipe::Written(ok)) => written = ok,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let status = process.wait().map_err(|_| IO_FAILED)?;
-    if budget.is_some_and(|budget| budget.expired()) {
-        return Err(REVIEW_EXPIRED.into());
-    }
-    turn.remaining()?;
-    if process.stopped() {
-        return Err(STOPPED.into());
-    }
-    let (failure, complaint) = failure.ok_or(IO_FAILED)?;
-    Ok(End {
-        finished: status.success() && written,
-        incomplete: incomplete.ok_or(IO_FAILED)?,
-        failure,
-        complaint,
-    })
+    super::exchange::exchange(process, || turn.remaining(), input, observe)
 }
 
 struct Outcome {

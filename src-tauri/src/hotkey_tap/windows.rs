@@ -167,7 +167,7 @@ impl HookState {
             return;
         }
         if !(self.on_cmd)(cmd, held) && cmd == Cmd::StartRecording {
-            self.machine.escape();
+            self.machine.refuse();
         }
     }
 
@@ -245,6 +245,9 @@ impl HookState {
                         accepted
                     },
                 );
+                if custom.take_refused() {
+                    (self.on_note)(Note::Refused);
+                }
                 if is_down && self.held == Held::Up {
                     // The chord machine hands a refused start to the app in
                     // front, which would run its own shortcut for it. Keep it.
@@ -285,6 +288,12 @@ impl HookState {
                 // system-wide. Only checked between gestures — an in-flight
                 // gesture must run to completion.
                 if !self.machine.is_active() && !(self.armed)(false) {
+                    // The hook sees no mouse, so a long Ctrl-click counts too.
+                    if let Some(modifiers) = held_modifiers(self.target_vk, held) {
+                        let now = self.now_ms();
+                        self.machine
+                            .pass(now, modifiers != HeldModifiers::default());
+                    }
                     return false;
                 }
                 let Some(modifiers) = held_modifiers(self.target_vk, held) else {
@@ -308,11 +317,14 @@ impl HookState {
             if is_up {
                 // A pass-through AltGr press (or a key held before the hook
                 // started) owns its release, including during a tap recording.
+                let now = self.now_ms();
                 if std::mem::replace(&mut self.held, Held::Up) != Held::Owned {
+                    self.machine.passed_up(now);
+                    self.tell();
                     return false;
                 }
-                let now = self.now_ms();
                 let cmd = self.machine.key_up(now);
+                self.tell();
                 self.emit(cmd, HeldModifiers::default());
                 // Windows has the key down if it stopped waiting for an answer,
                 // or if the press began in front of an elevated window, where
@@ -1140,6 +1152,30 @@ mod tests {
         assert!(press(&mut hook, WM_KEYUP, &[]));
         assert!(!hook.machine.is_active());
         assert_eq!(hook.timer.id, 0);
+    }
+
+    #[test]
+    fn a_press_that_cannot_start_is_told_unless_another_key_joined_it() {
+        let letter = KBDLLHOOKSTRUCT {
+            vkCode: 0x43,
+            ..Default::default()
+        };
+        for switched_off in [true, false] {
+            for joined in [true, false] {
+                let (mut hook, _) = harness(HotKey::Fn);
+                let (tx, notes) = mpsc::channel();
+                hook.on_note = Box::new(move |note| tx.send(note).unwrap());
+                hook.armed = Box::new(move |_| !switched_off);
+                hook.on_cmd = Box::new(|_, _| false);
+                press(&mut hook, WM_KEYDOWN, &[]);
+                if joined {
+                    assert!(!hook.process_key(WM_KEYDOWN, &letter, |_| false));
+                }
+                press(&mut hook, WM_KEYUP, &[]);
+                let told = notes.try_iter().collect::<Vec<_>>();
+                assert_eq!(told, [Note::Refused][usize::from(joined)..]);
+            }
+        }
     }
 
     #[test]

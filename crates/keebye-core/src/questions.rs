@@ -37,6 +37,53 @@ pub fn asks_for_input(text: &str) -> bool {
         .any(|i| asks(&words, i))
 }
 
+/// Most characters of a question that is shown on its own.
+const SHOWN_CHARS: usize = 200;
+/// Further up than this in an answer, a question is not the open one.
+const NEAR_THE_END: usize = 600;
+
+/// The last question in `text`, on one line and without its Markdown. `None`
+/// when it asks in other words, as in "Please confirm".
+pub fn last_question(text: &str) -> Option<String> {
+    let skip = text.chars().count().saturating_sub(NEAR_THE_END);
+    let near: String = text.chars().skip(skip).collect();
+    let line = near.lines().rev().find_map(|line| {
+        // A mark inside a word or an address ends no question.
+        let ends = |at: usize| {
+            line[at + 1..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric())
+        };
+        let end = line
+            .rmatch_indices('?')
+            .map(|(at, _)| at)
+            .find(|at| ends(*at))?;
+        let asked = &line[..end];
+        let start = [". ", "! ", "? ", ": "]
+            .iter()
+            .filter_map(|mark| asked.rfind(mark).map(|at| at + mark.len()))
+            .max();
+        Some(&line[start.unwrap_or(0)..=end])
+    })?;
+    let plain = line.replace(['*', '`'], "");
+    let plain: String = plain
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    let first = words
+        .iter()
+        .position(|word| word.contains(char::is_alphabetic))?;
+    let marked = words
+        .first()
+        .is_some_and(|word| marks_list(word) || word.starts_with('#'));
+    let line = words[if marked { first } else { 0 }..].join(" ");
+    let long = line.chars().count() > SHOWN_CHARS;
+    let cut = || line.chars().take(SHOWN_CHARS - 1).chain(['…']).collect();
+    Some(if long { cut() } else { line })
+}
+
 /// `text` with "…" in place of its code and of each thing it quotes.
 fn own_words(text: &str) -> String {
     let parts: Vec<&str> = text.split("```").collect();
@@ -373,6 +420,34 @@ const OWN_NEEDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_question_stands_on_its_own() {
+        for (text, question) in [
+            (
+                "Done. Should I run the tests?",
+                Some("Should I run the tests?"),
+            ),
+            (
+                "Two ways: **Keep `old.rs`, or delete it?**\n\n- keep\n- delete",
+                Some("Keep old.rs, or delete it?"),
+            ),
+            (
+                "What changed?\nThe login.\n\n2. Which branch\tshould I use?",
+                Some("Which branch should I use?"),
+            ),
+            ("See example.com/a?b=1 first. Ship it?", Some("Ship it?")),
+            ("Please confirm the plan.", None),
+            ("???", None),
+            ("", None),
+        ] {
+            assert_eq!(last_question(text).as_deref(), question, "{text}");
+        }
+        let old = format!("Which one?\n{}", "It is done. ".repeat(60));
+        assert_eq!(last_question(&old), None);
+        let long = last_question(&format!("Should I {}now?", "really ".repeat(60))).unwrap();
+        assert_eq!((long.chars().count(), long.ends_with('…')), (200, true));
+    }
 
     #[test]
     fn permission_requests_and_questions_with_signoffs_wait_for_the_user() {

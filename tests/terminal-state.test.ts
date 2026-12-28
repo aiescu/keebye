@@ -1,20 +1,16 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
-import { Activity, NO_PLAN, clock, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, summary, type Phase, type Terminal } from "../src/terminal-state";
+import { besides, gridFor, layoutChoices, neighbour, roomFor, visibleRange } from "../src/terminal-layout";
+import { NO_PLAN, clock, draftWords, handover, logWords, plainTitle, planHint, planWords, refusal, statusLabel, STATUS_HINT, statusOf, stopWords, unsettled, type Draft, type Phase, type Terminal } from "../src/terminal-state";
+import type { RunState } from "../src/room-state";
 
 const now = new Date(2026, 11, 22, 23, 30).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const terminal = (phase: Phase = { state: "off" }, more: Partial<Terminal> = {}): Terminal => ({
   id: "a", agent: "claude", title: "", project: "/work/app", projectName: "app", access: "ask", running: true, exitCode: null,
-  plan: NO_PLAN, phase, repeats: 0, prompt: null, log: [], ...more,
+  plan: NO_PLAN, phase, repeats: 0, prompt: null, draft: null, log: [],
+  limits: null, endsAt: null, result: null, checking: false, problem: null, ...more,
 });
-const label = (t: Terminal, activity = new Activity()) => statusLabel(t, statusOf(t, activity, now), now);
-/** An agent that printed every 100 ms for a while, until `quiet` ms ago. */
-const worked = (quiet: number, length = 3000) => {
-  const activity = new Activity();
-  for (let t = now - quiet - length; t <= now - quiet; t += 100) activity.output(t);
-  return activity;
-};
+const label = (t: Terminal, state?: RunState) => statusLabel(t, statusOf(t, state), now);
 
 beforeEach(() => {
   const real = Intl.DateTimeFormat;
@@ -41,7 +37,9 @@ test("the page on screen always holds the focused pane and is full", () => {
 });
 
 test("a small window shows no more panes than one can read", () => {
-  expect([roomFor(1280, 800), roomFor(1280, 520), roomFor(900, 600), roomFor(719, 800), roomFor(460, 420), roomFor(900, 370)]).toEqual([9, 6, 4, 1, 1, 2]);
+  // A window of these sizes, with the list beside the panes.
+  const fits = (width: number, height: number) => roomFor(width - besides(width), height);
+  expect([fits(1280, 800), fits(1280, 520), fits(900, 600), fits(899, 600), fits(680, 800), fits(460, 420), fits(900, 370)]).toEqual([9, 6, 4, 4, 1, 1, 2]);
 });
 
 test("only layouts that hide something are offered", () => {
@@ -62,54 +60,35 @@ test("arrows find the pane beside the current one and stop at the edge", () => {
   expect(neighbour([], 0, "left")).toBe(0);
 });
 
-test("steady output is work, and silence after it is a finished task", () => {
-  expect(worked(100).at(now)).toBe("working");
-  expect(worked(5000).at(now)).toBe("finished");
-  expect(new Activity().at(now)).toBe("ready");
-});
-
-test("a single redraw and the echo of typing are not work", () => {
-  expect(worked(100, 300).at(now)).toBe("ready");
-  const typing = new Activity();
-  for (let t = now - 6000; t < now; t += 200) { typing.typed(t); typing.output(t + 20); }
-  expect(typing.at(now)).toBe("ready");
-});
-
-test("typing into a finished terminal takes the word away", () => {
-  const activity = worked(5000);
-  activity.typed(now);
-  expect(activity.at(now + 10)).toBe("ready");
-});
-
-test("the chip follows the app first and the output second", () => {
-  expect(label(terminal(), worked(100))).toBe("Working");
-  expect(label(terminal(), worked(9000))).toBe("Finished");
-  expect(label(terminal({ state: "needsYou" }), worked(100))).toBe("Needs you");
-  expect(label(terminal({ state: "stopped", reason: "tooManyLimits" }), worked(9000))).toBe("Stopped");
-  expect(label(terminal({ state: "stopped", reason: "tooManyLimits" }), worked(100))).toBe("Working");
-  expect(label(terminal({ state: "stopped", reason: "repeatsDone" }), worked(9000))).toBe("Finished");
-  expect(label(terminal({ state: "needsYou" }, { running: false, exitCode: 1 }))).toBe("Ended");
+test("the chip says what the app says about the agent, and why Keebye does not go on", () => {
+  expect(label(terminal(), "working")).toBe("Working");
+  expect(label(terminal(), "ready")).toBe("Finished");
+  expect(label(terminal(), "resting")).toBe("Resting");
+  expect(label(terminal(), "needs_you")).toBe("Needs you");
+  // It may work again although autonomous mode has given up.
+  const gaveUp = terminal({ state: "stopped", reason: "tooManyLimits" });
+  expect(label(gaveUp, "needs_you")).toBe("Stopped");
+  expect(label(gaveUp, "working")).toBe("Working");
+  // It did what it was asked to. A question after that is a question.
+  for (const reason of ["repeatsDone", "timeUp", "roundsDone"] as const) {
+    expect(label(terminal({ state: "stopped", reason }), "ready")).toBe("Finished");
+    expect(label(terminal({ state: "stopped", reason }), "needs_you")).toBe("Needs you");
+  }
+  expect(label(terminal({ state: "needsYou" }, { running: false, exitCode: 1 }), "needs_you")).toBe("Ended");
+  // Nothing is claimed before the app has said something.
+  expect(label(terminal())).toBe("");
 });
 
 test("a waiting chip names the time, and the day once it is not tonight", () => {
-  expect(plain(label(terminal({ state: "waiting", until: at(23, 3, 45) / 1000 })))).toBe("Waiting until 3:45 AM");
-  expect(plain(label(terminal({ state: "waiting", until: at(24, 9) / 1000 })))).toBe("Waiting until Thu 9:00 AM");
-  expect(label(terminal({ state: "waiting", until: null }))).toBe("Waiting for the reset");
+  expect(plain(label(terminal({ state: "waiting", until: at(23, 3, 45) / 1000 }), "waiting"))).toBe("Waiting until 3:45 AM");
+  expect(plain(label(terminal({ state: "waiting", until: at(24, 9) / 1000 }), "waiting"))).toBe("Waiting until Thu 9:00 AM");
+  expect(label(terminal({ state: "waiting", until: null }), "waiting")).toBe("Waiting for the reset");
   expect(plain(clock(at(21, 9), now))).toBe("Mon 9:00 AM");
 });
 
 test("a shell has a chip only once it has ended", () => {
-  expect(label(terminal({ state: "off" }, { agent: "shell" }), worked(100))).toBe("");
+  expect(label(terminal({ state: "off" }, { agent: "shell" }), "resting")).toBe("");
   expect(label(terminal({ state: "off" }, { agent: "shell", running: false }))).toBe("Ended");
-});
-
-test("the summary counts what is going on", () => {
-  expect(summary(["working", "working", "working", "needs"])).toBe("3 working");
-  expect(summary(["working", "waiting", "finished", "ready"])).toBe("1 working, 1 waiting, 1 finished");
-  expect(summary(["ready"])).toBe("1 terminal");
-  expect(summary(["ready", "ended"])).toBe("2 terminals");
-  expect(summary(["needs"])).toBe("");
-  expect(summary([])).toBe("");
 });
 
 test("autonomous mode is described by what it will do", () => {
@@ -123,25 +102,38 @@ test("autonomous mode is described by what it will do", () => {
   expect(planHint({ keepGoing: true, repeat }, 2)).toBe("Autonomous mode is on: continues after a usage limit, sends the prompt again (2 of 3).");
 });
 
+test("a prompt that did not arrive has words for each way it can stand", () => {
+  const draft = (state: Draft["state"], id = 1): Draft => ({ id, state, text: "secret plan" });
+  expect(unsettled(draft("unsent"))).toBe(true);
+  expect(unsettled(draft("uncertain"))).toBe(true);
+  for (const other of [draft("waiting", 0), draft("queued", 0), null]) expect(unsettled(other)).toBe(false);
+  const words = (["waiting", "queued", "unsent", "uncertain"] as const).map(state => draftWords(draft(state), true));
+  // Nobody can see whether an agent has read it, so nothing says so, and the draft is not read aloud.
+  for (const { title, text } of words) expect(title + text).not.toMatch(/secret|received|understood|!/);
+  expect(words[2].title).toBe("Prompt not sent");
+  expect(words[3].title).toBe("Not sure the prompt arrived");
+  expect(words[3].text).toContain("Look at the terminal first");
+  expect(draftWords(draft("unsent"), false).text).toContain("Start the terminal again");
+  for (const { title } of words) expect(title.length).toBeLessThanOrEqual(90);
+});
+
 test("every entry of the record has a sentence", () => {
-  for (const what of ["limit", "continued", "repeated", "needsYou", "finished", "stopped"] as const) {
+  for (const what of ["resumed", "limit", "continued", "repeated", "notSent", "uncertain", "needsYou", "finished", "checkPassed", "checkFailed", "repair", "timeUp", "stopped"] as const) {
     expect(logWords({ at: now, what, until: null }, now), what).toMatch(/^[A-Z].*\.$/);
   }
   expect(plain(logWords({ at: now, what: "limit", until: at(23, 3, 45) / 1000 }, now))).toBe("Reached the usage limit. It resets at 3:45 AM.");
 });
 
-test("a finished agent that draws its screen again is still finished", () => {
-  const activity = new Activity(true);
-  activity.output(now);
-  activity.output(now + 300);
-  expect(activity.at(now + 400)).toBe("finished");
-  for (let i = 0; i < 5; i++) activity.output(now + 1000 + i * 500);
-  expect(activity.at(now + 3200)).toBe("working");
-});
-
 test("every hover text is short enough to read in passing", () => {
   const repeat = { prompt: "x", times: 50 };
   for (const text of [...Object.values(STATUS_HINT), planHint(NO_PLAN), planHint({ keepGoing: true, repeat }, 49), planHint({ keepGoing: false, repeat })]) expect(text.length, text).toBeLessThanOrEqual(90);
+});
+
+test("finished is what the agent says, checked is what the person's own check says", () => {
+  expect(label(terminal(), "ready")).toBe("Finished");
+  expect(label(terminal(undefined, { result: "checked" }), "ready")).toBe("Checked");
+  // While the check runs the agent is silent, and still nothing is done yet.
+  expect(label(terminal(undefined, { result: "finished", checking: true }), "working")).toBe("Checking");
 });
 
 test("a hand-over keeps the prompt and says where to look first", () => {
@@ -151,6 +143,10 @@ test("a hand-over keeps the prompt and says where to look first", () => {
 
 test("a stop names its reason only when something went wrong", () => {
   expect(stopWords({ state: "stopped", reason: "accountProblem" })).toContain("spending limit");
+  expect(stopWords({ state: "stopped", reason: "notSent" })).toContain("could not send");
+  expect(stopWords({ state: "stopped", reason: "timeUp" })).toContain("hours");
+  expect(stopWords({ state: "stopped", reason: "roundsDone" })).toContain("as many prompts as you allowed");
+  expect(stopWords({ state: "stopped", reason: "checkFailed" })).toContain("three times");
   expect(stopWords({ state: "stopped", reason: "repeatsDone" })).toBe("");
   expect(stopWords({ state: "watching" })).toBe("");
 });
@@ -158,6 +154,10 @@ test("a stop names its reason only when something went wrong", () => {
 test("a title loses the mark that turns in front of it", () => {
   for (const mark of ["✳ ", "⠐ ", "* ", ""]) expect(plainTitle(mark + "Fix the login test")).toBe("Fix the login test");
   expect(plainTitle("~/work/app")).toBe("~/work/app");
+  // Many shells put the account and the computer in front.
+  expect(plainTitle("sam@studio.local:~/work/app")).toBe("~/work/app");
+  expect(plainTitle("sam@studio: ~/work/app")).toBe("~/work/app");
+  expect(plainTitle("Mail to sam@example.com: draft")).toBe("Mail to sam@example.com: draft");
   expect(plainTitle("Änderungen prüfen")).toBe("Änderungen prüfen");
 });
 

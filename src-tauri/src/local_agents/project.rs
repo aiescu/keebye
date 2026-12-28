@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub(super) mod local;
 
 #[cfg(target_os = "macos")]
-fn local_volume(dir: &Path) -> bool {
+pub(super) fn local_volume(dir: &Path) -> bool {
     use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
     let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
@@ -40,6 +40,8 @@ pub(super) const DISTRUSTED: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Repository {
     pub dir: PathBuf,
+    /// It is the root of a checkout. Only a chat works anywhere else.
+    pub git: bool,
     canonical: PathBuf,
     // Both the chosen folder and its .git entry identify the checkout.
     // A linked worktree's file can also be retargeted in place.
@@ -55,11 +57,21 @@ impl Repository {
         self.dir == other.dir || self.canonical == other.canonical
     }
 
+    /// The very folder, whether or not it has the same Git, or any.
+    pub fn same_folder(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        let same = self.identity[0] == other.identity[0];
+        #[cfg(windows)]
+        let same = self.created[0] == other.created[0];
+        same && self.dir == other.dir && self.canonical == other.canonical
+    }
+
     #[cfg(test)]
     pub fn fixture(dir: PathBuf) -> Self {
         Self {
             canonical: dir.clone(),
             dir,
+            git: true,
             git_pointer: None,
             #[cfg(unix)]
             identity: [(0, 0); 2],
@@ -70,6 +82,11 @@ impl Repository {
 
     /// This inexpensive snapshot needs no child processes for the project list.
     pub fn snapshot(path: &Path) -> Option<Self> {
+        Self::look(path).filter(|found| found.git)
+    }
+
+    /// The same for a chat, which needs no Git in its folder.
+    pub fn look(path: &Path) -> Option<Self> {
         if !path.is_absolute()
             || path.parent().is_none()
             || path.components().any(|c| c == Component::ParentDir)
@@ -77,15 +94,19 @@ impl Repository {
             return None;
         }
         #[cfg(windows)]
-        if !local::directory(path) || !local::directory_or_file(&path.join(".git")) {
+        if !local::directory(path) || !local::local_or_deleted(&path.join(".git")) {
             return None;
         }
         let metadata = path.symlink_metadata().ok()?;
-        let marker = path.join(".git").symlink_metadata().ok()?;
-        // A linked worktree uses a regular .git file.
-        if !metadata.is_dir() || !(marker.is_dir() || marker.is_file()) {
+        if !metadata.is_dir() {
             return None;
         }
+        let marker = match path.join(".git").symlink_metadata() {
+            // A linked worktree uses a regular .git file.
+            Ok(marker) if marker.is_dir() || marker.is_file() => Some(marker),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return None,
+        };
         let canonical = path.canonicalize().ok()?;
         let home = dirs::home_dir()?;
         #[cfg(windows)]
@@ -96,7 +117,7 @@ impl Repository {
         if home.starts_with(&canonical) || canonical.parent().is_none() {
             return None;
         }
-        let git_pointer = if marker.is_file() {
+        let git_pointer = if marker.as_ref().is_some_and(|marker| marker.is_file()) {
             let mut contents = Vec::new();
             std::fs::File::open(path.join(".git"))
                 .ok()?
@@ -112,6 +133,7 @@ impl Repository {
         };
         Some(Self {
             dir: path.to_owned(),
+            git: marker.is_some(),
             canonical,
             git_pointer,
             #[cfg(unix)]
@@ -119,13 +141,16 @@ impl Repository {
                 use std::os::unix::fs::MetadataExt;
                 [
                     (metadata.dev(), metadata.ino()),
-                    (marker.dev(), marker.ino()),
+                    marker.map_or((0, 0), |marker| (marker.dev(), marker.ino())),
                 ]
             },
             #[cfg(windows)]
             created: {
                 use std::os::windows::fs::MetadataExt;
-                [metadata.creation_time(), marker.creation_time()]
+                [
+                    metadata.creation_time(),
+                    marker.map_or(0, |marker| marker.creation_time()),
+                ]
             },
         })
     }
@@ -139,8 +164,11 @@ impl Repository {
         if !local_volume(&self.dir) {
             return Err("Choose a local Git checkout.".into());
         }
-        if Self::snapshot(&self.dir).as_ref() != Some(self) {
+        if Self::look(&self.dir).as_ref() != Some(self) {
             return Err(CHANGED.into());
+        }
+        if !self.git {
+            return Ok(());
         }
         let root = git_root(git, &self.dir)?;
         if root.canonicalize().ok().as_ref() != Some(&self.canonical) {

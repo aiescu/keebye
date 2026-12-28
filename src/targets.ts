@@ -5,8 +5,6 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface SupportedTargets { terminals: string[]; agents: string[] }
 
-/** The agents Factory runs tasks on, in the order they are offered. */
-export const FACTORY_AGENTS = ["claude", "codex"] as const;
 export const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 
 /** "Claude Code" for "claude"; a backend's own wording passes through. */

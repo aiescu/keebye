@@ -1,16 +1,17 @@
-// "Quit Keebye" while a terminal or a coding task works: the question before that ends it.
+// "Quit Keebye" while a terminal, a coding task or a chat works: the question before that ends it.
 
 import { calls, type AtWork } from "./terminal-calls";
 import { el, showDialog, wireDialog, write } from "./terminal-dom";
 
-export function quitText({ working, waiting, tasks }: AtWork): string {
+export function quitText({ working, waiting, tasks, chats = 0 }: AtWork): string {
   const parts: string[] = [];
   const count = (n: number) => n + (parts.length ? "" : n === 1 ? " terminal" : " terminals");
   if (working) parts.push(count(working) + (working === 1 ? " is" : " are") + " still running");
   if (waiting) parts.push(count(waiting) + (waiting === 1 ? " waits for its" : " wait for their") + " usage limit");
   if (tasks) parts.push(tasks + (tasks === 1 ? " coding task is" : " coding tasks are") + " not finished");
+  if (chats) parts.push(chats + (chats === 1 ? " chat is" : " chats are") + " not finished");
   const last = parts.pop()!;
-  return (parts.length ? parts.join(", ") + " and " : "") + last + ". Quitting ends " + (working + waiting + tasks === 1 ? "it." : "them.");
+  return (parts.length ? parts.join(", ") + " and " : "") + last + ". Quitting ends " + (working + waiting + tasks + chats === 1 ? "it." : "them.");
 }
 
 /** Returns what shows the question, if one is open. */

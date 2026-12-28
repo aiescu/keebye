@@ -5,3 +5,7 @@
 The clip is the full original reading converted to 16-bit PCM, 16 kHz mono and renamed. It is a test input only. It is separate from the synthetic English reading and the locally generated speech in `stt_eval`.
 
 The test checks a few words, Romanian diacritics, and that toggling English translation changes the result. It cannot evaluate general listening accuracy on its own.
+
+# A profile of Keebye 0.2.0
+
+`0.2.0` holds the settings file and the history of that version, with made-up entries. `src-tauri/src/app_state/upgrade_tests.rs` checks that this version still opens them.

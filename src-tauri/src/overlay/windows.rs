@@ -8,21 +8,21 @@
 
 use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
 
-use super::{bottom_center, PILL_HEIGHT, PILL_WIDTH};
+use super::Floating;
 
-/// Create the pill window during setup and leave it present but visually empty.
-pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let (x, y) = bottom_center(app);
-
-    let window = WebviewWindowBuilder::new(app, "pill", WebviewUrl::App("pill.html".into()))
+/// Create a window and leave it present but visually empty.
+pub(crate) fn float(app: &AppHandle, floating: &Floating) -> tauri::Result<()> {
+    let ((x, y), (width, height)) = (floating.position, floating.size);
+    let url = WebviewUrl::App(floating.url.into());
+    let window = WebviewWindowBuilder::new(app, floating.label, url)
         .title("Keebye")
-        .inner_size(PILL_WIDTH, PILL_HEIGHT)
+        .inner_size(width, height)
         .position(x, y)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
         .skip_taskbar(true)
-        // WS_EX_NOACTIVATE: the pill can never take focus from the dictation target.
+        // WS_EX_NOACTIVATE: it can never take focus from the dictation target.
         .focusable(false)
         .shadow(false)
         .resizable(false)

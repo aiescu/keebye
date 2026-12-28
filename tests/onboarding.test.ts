@@ -59,7 +59,10 @@ beforeEach(() => {
   perms = { microphone: false, accessibility: false };
   ipc.close.mockResolvedValue(undefined);
   ipc.listen.mockImplementation(async (name: string, callback: (event: { payload: unknown }) => void) => {
-    events[name] = callback; return () => {};
+    // Like the app: everyone who listens hears of it.
+    const others = events[name];
+    events[name] = others ? event => { others(event); callback(event); } : callback;
+    return () => {};
   });
   ipc.invoke.mockImplementation(async (command: string, args?: { new?: Settings }) => {
     calls.push(command);
@@ -88,36 +91,57 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+/** Where a step is saved. The numbers outlive a version, so they stay fixed. */
+const STEP = { languages: 0, microphone: 1, typing: 2, shortcut: 3, setup: 4, download: 5, try: 6, done: 7 };
+async function bootAt(step: keyof typeof STEP) {
+  backend.onboarding_step = STEP[step];
+  await boot();
+}
+
+/** Allow both, and leave the pages that asked for them. */
 async function grantAndContinue() {
   perms = { microphone: true, accessibility: true };
   vi.advanceTimersByTime(1600); await settle();
   await clickNext();
+  if (visibleStep() === "typing") await clickNext();
 }
 
 describe("step navigation", () => {
-  it("starts on permissions with eight progress dots and no Back", async () => {
+  it("starts on the languages with six progress dots and no Back", async () => {
     await boot();
-    expect(visibleStep()).toBe("permissions");
-    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(8);
+    expect(visibleStep()).toBe("languages");
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(6);
     expect($("#ob-dots li:nth-child(1)").getAttribute("aria-current")).toBe("step");
+    expect($("#ob-back").hidden).toBe(true);
+    // No permission is needed to answer the first question.
+    expect(next().disabled).toBe(false);
+    await clickNext();
+    expect(visibleStep()).toBe("microphone");
+  });
+
+  it("explains each permission beside its button", async () => {
+    await bootAt("microphone");
     expect($("#perm-cloud").hidden).toBe(true);
     expect($("#perm-mic-btn").getAttribute("aria-describedby")).toBe("perm-mic-info");
-    expect($("#perm-mic-info").textContent).toContain("before you press the key");
+    expect($("#perm-mic-info").textContent).toBe("Keebye listens while you dictate.");
+    perms.microphone = true;
+    vi.advanceTimersByTime(1600); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("typing");
     expect($("#perm-ax-btn").getAttribute("aria-describedby")).toBe("perm-ax-info");
-    expect($("#perm-ax-info").textContent).toMatch(/type where your cursor is/);
-    expect($("#ob-back").hidden).toBe(true);
+    expect($("#perm-ax-info").textContent).toBe("macOS wants your permission for this.");
   });
 
   it("says why setup starts again when the saved settings could not be read", async () => {
     const problem = "Keebye could not read your settings, so it is starting with new ones.";
     overrides.settings_problem = () => problem;
     await boot();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("languages");
     expect($("#settings-problem").hidden).toBe(false);
     expect($("#settings-problem").textContent).toBe(problem);
-    // It stays while permissions are checked and granted.
-    $("#perm-mic-btn").click(); await settle();
-    vi.advanceTimersByTime(1600); await settle();
+    // It is still there after a look at the next step.
+    await clickNext();
+    $("#ob-back").click(); await settle();
     expect($("#settings-problem").textContent).toBe(problem);
   });
 
@@ -132,44 +156,65 @@ describe("step navigation", () => {
     expect($("#settings-problem").hidden).toBe(true);
   });
 
-  it("keeps Continue disabled and ignores Escape until both permissions are granted", async () => {
-    await boot();
-    expect(next().disabled).toBe(true);
+  it.each([["microphone", "microphone", "typing"], ["typing", "accessibility", "shortcut"]] as const)("lets the user pass %s by and never on Escape", async (page, grant, following) => {
+    perms = { microphone: true, accessibility: true, [grant]: false };
+    await bootAt(page);
+    // The page asks for one thing, so going on without it stays quiet.
+    expect(next().textContent).toBe("Skip for now");
+    expect(next().classList.contains("primary")).toBe(false);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-    next().click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    await settle();
+    expect(visibleStep()).toBe(page);
+    await clickNext();
+    expect(visibleStep()).toBe(following);
+    // It can be found again.
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe(page);
+    perms = { microphone: true, accessibility: true };
+    vi.advanceTimersByTime(1600); await settle();
+    expect(next().textContent).toBe("Continue");
+    expect(next().classList.contains("primary")).toBe(true);
   });
 
-  it("turns each Enable button into an Enabled pill", async () => {
-    await boot();
-    $<HTMLButtonElement>("#perm-mic-btn").click(); await settle();
-    expect($("#perm-mic-btn").hidden).toBe(true);
-    expect($("#perm-mic-ok").hidden).toBe(false);
-    expect(next().disabled).toBe(true);
+  it("does not take the keyboard away from Skip for now while it keeps checking", async () => {
+    await bootAt("microphone");
+    next().focus();
+    vi.advanceTimersByTime(3200); await settle();
+    expect(document.activeElement).toBe(next());
   });
 
-  it("moves keyboard focus to the next requested permission and then Continue", async () => {
-    await boot();
+  it("asks for one permission at a time, and moves the keyboard on to Continue", async () => {
+    await bootAt("microphone");
     $("#perm-mic-btn").focus();
     $("#perm-mic-btn").click(); await settle();
-    expect(document.activeElement).toBe($("#perm-ax-btn"));
-    $("#perm-ax-btn").click(); await settle();
+    expect($("#perm-mic-btn").hidden).toBe(true);
+    expect($("#perm-mic-ok").hidden).toBe(false);
     expect(document.activeElement).toBe(next());
+    await clickNext();
+    expect(visibleStep()).toBe("typing");
+    expect($("#perm-ax-btn").textContent).toBe("Open System Settings");
+    expect(next().textContent).toBe("Skip for now");
+    $("#perm-ax-btn").focus();
+    $("#perm-ax-btn").click(); await settle();
+    expect($("#perm-ax-ok").hidden).toBe(false);
+    expect(document.activeElement).toBe(next());
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
   });
 
   it("explains the current step, keeps illustrative words decorative and resets the scrolling stage", async () => {
     await boot();
     expect($("#ob-sky").getAttribute("aria-hidden")).toBe("true");
-    expect($("#ob-progress").textContent).toMatch(/Permissions.*1 of 8/);
+    expect($("#ob-progress").textContent).toMatch(/Languages.*1 of 6/);
     $("#ob-stage").scrollTop = 265;
-    await grantAndContinue();
-    expect($("#ob-progress").textContent).toMatch(/Languages.*2 of 8/);
+    await clickNext();
+    expect($("#ob-progress").textContent).toMatch(/Microphone.*2 of 6/);
     expect($("#ob-stage").scrollTop).toBe(0);
-    expect(document.activeElement).toBe($("#t-languages"));
+    expect(document.activeElement).toBe($("#t-microphone"));
     $("#ob-stage").scrollTop = 89;
     $("#ob-back").click();
     expect($("#ob-stage").scrollTop).toBe(0);
-    expect(document.activeElement).toBe($("#t-permissions"));
+    expect(document.activeElement).toBe($("#t-languages"));
   });
 
   it("provides an accessible scroll shortcut only for clipped content", async () => {
@@ -196,13 +241,11 @@ describe("step navigation", () => {
     expect(stage.classList.contains("is-scrolled")).toBe(false);
   });
 
-  it("personalizes only the decorative example from saved choices, keeping free text private", async () => {
+  it("shows the example in the user's language once a key is chosen, keeping free text private", async () => {
     perms = { microphone: true, accessibility: true };
-    backend.onboarding_step = 2;
-    backend.languages = ["ro"];
-    await boot();
-    $('#use-list input[value="agents"]').click();
-    $<HTMLInputElement>("#use-other").value = "private project 204";
+    Object.assign(backend, { languages: ["ro"], use_cases: ["agents", "other:private project 204"] });
+    await bootAt("typing");
+    expect($("#ob-sky").textContent).not.toContain("testele");
     await clickNext();
     expect($("#ob-said-text").textContent).toBe("rulează testele");
     expect($("#ob-typed-text").textContent).toBe("Rulează testele.");
@@ -211,33 +254,35 @@ describe("step navigation", () => {
     expect($("#ob-sky").textContent).not.toContain("testele");
   });
 
-  it.each(["silent", "error"])("explains a %s Accessibility request and lets the user retry", async mode => {
+  it.each(["silent", "error"])("explains a %s request for typing and lets the user retry", async mode => {
     perms.microphone = true;
     overrides.request_accessibility = () => { if (mode === "error") throw Error("Unavailable"); };
-    await boot();
+    await bootAt("typing");
     const button = $("#perm-ax-btn");
     button.click();
     button.click();
     await settle();
     expect(calls.filter(c => c === "request_accessibility")).toHaveLength(1);
-    expect($("#ob-note").textContent).toContain("Privacy & Security → Accessibility");
-    expect(next().disabled).toBe(true);
+    // The page itself shows the way. Only a page that did not open needs words.
+    expect($("#ob-note").textContent).toBe(mode === "error" ? "Open System Settings, then Privacy & Security, then Accessibility." : "");
+    expect($("#perm-ax-info").textContent).toBe("Waiting for your choice in System Settings.");
+    expect(next().textContent).toBe("Skip for now");
     delete overrides.request_accessibility;
     button.click(); await settle();
     expect(button.hidden).toBe(true);
-    expect($("#ob-note").textContent).not.toContain("Accessibility");
-    expect(next().disabled).toBe(false);
+    expect($("#ob-note").textContent).toBe("");
+    expect(next().textContent).toBe("Continue");
   });
 
   it("goes forward and back, moving the current dot", async () => {
     await boot();
-    await grantAndContinue();
-    expect(visibleStep()).toBe("languages");
+    await clickNext();
+    expect(visibleStep()).toBe("microphone");
     expect($("#ob-dots li:nth-child(2)").getAttribute("aria-current")).toBe("step");
     expect($("#ob-dots li:nth-child(1)").dataset.state).toBe("done");
     expect($("#ob-back").hidden).toBe(false);
     $<HTMLButtonElement>("#ob-back").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("languages");
   });
 
   it("slides forward on Continue and back on Back, with the title split into rising words", async () => {
@@ -246,7 +291,7 @@ describe("step navigation", () => {
     const title = $("#t-languages");
     expect(title.textContent).toBe("Which languages do you speak?");
     expect(title.querySelectorAll(".w")).toHaveLength(5);
-    await grantAndContinue();
+    await clickNext();
     expect($(".ob-stage").dataset.dir).toBe("forward");
     $<HTMLButtonElement>("#ob-back").click(); await settle();
     expect($(".ob-stage").dataset.dir).toBe("back");
@@ -254,7 +299,7 @@ describe("step navigation", () => {
 
   it("saves the step it moves to", async () => {
     await boot();
-    await grantAndContinue();
+    await clickNext();
     expect(writes.at(-1)?.onboarding_step).toBe(1);
     expect(localStorage.getItem("keebye.onboarding_step")).toBe("1");
   });
@@ -269,20 +314,28 @@ describe("resume", () => {
   });
 
   it("falls back to the step kept locally when settings do not carry it", async () => {
-    localStorage.setItem("keebye.onboarding_step", "2"); perms = { microphone: true, accessibility: true };
+    localStorage.setItem("keebye.onboarding_step", "3"); perms = { microphone: true, accessibility: true };
     await boot();
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("shortcut");
   });
 
-  it("returns to permissions when a resumed step finds them missing", async () => {
-    backend.onboarding_step = 4;
-    await boot();
-    expect(visibleStep()).toBe("permissions");
+  it.each([
+    [{ microphone: false, accessibility: false }, "microphone"],
+    [{ microphone: false, accessibility: true }, "microphone"],
+    [{ microphone: true, accessibility: false }, "typing"],
+  ])("returns to the permission a resumed step finds missing: %j", async (missing, page) => {
+    perms = missing;
+    await bootAt("setup");
+    expect(visibleStep()).toBe(page);
+    await grantAndContinue();
+    expect(visibleStep()).toBe("setup");
   });
 
   it("keeps the download step through an Accessibility restart without starting another transfer", async () => {
     backend.onboarding_step = 5;
+    perms.microphone = true;
     await boot();
+    expect(visibleStep()).toBe("typing");
     $<HTMLButtonElement>("#perm-ax-btn").click(); await settle();
     const save = calls.lastIndexOf("set_settings");
     expect(save).toBeGreaterThanOrEqual(0);
@@ -300,10 +353,9 @@ describe("resume", () => {
     backend.languages = ["ro", "en"]; backend.use_cases = ["agents"];
     overrides.permissions_status = () => { throw "interrupted"; };
     await boot();
-    expect(visibleStep()).toBe("permissions");
-    expect(next().disabled).toBe(true);
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Skip for now");
     expect($("#ob-note").textContent).toContain("try again");
-    expect(next().textContent).toBe("Resume setup");
     expect(calls).not.toContain("system_profile");
     delete overrides.permissions_status;
     await grantAndContinue();
@@ -318,43 +370,40 @@ describe("resume", () => {
 });
 
 describe("permissions polling", () => {
+  beforeEach(() => { backend.onboarding_step = STEP.typing; perms.microphone = true; });
   const polls = () => calls.filter(name => name === "permissions_status").length;
 
   it("retries a failed insertion probe instead of showing an enabled badge", async () => {
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => { throw "interrupted"; };
     await boot();
     expect($("#perm-ax-ok").hidden).toBe(true);
     expect($("#ob-note").textContent).toContain("try again");
-    expect(next().disabled).toBe(true);
+    expect(next().textContent).toBe("Skip for now");
     delete overrides.insertion_access;
     vi.advanceTimersByTime(1500); await settle();
-    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Continue");
   });
 
   it("identifies the running Mac build before a user goes to System Settings", async () => {
     overrides["plugin:app|name"] = () => "Keebye Local";
     overrides.request_accessibility = () => {};
     await boot();
-    expect($("#perm-ax-info").textContent).toContain("Keebye Local");
-    expect($("#perm-help").textContent).toContain("Keebye Local");
-    expect($("#perm-help").textContent).toContain("Recently Requested");
+    expect($("#typing-way").textContent).toContain("Keebye Local");
     expect(calls).not.toContain("request_accessibility");
     $("#perm-ax-btn").click(); await settle();
-    expect($("#ob-note").textContent).toContain("Keebye Local");
-    expect(next().disabled).toBe(true);
+    expect(next().textContent).toBe("Skip for now");
   });
 
   it("keeps a completed account on a single repair page and returns directly to Home", async () => {
     backend.onboarding_done = true;
     backend.onboarding_step = 7;
-    perms.microphone = true;
     await boot();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("typing");
     expect($("#ob-progress").textContent).toBe("Restore access");
     expect($("#ob-dots").hidden).toBe(true);
     expect(next().textContent).toBe("Open dashboard");
-    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect($("#ob-back").hidden).toBe(true);
     expect($("#perm-ax-btn").hidden).toBe(false);
     $("#perm-ax-btn").click(); await settle();
     expect($("#perm-ax-ok").hidden).toBe(false);
@@ -367,7 +416,7 @@ describe("permissions polling", () => {
   it("lets a returning user manage settings without granting or pretending to enable dictation", async () => {
     backend.onboarding_done = true;
     backend.onboarding_step = 7;
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => "blocked";
     overrides.open_dashboard = () => { throw Error("not available"); };
     await boot();
@@ -384,56 +433,99 @@ describe("permissions polling", () => {
     expect(writes).toEqual([]);
   });
 
+  it("repairs both permissions of a completed account, one after the other", async () => {
+    backend.onboarding_done = true;
+    backend.onboarding_step = 7;
+    perms.microphone = false;
+    await boot();
+    expect(visibleStep()).toBe("microphone");
+    expect($("#perm-intro").textContent).toContain("Your settings are saved.");
+    // The dashboard stays within reach without any permission.
+    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Open dashboard");
+    $("#perm-mic-btn").click(); await settle();
+    expect(next().textContent).toBe("Continue");
+    await clickNext();
+    expect(visibleStep()).toBe("typing");
+    expect($("#ob-progress").textContent).toBe("Restore access");
+    expect($("#typing-intro").textContent).toContain("Your settings are saved.");
+    $("#perm-ax-btn").click(); await settle();
+    await clickNext();
+    expect(ipc.close).toHaveBeenCalledOnce();
+    expect(writes).toEqual([]);
+  });
+
   it("preserves an explicit setup replay from Settings on a completed account", async () => {
     backend.onboarding_done = true;
     backend.onboarding_step = 0;
+    perms.microphone = false;
     await boot();
     expect($("#ob-dots").hidden).toBe(false);
-    expect(next().disabled).toBe(true);
-    await grantAndContinue();
     expect(visibleStep()).toBe("languages");
+    await clickNext();
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Skip for now");
   });
 
   it("does not mistake listener access for permission to insert text", async () => {
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => "blocked";
     await boot();
-    expect($("#perm-mic-ok").hidden).toBe(false);
     expect($("#perm-ax-ok").hidden).toBe(true);
     expect($("#perm-ax-btn").textContent).toBe("Request typing access");
-    expect($("#perm-ax-info").textContent).toContain("type");
-    expect(next().disabled).toBe(true);
+    expect($("#perm-ax-info").textContent).toBe("Keebye is in the list, but may not type yet.");
+    expect(next().textContent).toBe("Skip for now");
     overrides.insertion_access = () => "granted";
     vi.advanceTimersByTime(1500); await settle();
     expect($("#perm-ax-btn").hidden).toBe(true);
-    expect($("#perm-ax-ok").textContent).toBe("Enabled ✓");
-    expect(next().disabled).toBe(false);
+    expect($("#perm-ax-ok").textContent).toBe("Allowed");
+    expect(next().textContent).toBe("Continue");
   });
 
   it("labels a selected-app grant without requiring control of all apps", async () => {
-    perms.microphone = perms.accessibility = true;
+    perms.accessibility = true;
     overrides.insertion_access = () => "selected";
     await boot();
     expect($("#perm-ax-ok").textContent).toBe("Selected apps");
-    expect(next().disabled).toBe(false);
+    expect($("#perm-ax-info").textContent).toBe("Keebye types only in the apps you chose. You can add more in System Settings.");
+    expect(next().textContent).toBe("Continue");
   });
 
-  it.each(["denied", "blocked"])("explains how to restore a %s microphone and clears the hint on grant", async outcome => {
-    perms.accessibility = true;
+  it.each(["denied", "blocked"])("explains beside the button how to restore a %s microphone, and forgets it on grant", async outcome => {
+    perms = { microphone: false, accessibility: true };
+    backend.onboarding_step = STEP.microphone;
     overrides.request_microphone = () => { if (outcome === "denied") throw "Request denied"; };
+    overrides.open_system_page = () => undefined;
     await boot();
+    expect($("#perm-mic-btn").textContent).toBe("Allow microphone");
     $("#perm-mic-btn").focus();
     $("#perm-mic-btn").click(); await settle();
-    expect(next().disabled).toBe(true);
-    expect($("#ob-note").textContent).toMatch(/System Settings.*Microphone/);
-    vi.advanceTimersByTime(1600); await settle();
-    expect($("#ob-note").textContent).toContain("Microphone");
+    expect(next().textContent).toBe("Skip for now");
+    // macOS shows its question once. Whoever refused it before sees nothing.
+    expect($("#perm-mic-info").textContent).toBe("Choose Allow in the window macOS shows. If there is none, turn on Keebye in System Settings.");
+    expect($("#ob-note").textContent).toBe("");
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect($("#perm-mic-info").textContent).toBe("macOS keeps the microphone closed. Turn on Keebye under Privacy & Security, Microphone. If macOS wants to reopen Keebye, let it. You come back to this page.");
+    expect($("#perm-mic-btn").textContent).toBe("Open System Settings");
+    $("#perm-mic-btn").click(); await settle();
     expect(calls.filter(command => command === "request_microphone")).toHaveLength(1);
+    expect(ipc.invoke).toHaveBeenCalledWith("open_system_page", { page: "microphone" });
     perms.microphone = true;
     window.dispatchEvent(new Event("focus")); await settle();
-    expect($("#ob-note").textContent).toBe("");
-    expect(next().disabled).toBe(false);
+    expect($("#perm-mic-info").textContent).not.toContain("System Settings");
+    expect(next().textContent).toBe("Continue");
     expect(document.activeElement).toBe(next());
+  });
+
+  it("says how to open the microphone page by hand when it does not open", async () => {
+    perms = { microphone: false, accessibility: true };
+    backend.onboarding_step = STEP.microphone;
+    overrides.request_microphone = () => undefined;
+    overrides.open_system_page = () => { throw "Open System Settings, then Privacy & Security, then Microphone."; };
+    await boot();
+    $("#perm-mic-btn").click(); await settle();
+    $("#perm-mic-btn").click(); await settle();
+    expect($("#ob-note").textContent).toBe("Open System Settings, then Privacy & Security, then Microphone.");
   });
 
   it("discards old Enabled badges as soon as review begins and retries a failed check", async () => {
@@ -445,16 +537,17 @@ describe("permissions polling", () => {
     let reject!: () => void;
     overrides.permissions_status = () => new Promise((_resolve, fail) => { reject = () => fail("offline"); });
     $("#try-recover").click();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("microphone");
     expect($("#perm-mic-ok").hidden && $("#perm-ax-ok").hidden).toBe(true);
     reject(); await settle();
-    expect(next().disabled).toBe(true);
+    expect(next().textContent).toBe("Skip for now");
     expect($("#ob-note").textContent).toMatch(/permissions.*(again|retry)/i);
     delete overrides.permissions_status;
     vi.advanceTimersByTime(1600); await settle();
     expect($("#ob-note").textContent).toBe("");
-    expect($("#perm-mic-btn").hidden || $("#perm-ax-ok").hidden).toBe(false);
+    expect($("#perm-mic-btn").hidden).toBe(false);
     $("#perm-mic-btn").click(); await settle();
+    expect(next().textContent).toBe("Return to practice");
     await clickNext();
     expect(visibleStep()).toBe("try");
   });
@@ -468,18 +561,32 @@ describe("permissions polling", () => {
     perms = { microphone: true, accessibility: true };
     window.dispatchEvent(new Event("focus")); await settle();
     reject(); await settle();
-    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Continue");
     expect($("#ob-note").textContent).toBe("");
+  });
+
+  it("goes straight to typing when the review finds only that missing", async () => {
+    perms = { microphone: true, accessibility: true };
+    await bootAt("try");
+    perms.accessibility = false;
+    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
+    $("#try-recover").click(); await settle();
+    expect(visibleStep()).toBe("typing");
+    perms.accessibility = true;
+    vi.advanceTimersByTime(1600); await settle();
+    expect(next().textContent).toBe("Return to practice");
+    await clickNext();
+    expect(visibleStep()).toBe("try");
   });
 
   it("stops checking once both permissions are granted", async () => {
     await boot();
-    perms = { microphone: true, accessibility: true };
+    perms.accessibility = true;
     vi.advanceTimersByTime(1600); await settle();
     const after = polls();
     vi.advanceTimersByTime(15_000); await settle();
     expect(polls()).toBe(after);
-    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Continue");
   });
 
   it("does not check while another step is showing", async () => {
@@ -491,46 +598,224 @@ describe("permissions polling", () => {
   });
 
   it("checks again when the user comes back to a permission that is missing", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.shortcut;
     await boot();
     perms = { microphone: true, accessibility: false };
     const before = polls();
     $("#ob-back").click();
     expect(next().disabled).toBe(true);
     expect($("#perm-ax-ok").hidden).toBe(true);
+    // A press before the answer goes nowhere.
     await clickNext();
-    expect(visibleStep()).toBe("permissions");
-    expect($("#perm-mic-ok").hidden).toBe(false);
+    expect(visibleStep()).toBe("typing");
     expect($("#perm-ax-ok").hidden).toBe(true);
     const after = polls();
     expect(after).toBeGreaterThan(before);
     vi.advanceTimersByTime(1600); await settle();
     expect(polls()).toBeGreaterThan(after);
-    expect(next().disabled).toBe(true);
-    $<HTMLButtonElement>("#ob-next").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(next().textContent).toBe("Skip for now");
   });
 });
 
-describe("languages and use cases", () => {
+describe("typing in other apps", () => {
+  const way = () => [...document.querySelectorAll<HTMLElement>("#typing-way .ob-way:not([hidden]) li")].map(step => step.textContent!.replace(/\s+/g, " ").trim());
+  beforeEach(() => { perms = { microphone: true, accessibility: false }; overrides.request_accessibility = () => undefined; });
+
+  it("shows the way through the page of this macOS, in the words that stand there", async () => {
+    overrides.typing_page = () => "override";
+    await bootAt("typing");
+    expect(way()).toEqual([
+      "Open System Settings at System & App Protection Override.",
+      "Press + below the list and choose Keebye under Recently Requested.",
+      "Pick Override System Protections to dictate in every app. For single apps, pick Choose Apps and set each one to Always.",
+    ]);
+    expect(document.querySelector<HTMLElement>('[data-typing-page="override"] .ob-sys')!.textContent).toContain("Recently Requested");
+    expect(document.querySelector<HTMLElement>('[data-typing-page="accessibility"]')!.hidden).toBe(true);
+  });
+
+  it("shows the switch of an older macOS", async () => {
+    overrides.typing_page = () => "accessibility";
+    await bootAt("typing");
+    expect(way()).toEqual(["Open System Settings at Accessibility.", "Turn on the switch beside Keebye."]);
+    expect(document.querySelector<HTMLElement>('[data-typing-page="override"]')!.hidden).toBe(true);
+  });
+
+  it("says what the access is for, because macOS warns about it", async () => {
+    await bootAt("typing");
+    expect($("#typing-why").textContent).toBe("macOS warns you, because this access is wide. Keebye uses it to notice your key, find the text field and type your words.");
+  });
+
+  it("notices the grant by itself and puts the way aside", async () => {
+    await bootAt("typing");
+    $("#perm-ax-btn").focus();
+    $("#perm-ax-btn").click(); await settle();
+    expect($("#typing-way").hidden).toBe(false);
+    perms.accessibility = true;
+    vi.advanceTimersByTime(1500); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Keebye can type where your cursor is.");
+    expect($("#typing-way").hidden).toBe(true);
+    expect($("#typing-why").hidden).toBe(true);
+    expect(document.activeElement).toBe(next());
+  });
+
+  it("offers one more way when the switch is on and nothing happens", async () => {
+    await bootAt("typing");
+    vi.advanceTimersByTime(30_000); await settle();
+    expect($("#perm-ax-info").textContent).toBe("macOS wants your permission for this.");
+    $("#perm-ax-btn").click(); await settle();
+    vi.advanceTimersByTime(19_500); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Waiting for your choice in System Settings.");
+    vi.advanceTimersByTime(3_000); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Already allowed? Turn Keebye off and on again there, or quit and reopen Keebye. You come back to this page.");
+    perms.accessibility = true;
+    vi.advanceTimersByTime(1500); await settle();
+    expect($("#perm-ax-info").textContent).toBe("Keebye can type where your cursor is.");
+  });
+});
+
+describe("the microphone", () => {
+  type Reading = { name: string | null; level: number; state: string };
+  const hear = (reading: Reading) => events["microphone-check"]({ payload: reading });
+  const info = () => $("#perm-mic-info").textContent;
+  const checks = () => ipc.invoke.mock.calls.filter(([name]) => name === "microphone_check").map(([, args]) => args.on);
+  beforeEach(() => {
+    perms = { microphone: true, accessibility: true };
+    overrides.microphone_check = () => undefined;
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows the selected microphone and says when it hears a voice", async () => {
+    await bootAt("microphone");
+    expect(checks()).toEqual([true]);
+    hear({ name: "Studio Display Microphone", level: 0, state: "connecting" });
+    expect($("#mic-name").textContent).toBe("Studio Display Microphone");
+    expect(info()).toBe("Opening the microphone…");
+    hear({ name: "Studio Display Microphone", level: 0.001, state: "listening" });
+    expect(info()).toBe("Say something, for example good morning.");
+    hear({ name: "Studio Display Microphone", level: 0.05, state: "heard" });
+    expect(info()).toBe("Keebye hears you.");
+    expect($("#perm-mic-ok").textContent).toBe("Works");
+    expect($("#mic-sound").hidden).toBe(true);
+    await clickNext();
+    expect(checks()).toEqual([true, false]);
+  });
+
+  it.each([
+    ["quiet", "Your voice arrives very quietly. Come closer or raise the input level."],
+    ["silent", "No sound arrives. The microphone may be muted, or another one is selected."],
+    ["none", "No microphone is connected. Connect one or choose one in the sound settings."],
+  ])("names one way out for a microphone that is %s, without holding anyone back", async (state, text) => {
+    overrides.open_system_page = () => undefined;
+    await bootAt("microphone");
+    hear({ name: state === "none" ? null : "USB Audio", level: 0, state });
+    expect(info()).toBe(text);
+    expect($("#mic-name").textContent).toBe(state === "none" ? "Microphone" : "USB Audio");
+    expect($("#perm-mic-ok").hidden).toBe(true);
+    expect($("#mic-sound").hidden).toBe(false);
+    $("#mic-sound").click(); await settle();
+    expect(ipc.invoke).toHaveBeenCalledWith("open_system_page", { page: "sound" });
+    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Continue");
+  });
+
+  it("listens again when the user comes back from the sound settings", async () => {
+    await bootAt("microphone");
+    window.dispatchEvent(new Event("blur"));
+    // The app ends the check with the focus. A late reading changes nothing.
+    hear({ name: "USB Audio", level: 0.1, state: "heard" });
+    expect(info()).not.toBe("Keebye hears you.");
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(checks()).toEqual([true, true]);
+  });
+
+  it("does not open a microphone before it is allowed, or on another step", async () => {
+    perms.microphone = false;
+    await bootAt("microphone");
+    expect(checks()).toEqual([]);
+    perms.microphone = true;
+    vi.advanceTimersByTime(1600); await settle();
+    expect(checks()).toEqual([true]);
+    await clickNext();
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(checks()).toEqual([true, false]);
+  });
+
+  it("draws the voice in the line above, and keeps it still for reduced motion", async () => {
+    for (const reduce of [false, true]) {
+      vi.resetModules();
+      events = {};
+      document.documentElement.innerHTML = html;
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("no-preference") ? !reduce : reduce, addEventListener() {}, removeEventListener() {} }));
+      await bootAt("microphone");
+      const last = () => [...document.querySelectorAll("#ob-sky .ob-sound path")].at(-1)!.getAttribute("d");
+      const drawn = last();
+      hear({ name: "USB Audio", level: 0.2, state: "heard" });
+      expect(last() === drawn).toBe(reduce);
+      expect(Number($("#perm-mic").style.getPropertyValue("--level")) > 0.5).toBe(!reduce);
+      await clickNext();
+      expect(last()).toBe(drawn);
+    }
+  });
+
+  it("explains the half second before the key and when the microphone closes", async () => {
+    await bootAt("microphone");
+    expect($("#mic-note").textContent).toContain("half a second before you press the key");
+    expect($("#mic-note").textContent).toContain("orange dot");
+    expect($("#mic-note").textContent).toContain("five minutes");
+  });
+});
+
+describe("languages", () => {
   async function profile(step: number) {
     perms = { microphone: true, accessibility: true };
     backend.onboarding_step = step;
     await boot();
   }
 
+  it("starts a new user with the languages of the computer that it can hear", async () => {
+    overrides.system_languages = () => ["ro-RO", "en-RO", "ja-JP", "en-US"];
+    await boot();
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["ro", "en"]);
+    expect($("#lang-lede").textContent).toContain("your computer");
+    await clickNext();
+    expect(backend.languages).toEqual(["ro", "en"]);
+  });
+
+  it("takes them from the web view where the system does not tell", async () => {
+    vi.spyOn(navigator, "languages", "get").mockReturnValue(["de-DE", "de", "en-US"]);
+    await boot();
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["de", "en"]);
+    vi.restoreAllMocks();
+  });
+
+  it("says so when the computer speaks a language Keebye does not know yet", async () => {
+    overrides.system_languages = () => ["tr-TR"];
+    await boot();
+    expect($("#lang-hint").textContent).toBe("Keebye does not understand Turkish yet.");
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["en"]);
+  });
+
+  it("does not guess over languages that were chosen before", async () => {
+    overrides.system_languages = () => ["de-DE"];
+    backend.languages = ["fr"];
+    await boot();
+    expect([...document.querySelectorAll<HTMLElement>("#lang-picked button")].map(chip => chip.dataset.code)).toEqual(["fr"]);
+    expect($("#lang-lede").textContent).not.toContain("your computer");
+  });
+
   it("persists the accepted default language on a new profile with an empty native list", async () => {
     backend.languages = [];
-    await profile(1);
+    await profile(STEP.languages);
     await clickNext();
     expect(backend.languages).toEqual(["en"]);
-    expect(backend.onboarding_step).toBe(2);
+    expect(backend.onboarding_step).toBe(STEP.microphone);
     expect(writes).toHaveLength(1);
   });
 
   it("leaves a language set elsewhere intact when accepting a previously empty profile", async () => {
     backend.languages = [];
-    await profile(1);
+    await profile(STEP.languages);
     backend.languages = ["ro"];
     await clickNext();
     expect(backend.languages).toEqual(["ro"]);
@@ -538,26 +823,26 @@ describe("languages and use cases", () => {
 
   it("keeps chosen languages visible across searches and leaves translation off until configured", async () => {
     backend.languages = ["en", "ro", "zz"];
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     search.value = "French"; search.dispatchEvent(new Event("input"));
     $('#lang-list input[value="fr"]').click();
     expect($("#lang-picked").textContent).toMatch(/English.*Romanian.*French/);
     $('#lang-picked button[data-code="en"]').click();
     expect($<HTMLInputElement>('#lang-list input[value="en"]').checked).toBe(false);
-    expect($("#lang-hint").textContent).toContain("Canary");
+    expect($("#lang-hint").textContent).toBe("");
     await clickNext();
     expect(backend.languages).toEqual(["ro", "fr", "zz"]);
     expect(backend.translate_to_english).toBe(false);
     expect(backend.stt_language).toBe("en");
-    expect(backend.onboarding_step).toBe(2);
+    expect(backend.onboarding_step).toBe(STEP.microphone);
     expect(writes).toHaveLength(1);
-    expect(localStorage.getItem("keebye.onboarding_step")).toBe("2");
+    expect(localStorage.getItem("keebye.onboarding_step")).toBe("1");
   });
 
   it("keeps chosen order while adding a single search result by keyboard and deduplicating locales", async () => {
     backend.languages = ["ro-RO", "en", "ro", "legacy"];
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     const select = (query: string) => {
       search.value = query;
@@ -577,7 +862,7 @@ describe("languages and use cases", () => {
   });
 
   it("does not submit an ambiguous search or a composition, and reaches a match without a pointer", async () => {
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     const key = (key: string, isComposing = false) => search.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing }));
     search.value = "an"; search.dispatchEvent(new Event("input")); key("Enter");
@@ -595,7 +880,7 @@ describe("languages and use cases", () => {
 
   it("gives selections and search results one tab stop each while keeping the whole grid keyboard accessible", async () => {
     backend.languages = ["en", "ro", "fr"];
-    await profile(1);
+    await profile(STEP.languages);
     const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     const tabStop = (group: string) => [...document.querySelectorAll<HTMLElement>(group + " :is(button,input)")].filter(el => el.tabIndex === 0);
     expect(tabStop("#lang-picked")).toEqual([$('#lang-picked button[data-code="en"]')]);
@@ -616,7 +901,7 @@ describe("languages and use cases", () => {
   });
 
   it("keeps arrow navigation inside filtered languages and returns to the search without losing the query", async () => {
-    await profile(1);
+    await profile(STEP.languages);
     const search = $<HTMLInputElement>("#lang-search");
     search.focus();
     search.value = "an"; search.dispatchEvent(new Event("input"));
@@ -638,7 +923,7 @@ describe("languages and use cases", () => {
 
   it("brings focused language chips and their full checkbox labels into the visible area", async () => {
     backend.languages = ["en", "ro", "fr", "it", "de"];
-    await profile(1);
+    await profile(STEP.languages);
     const chip = $('#lang-picked button[data-code="de"]');
     const option = $<HTMLInputElement>('#lang-list input[value="uk"]');
     const label = option.closest("label")!;
@@ -653,7 +938,7 @@ describe("languages and use cases", () => {
   });
 
   it("saves an explicit edit and the resume step together and allows retry", async () => {
-    await profile(1);
+    await profile(STEP.languages);
     $('#lang-list input[value="ro"]').click();
     let fail!: (e: Error) => void;
     overrides.set_settings = () => new Promise((_res, reject) => { fail = reject; });
@@ -667,61 +952,38 @@ describe("languages and use cases", () => {
     expect($("#ob-note").textContent).toContain("disk full");
     expect(next().disabled).toBe(false);
     expect($<HTMLButtonElement>("#ob-back").disabled).toBe(false);
-    expect(backend.onboarding_step).toBe(1);
+    expect(backend.onboarding_step).toBe(STEP.languages);
     delete overrides.set_settings;
     await clickNext();
     expect(backend.languages).toEqual(["en", "ro"]);
-    expect(backend.onboarding_step).toBe(2);
-    expect(visibleStep()).toBe("use");
-  });
-
-  it("retains a custom use and unshown preferences saved elsewhere when choosing a new use", async () => {
-    backend.use_cases = ["write", "other:Résumé"];
-    await profile(2);
-    expect($<HTMLInputElement>("#use-other").value).toBe("Résumé");
-    $('#use-list input[value="agents"]').click();
-    backend.use_cases.push("legacy-custom");
-    backend.history_enabled = false;
-    await clickNext();
-    expect(backend.use_cases).toEqual(["write", "agents", "other:Résumé", "legacy-custom"]);
-    expect(backend.history_enabled).toBe(false);
-    expect(backend.factory_target).toBe(false);
-    expect(backend.onboarding_step).toBe(3);
-  });
-
-  it("shows a dictionary count on resume without replaying personal spellings", async () => {
-    backend.dictionary = [["dana", "Dana Smith"]];
-    await profile(2);
-    expect($("#spell-count").textContent).toBe("1 saved");
-    expect($<HTMLDetailsElement>("#spell").open).toBe(false);
-    expect(document.body.textContent).not.toContain("Dana Smith");
-    expect(calls).not.toContain("preview_correction");
+    expect(backend.onboarding_step).toBe(STEP.microphone);
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("does not overwrite a newer language setting if the user left it untouched", async () => {
     backend.languages = ["ro"];
-    await profile(1);
+    await profile(STEP.languages);
     backend.languages = ["de"];
     await clickNext();
     expect(backend.languages).toEqual(["de"]);
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("microphone");
   });
 
-  it("offers an explicit way to skip a failed optional profile edit", async () => {
-    await profile(2);
+  it("offers an explicit way to go on when the languages cannot be saved", async () => {
+    await profile(STEP.languages);
     overrides.set_settings = () => { throw "Cannot save"; };
-    $('#use-list input[value="terminal"]').click();
+    $('#lang-list input[value="ro"]').click();
     await clickNext();
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("languages");
     expect($("#ob-discard").hidden).toBe(false);
     $("#ob-discard").click(); await settle();
-    expect(visibleStep()).toBe("shortcut");
+    expect(visibleStep()).toBe("microphone");
     expect($("#ob-discard").hidden).toBe(true);
-    expect(backend.use_cases).toBeUndefined();
+    expect(backend.languages).toBeUndefined();
   });
 
   it("lists English and Romanian first, filters by search and saves ISO codes", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.languages;
     await boot();
     const codes = [...document.querySelectorAll<HTMLInputElement>("#lang-list input")].map(input => input.value);
     expect(codes.slice(0, 2)).toEqual(["en", "ro"]);
@@ -734,11 +996,11 @@ describe("languages and use cases", () => {
     $<HTMLInputElement>('#lang-list input[value="fr"]').click();
     await clickNext();
     expect(writes.some(write => JSON.stringify(write.languages) === '["en","fr"]')).toBe(true);
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("matches languages by their own name", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.languages;
     await boot();
     const search = $<HTMLInputElement>("#lang-search");
     search.value = "romana"; search.dispatchEvent(new Event("input"));
@@ -747,181 +1009,126 @@ describe("languages and use cases", () => {
   });
 
   it("needs at least one language", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
+    perms = { microphone: true, accessibility: true }; backend.onboarding_step = STEP.languages;
     await boot();
     $<HTMLInputElement>('#lang-list input[value="en"]').click(); await settle();
     expect(next().disabled).toBe(true);
   });
-
-  it("saves the chosen use cases with free text and keeps unavailable cards hidden and disabled", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 2;
-    await boot();
-    for (const id of ["meetings", "transcribe"]) {
-      const field = $<HTMLInputElement>(`#use-list input[value="${id}"]`);
-      expect(field.disabled).toBe(true);
-      expect(field.closest("li")?.hidden).toBe(true);
-    }
-    expect($<HTMLInputElement>('#use-list input[value="write"]').closest("li")?.hidden).toBe(false);
-    $<HTMLInputElement>('#use-list input[value="write"]').click();
-    $<HTMLInputElement>('#use-list input[value="terminal"]').click();
-    $<HTMLInputElement>("#use-other").value = "Emails to my team";
-    await clickNext();
-    expect(writes.find(write => write.use_cases)?.use_cases).toEqual(["write", "terminal", "other:Emails to my team"]);
-    expect(visibleStep()).toBe("shortcut");
-  });
 });
 
-describe("optional onboarding spelling", () => {
-  const save = () => $<HTMLButtonElement>("#spell-save");
-  const input = (part: "heard" | "written" | "example", value: string) => {
-    const field = $<HTMLInputElement>("#spell-" + part);
-    field.value = value;
-    field.dispatchEvent(new Event("input"));
-  };
-  const preview = async () => { vi.advanceTimersByTime(150); await settle(); };
-  beforeEach(async () => {
-    backend.onboarding_step = 2;
-    perms = { microphone: true, accessibility: true };
-    overrides.preview_correction = () => ["", ""];
+describe("the speech model on the way", () => {
+  const strip = () => $("#ob-model");
+  const starts = () => calls.filter(name => name === "start_effective_model_download");
+
+  it("says on the first step what Continue downloads, and starts it while the user goes on", async () => {
     await boot();
-    $<HTMLDetailsElement>("#spell").open = true;
-  });
-
-  it("requires a preview and an explicit save, leaving the clipboard and model alone", async () => {
-    input("heard", " key by ");
-    input("written", "Keebye");
-    expect(save().disabled).toBe(true);
-    expect(calls).not.toContain("preview_correction");
-    await preview();
-    expect(ipc.invoke).toHaveBeenCalledWith("preview_correction", { text: "key by", heard: "key by", written: "Keebye" });
-    expect(save().disabled).toBe(false);
-    expect($("#spell-preview").textContent).toMatch(/key by.*Keebye/);
-    $("#spell-written").dispatchEvent(new KeyboardEvent("keydown", { code: "Enter" }));
+    expect($("#lang-model").textContent).toBe("Continue also downloads the speech model, about 670 MB. It runs on this computer, so your voice stays here.");
+    expect(starts()).toHaveLength(0);
     await clickNext();
-    expect(visibleStep()).toBe("shortcut");
-    expect(backend.dictionary).toEqual([]);
-    expect(calls).not.toContain("copy_to_clipboard");
-    expect(calls).not.toContain("start_effective_model_download");
+    expect(visibleStep()).toBe("microphone");
+    expect(starts()).toHaveLength(1);
+    expect(strip().hidden).toBe(false);
+    events["model-progress"]({ payload: { model: "parakeet_int8", pct: 45, bytes: 302 * MB, total: 671 * MB } });
+    expect(strip().textContent).toContain("Downloading the speech model");
+    expect(strip().textContent).toContain("45%");
+    expect(strip().querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("45");
+    // Back and Continue again never start a second one.
+    $("#ob-back").click(); await settle();
+    expect(strip().hidden).toBe(true);
+    await clickNext();
+    expect(starts()).toHaveLength(1);
+    expect(strip().textContent).toContain("45%");
   });
 
-  it("highlights each native match as literal text and saves just the spelling pair", async () => {
-    expect($("#spell-count").textContent).toBe("Optional");
-    expect($("#spell-example-row").hidden).toBe(true);
-    input("heard", "key by"); input("written", "<Keebye>");
-    expect($("#spell-example-row").hidden).toBe(false);
-    expect($("#spell-count").textContent).toBe("Unsaved");
-    const text = "În <b>text</b> key by, apoi KEY BY.";
-    input("example", text);
-    overrides.preview_correction = () => ["În <b>text</b> ", ", apoi ", "."];
-    await preview();
-    expect(calls.filter(c => c === "preview_correction")).toHaveLength(1);
-    expect(ipc.invoke).toHaveBeenCalledWith("preview_correction", { text, heard: "key by", written: "<Keebye>" });
-    expect($("#spell-preview bdi").textContent).toBe("În <b>text</b> <Keebye>, apoi <Keebye>.");
-    expect($("#spell-preview").querySelectorAll("mark")).toHaveLength(2);
-    expect($("#spell-preview").querySelector("b, keebye")).toBeNull();
-    save().click(); await settle();
-    expect($("#spell-count").textContent).toBe("1 saved");
-    expect(backend.dictionary).toEqual([["key by", "<Keebye>"]]);
-    expect($<HTMLInputElement>("#spell-example").value).toBe("");
-    expect(JSON.stringify(writes)).not.toContain("apoi");
-    expect($("#ob-sky").textContent).not.toContain("apoi");
+  it.each([
+    ["is there already", { status: "ready", model: "parakeet_int8" }, "The speech model is already on this computer."],
+    ["is on its way", { status: "downloading", model: "parakeet_int8", pct: 9 }, "The speech model is downloading. It runs on this computer, so your voice stays here."],
+    ["is the cloud", { status: "ready", model: "cloud" }, "Dictation runs in the cloud, as you chose in Settings."],
+  ])("downloads nothing when the model %s", async (_name, status, text) => {
+    overrides.effective_model_status = () => status;
+    await boot();
+    expect($("#lang-model").textContent).toBe(text);
+    await clickNext();
+    expect(visibleStep()).toBe("microphone");
+    expect(starts()).toHaveLength(0);
+    expect(strip().hidden).toBe(status.status !== "downloading");
   });
 
-  it("waits for composition, explains unmatched sentences, and resumes with the pair intact", async () => {
-    input("heard", "key by");
-    const written = $<HTMLInputElement>("#spell-written");
-    written.value = "Keebye";
-    written.dispatchEvent(new InputEvent("input", { isComposing: true }));
-    await preview();
-    expect(calls).not.toContain("preview_correction");
-    written.dispatchEvent(new Event("compositionend")); await preview();
-    expect(save().disabled).toBe(false);
-    overrides.preview_correction = () => { throw "Choose a whole word or phrase and a different spelling."; };
-    input("example", "A different name."); await preview();
-    expect(save().disabled).toBe(true);
-    expect($("#spell-preview").textContent).toContain("clear the example");
-    await clickNext(); $("#ob-back").click(); await settle();
-    expect(written.value).toBe("Keebye");
-    expect($<HTMLInputElement>("#spell-example").value).toBe("A different name.");
-    expect(backend.dictionary).toEqual([]);
-    overrides.preview_correction = () => ["", ""];
-    input("example", ""); await preview();
-    expect(save().disabled).toBe(false);
-    $("#spell-clear").click();
-    expect($("#spell-example-row").hidden).toBe(true);
-    expect($("#spell-count").textContent).toBe("Optional");
+  it("takes the model that hears the chosen languages best, when it is no larger", async () => {
+    overrides.system_profile = () => ({ recommended: { engine: "parakeet_int8_202612", label: "Parakeet", size_mb: 660, reason: "" } });
+    let model: unknown;
+    overrides.start_effective_model_download = args => { model = args; };
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: backend.stt_engine });
+    await boot();
+    await clickNext();
+    expect(backend.stt_engine).toBe("parakeet_int8_202612");
+    expect(model).toEqual({ model: "parakeet_int8_202612" });
   });
 
-  it("discards late results and keeps the new validation error visible", async () => {
-    let finish!: (value: string[]) => void;
-    overrides.preview_correction = () => new Promise(resolve => { finish = resolve; });
-    input("heard", "key by"); input("written", "Keebye"); await preview();
-    input("heard", "?");
-    overrides.preview_correction = () => { throw "Use a word or phrase without enclosing punctuation."; };
-    await preview();
-    finish(["", ""]); await settle();
-    expect(save().disabled).toBe(true);
-    expect($("#spell-preview").textContent).toMatch(/without enclosing punctuation/);
-    expect(writes).toHaveLength(0);
-    $("#spell-clear").click();
-    expect($<HTMLInputElement>("#spell-heard").value).toBe("");
-    expect($<HTMLInputElement>("#spell-written").value).toBe("");
-    expect($("#spell-preview").textContent).not.toMatch(/punctuation/);
+  it.each([
+    ["a larger one", "parakeet_fp32", {}],
+    ["an engine that someone chose", "parakeet_int8_202612", { stt_engine: "parakeet_fp32" }],
+    ["a setup that was finished before", "parakeet_int8_202612", { onboarding_done: true }],
+  ])("does not replace the model for %s", async (_name, engine, change) => {
+    Object.assign(backend, change);
+    const before = backend.stt_engine;
+    overrides.system_profile = () => ({ recommended: { engine, label: "Parakeet", size_mb: 660, reason: "" } });
+    await boot();
+    await clickNext();
+    expect(backend.stt_engine).toBe(before);
   });
 
-  it("saves against fresh settings, treats the preview as text and resets only on success", async () => {
-    input("heard", " key by ");
-    input("written", "<Keebye>");
-    await preview();
-    expect($("#spell-preview").querySelector("keebye")).toBeNull();
-    backend.dictionary.push(["github", "GitHub"]);
-    backend.history_enabled = false;
-    save().click(); save().click(); await settle();
-    expect(writes).toHaveLength(1);
-    expect(backend.dictionary).toEqual([["github", "GitHub"], ["key by", "<Keebye>"]]);
-    expect(backend.history_enabled).toBe(false);
-    expect($<HTMLInputElement>("#spell-heard").value).toBe("");
-    expect(save().disabled).toBe(true);
-    expect($("#spell-preview").textContent).toContain("Saved to Dictionary");
-    expect(next().disabled).toBe(false);
+  it("says what went wrong and tries again in place", async () => {
+    await boot();
+    await clickNext();
+    events["model-download-error"]({ payload: { model: "parakeet_int8", message: "You are offline." } }); await settle();
+    expect(strip().textContent).toContain("You are offline.");
+    const again = strip().querySelector("button")!;
+    expect(again.hidden).toBe(false);
+    expect(again.textContent).toBe("Try again");
+    again.click(); await settle();
+    expect(starts()).toHaveLength(2);
+    expect(again.hidden).toBe(true);
+    expect(strip().textContent).not.toContain("You are offline.");
   });
 
-  it("keeps a rejected duplicate editable and blocks navigation only while saving", async () => {
-    input("heard", "key by"); input("written", "Keebye"); await preview();
-    let fail!: (e: string) => void;
-    overrides.set_settings = () => new Promise((_res, reject) => { fail = reject; });
-    save().click(); await settle();
-    expect(next().disabled).toBe(true);
-    expect($<HTMLButtonElement>("#ob-back").disabled).toBe(true);
-    fail("This phrase already has a replacement. Edit it in Dictionary."); await settle();
-    expect($("#spell-preview").textContent).toMatch(/already has a replacement/);
-    expect($<HTMLInputElement>("#spell-written").value).toBe("Keebye");
-    expect(next().disabled).toBe(false);
-    expect(save().disabled).toBe(false);
-    expect(backend.dictionary).toEqual([]);
+  it("says when it is ready, until the next step", async () => {
+    await boot();
+    await clickNext();
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect(strip().hidden).toBe(false);
+    expect(strip().textContent).toContain("The speech model is ready.");
+    await clickNext();
+    expect(strip().hidden).toBe(true);
   });
 
-  it("rechecks an autofilled value before allowing a save", async () => {
-    input("heard", "key by"); input("written", "Keebye"); await preview();
-    $<HTMLInputElement>("#spell-written").value = "Changed";
-    save().click(); await settle();
-    expect(writes).toHaveLength(0);
-    expect(save().disabled).toBe(true);
-    await preview();
-    expect($("#spell-preview").textContent).toContain("Changed");
+  it("goes on with it after macOS restarted Keebye for a permission", async () => {
+    localStorage.setItem("keebye.onboarding_model", "wanted");
+    await bootAt("microphone");
+    expect(starts()).toHaveLength(1);
+    expect(strip().hidden).toBe(false);
+  });
+
+  it("offers it, and starts nothing, on a computer that never agreed", async () => {
+    await bootAt("microphone");
+    expect(starts()).toHaveLength(0);
+    const download = strip().querySelector("button")!;
+    expect(strip().textContent).toContain("The speech model is not on this computer yet.");
+    expect(download.textContent).toBe("Download 671 MB");
+    download.click(); await settle();
+    expect(starts()).toHaveLength(1);
   });
 });
 
 describe("shortcut", () => {
-  it("keeps keyboard focus below the scrolled setup edge after expanding drafts", async () => {
+  it("keeps keyboard focus below the scrolled setup edge", async () => {
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
     await boot();
     const key = $("#hk-capture");
     key.scrollIntoView = vi.fn();
     key.focus();
     expect(key.scrollIntoView).not.toHaveBeenCalled();
-    $<HTMLDetailsElement>("#hk-routing").open = true;
-    $("#hk-routing summary").focus();
+    next().focus();
     $("#ob-stage").scrollTop = 66;
     key.focus();
     expect(key.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
@@ -972,7 +1179,6 @@ describe("shortcut", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", ctrlKey: true, bubbles: true })); await settle();
     expect(ipc.invoke).toHaveBeenCalledWith("validate_custom_hotkey", { hotkey: { code: "KeyK", ctrl: true, alt: false, shift: false, meta: false } });
     expect(backend.hotkey).toBe("Custom");
-    expect($("#hk-factory").dataset.tone).toBe("warn");
   });
 
   it("Escape cancels capture without changing the shortcut or the step", async () => {
@@ -983,6 +1189,142 @@ describe("shortcut", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", key: "Escape", bubbles: true })); await settle();
     expect(backend.hotkey).toBe("RightCmd");
     expect(visibleStep()).toBe("shortcut");
+  });
+});
+
+describe("the key lesson", () => {
+  const status = () => $("#hk-status").textContent;
+  const lessons = () => ipc.invoke.mock.calls.filter(([name]) => name === "key_lesson").map(([, args]) => args.on);
+  const press = (down: boolean) => events["key-lesson"]({ payload: down });
+  const marked = () => [...document.querySelectorAll("#hk-board .is-key")].map(key => key.textContent);
+  beforeEach(() => { perms = { microphone: true, accessibility: true }; overrides.key_lesson = () => undefined; });
+
+  it("draws the keyboard with the key on its side, and says what to do with it", async () => {
+    await bootAt("shortcut");
+    expect($("#t-shortcut").textContent).toBe("Press your dictation key");
+    expect($("#hk-lede").textContent).toBe("Hold the right Command key for a moment, then let go. Nothing is recorded here.");
+    expect(marked()).toEqual(["⌘command"]);
+    const keys = [...document.querySelectorAll("#hk-board .ob-board-row:last-child > *")];
+    expect(keys.findIndex(key => key.classList.contains("is-key"))).toBeGreaterThan(keys.findIndex(key => key.classList.contains("is-space")));
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect($("#hk-lede").textContent).toContain("Hold the Fn key");
+    expect(marked()).toEqual(["fn"]);
+    expect($("#hk-board").getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("lets the user press the key before anything is recorded, and says that it works", async () => {
+    await bootAt("shortcut");
+    expect(lessons()).toEqual([true]);
+    expect(status()).toBe("Waiting for your key.");
+    // Continue is there, but the key is the thing to press here.
+    expect(next().disabled).toBe(false);
+    expect(next().classList.contains("primary")).toBe(false);
+    press(true);
+    expect(status()).toBe("Keebye would listen now. Let go when you are done.");
+    expect($("#hk-teach").classList.contains("is-down")).toBe(true);
+    press(false);
+    expect(status()).toBe("That works. Keebye types when you let go.");
+    expect($("#hk-teach").classList.contains("is-down")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(true);
+    expect(next().classList.contains("primary")).toBe(true);
+    await clickNext();
+    expect(lessons()).toEqual([true, false]);
+    expect(calls).not.toContain("start_recording");
+  });
+
+  it("explains a quick tap, which keeps Keebye listening", async () => {
+    await bootAt("shortcut");
+    press(true);
+    vi.advanceTimersByTime(3_000);
+    expect(status()).toBe("Still on. After a quick tap Keebye keeps listening. Press the key once more to stop.");
+    press(false);
+    expect(status()).toContain("That works.");
+  });
+
+  it("teaches the tap when that is chosen, and asks for the key again", async () => {
+    await bootAt("shortcut");
+    press(true); press(false);
+    $('input[value="tap"]').click(); await settle();
+    expect($("#hk-lede").textContent).toBe("Tap the right Command key, then tap it again. Nothing is recorded here.");
+    expect(next().classList.contains("primary")).toBe(false);
+    press(true);
+    expect(status()).toBe("Keebye would listen now. Tap again when you are done.");
+    vi.advanceTimersByTime(3_000);
+    expect(status()).toBe("Keebye would listen now. Tap again when you are done.");
+    press(false);
+    expect(status()).toBe("That works. Keebye types after the second tap.");
+  });
+
+  it("offers another key when no press arrives", async () => {
+    await bootAt("shortcut");
+    vi.advanceTimersByTime(14_000);
+    expect(status()).toBe("Waiting for your key.");
+    vi.advanceTimersByTime(2_000);
+    expect(status()).toBe("No press yet. If your keyboard has no such key, choose another one below.");
+    $('#hk-chips [data-hotkey="LeftOption"]').click(); await settle();
+    expect(status()).toBe("Saved. Press it now to try it.");
+    press(true); press(false);
+    expect(status()).toContain("That works.");
+  });
+
+  it("pauses while a shortcut is recorded and while the window is in the background", async () => {
+    await bootAt("shortcut");
+    const box = $("#hk-capture");
+    box.click(); await settle();
+    expect(lessons()).toEqual([true, false]);
+    press(true);
+    expect($("#hk-teach").classList.contains("is-down")).toBe(false);
+    box.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" })); await settle();
+    expect(lessons()).toEqual([true, false, true]);
+    press(true);
+    window.dispatchEvent(new Event("blur"));
+    expect($("#hk-teach").classList.contains("is-down")).toBe(false);
+    window.dispatchEvent(new Event("focus")); await settle();
+    expect(lessons()).toEqual([true, false, true, true]);
+  });
+
+  it("sends the user back to the access to type when the key needs it", async () => {
+    perms.accessibility = false;
+    overrides.hotkey_status = () => ({ requested: "RightCmd", armed: null });
+    overrides.shortcut_access = () => "accessibility";
+    await bootAt("typing");
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    expect(status()).toBe("Keebye hears the key only after you let it type for you.");
+    expect($("#hk-access").textContent).toBe("Allow typing");
+    expect(next().classList.contains("primary")).toBe(false);
+    $("#hk-access").click(); await settle();
+    expect(visibleStep()).toBe("typing");
+    perms.accessibility = true;
+    delete overrides.hotkey_status;
+    vi.advanceTimersByTime(1_500); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    expect($("#hk-access").hidden).toBe(true);
+    expect(status()).toBe("Waiting for your key.");
+  });
+
+  it("shows a chord of one's own as keycaps in place of the drawn keyboard", async () => {
+    backend.hotkey = "Custom";
+    backend.custom_hotkey = { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false };
+    await bootAt("shortcut");
+    expect($("#hk-board").hidden).toBe(true);
+    expect($("#hk-keys").hidden).toBe(false);
+    expect($("#hk-lede").textContent).toMatch(/^Hold .*K for a moment/);
+    $('#hk-chips [data-hotkey="RightCmd"]').click(); await settle();
+    expect($("#hk-board").hidden).toBe(false);
+    expect($("#hk-keys").hidden).toBe(true);
+  });
+
+  it("draws a Windows keyboard with the key that dictates there", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+    backend.hotkey = "Fn";
+    await bootAt("shortcut");
+    expect($("#hk-lede").textContent).toBe("Hold the right Ctrl key for a moment, then let go. Nothing is recorded here.");
+    expect(marked()).toEqual(["Ctrl"]);
+    expect($("#hk-board").textContent).not.toMatch(/⌘|option/);
+    expect($("#hk-chips button").textContent).toBe("Right Ctrl");
+    vi.restoreAllMocks();
   });
 });
 
@@ -1029,16 +1371,16 @@ describe("shortcut admission", () => {
     box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
     expect($("#hk-keys kbd")).toBe(preview);
     expect($("#hk-status").textContent).toContain("Saving");
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect(next().disabled).toBe(true);
     accept(); await settle();
     expect($("#hk-keys kbd")).toBe(preview);
-    expect(box.classList.contains("is-saved")).toBe(true);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(true);
     expect($("#hk-status").textContent).toContain("Saved");
     expect(backend.hotkey).toBe("LeftOption");
     expect(document.activeElement).toBe(box);
     box.click(); await settle();
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
   });
 
   it("does not confirm a saved preset until the OS installs it and discards late checks", async () => {
@@ -1048,17 +1390,17 @@ describe("shortcut admission", () => {
     overrides.hotkey_status = () => new Promise(resolve => { reply = resolve; });
     $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
     expect(backend.hotkey).toBe("Fn");
-    expect($("#hk-capture").classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect($("#hk-status").textContent).not.toContain("Saved");
     const refused = { requested: "Fn", armed: "RightCmd" };
     overrides.hotkey_status = () => refused;
     events["hotkey-armed"]({ payload: refused }); await settle();
     expect($("#hk-status").textContent).toMatch(/Right ⌘/);
     reply({ requested: "Fn", armed: "Fn" }); await settle();
-    expect($("#hk-capture").classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     overrides.hotkey_status = () => ({ requested: "LeftOption", armed: "LeftOption" });
     $('#hk-chips [data-hotkey="LeftOption"]').click(); await settle();
-    expect($("#hk-capture").classList.contains("is-saved")).toBe(true);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(true);
     events["hotkey-armed"]({ payload: refused }); await settle();
     expect($("#hk-status").textContent).toContain("Saved");
     expect($("#hk-keys").textContent).toContain("left option");
@@ -1070,7 +1412,7 @@ describe("shortcut admission", () => {
     press(box, "AltLeft");
     box.dispatchEvent(new KeyboardEvent("keyup", { code: "AltLeft", bubbles: true })); await settle();
     expect(backend.hotkey).toBe("LeftOption");
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect($("#hk-status").textContent).toMatch(/check|verify/i);
     expect(next().disabled).toBe(false);
   });
@@ -1137,7 +1479,7 @@ describe("shortcut admission", () => {
     overrides.set_settings = () => { throw "Disk full"; };
     press(box, "KeyK"); await settle();
     expect($("#hk-status").textContent).not.toMatch(/saved/i);
-    expect(box.classList.contains("is-saved")).toBe(false);
+    expect($("#hk-teach").classList.contains("is-saved")).toBe(false);
     expect($("#hk-keys").textContent).toContain("right command");
     expect($("#ob-note").textContent).toContain("Disk full");
     expect(backend.hotkey).toBe("RightCmd");
@@ -1153,153 +1495,110 @@ describe("shortcut admission", () => {
   });
 });
 
-describe("optional Factory drafts", () => {
-  const enabled = () => $<HTMLInputElement>("#hk-enabled");
-  const destination = () => $<HTMLSelectElement>("#hk-destination");
-  async function setup() {
-    backend.onboarding_step = 3;
+describe("the first sentence in another app", () => {
+  const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
+  const status = () => $("#done-status").textContent;
+  let focused = true;
+  beforeEach(async () => {
     perms = { microphone: true, accessibility: true };
-    await boot();
-    $<HTMLDetailsElement>("#hk-routing").open = true;
-  }
-  async function choose(value: string) {
-    destination().value = value;
-    destination().dispatchEvent(new Event("change"));
-    await settle();
-  }
+    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
+    overrides.current_frontmost_bundle = () => "com.apple.Notes";
+    focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  });
   afterEach(() => vi.restoreAllMocks());
 
-  it("explains how to stop a tapped draft instead of telling people to hold the dictation key", async () => {
-    Object.assign(backend, { factory_destination: "claude", factory_modifier: "RightOption", dictation_mode: "tap" });
-    await setup();
-    expect($("#hk-factory").textContent).toMatch(/Hold Right Option.*tap Right Command.*Tap Right Command again/);
-    expect(backend.factory_target).toBe(false);
+  it("asks for a sentence in an app of the user's own and notices that it landed", async () => {
+    await bootAt("done");
+    expect($("#t-done").textContent).toBe("Now in your own app");
+    expect($("#done-how").textContent).toBe("Open a note, a mail or a chat and click where you write. Then hold the right Command key and speak.");
+    expect(status()).toBe("This page notices when your words arrive.");
+    expect(next().textContent).toBe("Open dashboard");
+    expect(next().classList.contains("primary")).toBe(false);
+    focused = false;
+    phase("recording"); phase("transcribing"); phase("injecting"); await settle();
+    expect(status()).toBe("This page notices when your words arrive.");
+    phase("idle"); await settle();
+    expect($("#t-done").textContent).toBe("You’re set.");
+    expect(status()).toBe("Your words arrived in Notes.");
+    expect(next().classList.contains("primary")).toBe(true);
+    expect($("#done-draft").hidden).toBe(false);
+    // Home greets them with the first step ticked.
+    expect(localStorage.getItem("keebye.first_steps")).toBeNull();
+    await clickNext();
+    expect(localStorage.getItem("keebye.first_steps")).toBe('["app"]');
   });
 
   it.each([
-    ["claude", "hold", /Claude.*Hold Right Option, then Right Command.*review/i],
-    ["chatgpt", "tap", /ChatGPT.*Hold Right Option.*tap Right Command.*Tap Right Command again/],
-    ["tasks", "hold", /Factory.*Hold Right Option, then Right Command.*Pro/],
-  ])("recaps the selected %s draft on Finish in %s mode only when ready", async (destination, mode, text) => {
-    Object.assign(backend, { onboarding_step: 7, use_cases: ["agents"], factory_target: true,
-      factory_destination: destination, factory_modifier: "RightOption", dictation_mode: mode });
+    ["session-error", { message: "No sound from the microphone. Check that it is connected and not muted." }, "No sound from the microphone. Check that it is connected and not muted."],
+    ["inject-refused", { reason: "Could not insert text. Your words are in History." }, "Could not insert text. Your words are in History."],
+    ["inject-fallback", { rest: false }, "Your words are on the clipboard. Press ⌘V where you write to paste them."],
+  ])("does not call it done when the words did not arrive (%s)", async (name, payload, text) => {
+    await bootAt("done");
+    focused = false;
+    phase("recording"); phase("injecting"); await settle();
+    events[name]({ payload });
+    phase("idle"); await settle();
+    expect($("#t-done").textContent).toBe("Now in your own app");
+    expect(status()).toBe(text);
+    phase("recording"); phase("injecting"); phase("idle"); await settle();
+    expect(status()).toBe("Your words arrived in Notes.");
+  });
+
+  it("does not count a cancelled recording, a draft, or a sentence into Keebye itself", async () => {
+    await bootAt("done");
+    phase("recording"); phase("injecting"); phase("idle"); await settle();
+    focused = false;
+    phase("recording"); phase("transcribing"); phase("idle"); await settle();
+    phase("recording", "chatgpt"); phase("injecting"); phase("idle"); await settle();
+    expect($("#t-done").textContent).toBe("Now in your own app");
+    await clickNext();
+    expect(localStorage.getItem("keebye.first_steps")).toBe("[]");
+  });
+
+  it("does not greet someone again who only runs setup once more", async () => {
+    backend.onboarding_done = true;
+    await bootAt("try");
+    next().click(); await settle();
+    expect(visibleStep()).toBe("done");
+    await clickNext();
+    expect(calls).toContain("open_dashboard");
+    expect(localStorage.getItem("keebye.first_steps")).toBeNull();
+  });
+
+  it("counts it without a name when the app is not known", async () => {
+    overrides.current_frontmost_bundle = () => null;
+    await bootAt("done");
+    focused = false;
+    phase("recording"); phase("injecting"); phase("idle"); await settle();
+    expect(status()).toBe("Your words arrived.");
+  });
+
+  it("shows the download here too while the model is on its way", async () => {
+    overrides.effective_model_status = () => ({ status: "downloading", model: "parakeet_int8", pct: 20 });
+    await bootAt("done");
+    expect($("#t-done").textContent).toBe("Almost ready");
+    expect($("#done-wait").hidden).toBe(false);
+    expect($("#done-status").hidden).toBe(true);
+    events["model-progress"]({ payload: { model: "parakeet_int8", pct: 60, bytes: 403 * MB, total: 671 * MB } });
+    expect($("#done-wait").textContent).toContain("60%");
+  });
+});
+
+describe("drafts", () => {
+  it("leaves the second pair of keys to Drafts, with one quiet line at the end", async () => {
     perms = { microphone: true, accessibility: true };
     overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
-    await boot();
-    expect($("#done-draft").hidden).toBe(false);
-    expect($("#done-draft").textContent).toMatch(text);
-    expect($("#done-draft").textContent).not.toMatch(/auto|sent/i);
-    events["dictation-availability"]({ payload: { available: false, reason: "permissions" } }); await settle();
-    expect($("#done-draft").hidden).toBe(true);
-    expect(writes).toHaveLength(0);
-  });
-
-  it("updates the recap with the selected Windows destination and omits unavailable shortcuts", async () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-    Object.assign(backend, { onboarding_step: 7, use_cases: ["agents"], factory_target: true, hotkey: "Fn",
-      factory_destination: "chatgpt", factory_modifier: "RightShift", dictation_mode: "tap" });
-    perms = { microphone: true, accessibility: true };
-    overrides.effective_model_status = () => ({ status: "ready", model: backend.stt_engine });
-    await boot();
-    expect($("#done-draft").textContent).toMatch(/ChatGPT.*Right Shift.*tap Right Ctrl.*Tap Right Ctrl again/);
-    for (const change of [{ factory_target: false }, { use_cases: [] }, { hotkey: "Custom" },
-      { factory_destination: undefined }, { factory_modifier: "Control" }, { factory_modifier: "RightOption" },
-      { hotkey: "RightOption", factory_modifier: "Control" }]) {
-      const saved = structuredClone(backend);
-      Object.assign(backend, change);
-      events["settings-changed"]({ payload: null }); await settle();
-      expect($("#done-draft").hidden).toBe(true);
-      backend = saved;
-    }
-    backend.factory_destination = "claude";
-    events["settings-changed"]({ payload: null }); await settle();
-    expect($("#done-draft").textContent).toContain("Claude");
-    expect($("#done-draft").textContent).not.toContain("ChatGPT");
-    expect(calls.filter(name => /paste|send|run_task|dispatch/.test(name))).toEqual([]);
-  });
-
-  it("choosing keys and a destination does not enable drafts, starting them needs a separate opt-in", async () => {
-    backend.factory_destination = "tasks";
-    await setup();
-    expect(writes).toHaveLength(0);
-    expect($("#hk-draft-status").textContent).toContain("Off");
-    expect($("#hk-factory").textContent).toMatch(/leaves drafts off/i);
-    expect($("#hk-destination-note").textContent).toMatch(/review.*Pro/i);
-    $("#hk-quick").click(); await settle();
-    expect(enabled().checked).toBe(false);
-    expect(enabled().disabled).toBe(false);
-    await choose("chatgpt");
-    expect($("#hk-destination-note").textContent).toMatch(/ChatGPT.*paste/i);
-    expect(backend.factory_destination).toBe("chatgpt");
-    expect(backend.factory_target).toBe(false);
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(true);
-    expect($("#hk-draft-status").textContent).toContain("ChatGPT");
-    await choose("claude");
-    expect(backend.factory_target).toBe(true);
-    expect(backend.factory_destination).toBe("claude");
-    expect($("#hk-draft-status").textContent).toContain("Claude");
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(false);
-    expect(backend.factory_destination).toBe("claude");
-    expect(calls.filter(name => /paste|send|run_task|dispatch/.test(name))).toEqual([]);
-  });
-
-  it("restores a saved route on Windows and describes the running Store app requirement", async () => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
-    backend.factory_destination = "claude";
-    backend.factory_target = true;
-    await setup();
-    expect(enabled().checked).toBe(true);
-    expect(destination().value).toBe("claude");
-    expect($("#hk-destination-note").textContent).toMatch(/Claude.*Microsoft Store.*open/i);
-    expect(writes).toHaveLength(0);
-  });
-
-  it("blocks activation on a stale client without an explicit destination", async () => {
-    delete backend.factory_destination;
-    await setup();
-    expect(destination().disabled).toBe(true);
-    expect(enabled().disabled).toBe(true);
-    enabled().click(); await settle();
-    expect(writes).toHaveLength(0);
-    expect(backend.factory_target).toBe(false);
-  });
-
-  it("requires a usable key pair and can turn off a previously active custom configuration", async () => {
-    backend.factory_destination = "chatgpt";
-    backend.factory_target = true;
-    backend.hotkey = "Custom";
-    await setup();
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(false);
-    expect(enabled().disabled).toBe(true);
-    $("#hk-quick").click(); await settle();
-    expect(enabled().disabled).toBe(false);
-    expect(backend.factory_target).toBe(false);
-  });
-
-  it("does not turn on a different destination after another window changes the route", async () => {
-    backend.factory_destination = "tasks";
-    await setup();
-    backend.factory_destination = "claude";
-    enabled().click(); await settle();
-    expect(backend.factory_target).toBe(false);
-    expect(destination().value).toBe("claude");
-    expect($("#ob-note").textContent).toContain("changed");
-    expect(writes).toHaveLength(0);
-  });
-
-  it("rolls a refused active destination change back to the saved value", async () => {
-    backend.factory_destination = "claude";
-    backend.factory_target = true;
-    await setup();
-    overrides.set_settings = () => { throw "Wait for dictation to finish"; };
-    await choose("chatgpt");
-    expect(destination().value).toBe("claude");
-    expect(enabled().checked).toBe(true);
-    expect($("#ob-note").textContent).toContain("Wait for dictation");
-    expect(writes).toHaveLength(0);
+    Object.assign(backend, { factory_target: true, factory_destination: "claude", factory_modifier: "RightOption" });
+    await bootAt("shortcut");
+    expect(document.querySelector('[data-step="shortcut"]')!.textContent).not.toMatch(/factory|draft/i);
+    $('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    // What was chosen in Drafts stays as it was.
+    expect(backend).toMatchObject({ hotkey: "RightOption", factory_target: true, factory_destination: "claude", factory_modifier: "RightOption" });
+    $("#ob-next").click(); await settle(); $("#ob-next").click(); await settle();
+    expect(visibleStep()).toBe("done");
+    expect($("#done-draft").textContent).toBe("Later, try Drafts in the dashboard. It puts a longer spoken request into ChatGPT or Claude, for you to check and send.");
+    expect(document.querySelector('[data-step="done"]')!.querySelector("select, input")).toBeNull();
   });
 });
 
@@ -1313,13 +1612,16 @@ describe("platform shortcuts and setup", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("explains the Windows microphone prompt without offering macOS permissions", async () => {
-    await windows(0);
-    expect($("#perm-ax").hidden).toBe(true);
-    expect($("#perm-help").hidden).toBe(true);
+    await windows(STEP.microphone);
+    expect(document.querySelectorAll("#ob-dots li")).toHaveLength(5);
     expect($("#perm-mic-btn").hidden).toBe(true);
     expect($("#perm-mic-ok").textContent).toMatch(/first use/i);
-    expect($("#t-permissions").textContent).not.toContain("Two");
     expect(next().disabled).toBe(false);
+    // Windows lets an app type without asking, so there is no page about it.
+    await clickNext();
+    expect(visibleStep()).toBe("shortcut");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("microphone");
   });
 
   it("opens settings for blocked Windows microphones and resumes practice on return", async () => {
@@ -1327,25 +1629,25 @@ describe("platform shortcuts and setup", () => {
     overrides.effective_model_status = () => ({ status: "ready" });
     await windows(6, false);
     const action = $("#perm-mic-btn");
-    expect(visibleStep()).toBe("permissions");
-    expect(next().disabled).toBe(true);
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Skip for now");
     expect(action.hidden).toBe(false);
     expect(action.textContent).toBe("Open settings");
     expect(action.getAttribute("aria-label")).toMatch(/open settings.*microphone/i);
     expect(action.getAttribute("aria-describedby")).toBe("perm-mic-info perm-windows");
-    expect($("#perm-mic-info").textContent).toContain("half a second");
+    expect($("#mic-note").textContent).toContain("half a second");
     expect($("#perm-windows").hidden).toBe(false);
     expect($("#perm-windows").textContent).toMatch(/desktop apps/i);
     action.focus(); action.click(); await settle();
     expect(calls).toContain("request_microphone");
     expect($("#ob-note").textContent).not.toContain("System Settings");
-    expect(next().disabled).toBe(true);
+    expect(next().textContent).toBe("Skip for now");
     perms = { microphone: true, accessibility: false };
     overrides.dictation_availability = () => null;
     window.dispatchEvent(new Event("focus")); await settle();
     expect($("#perm-windows").hidden).toBe(true);
     expect(action.hidden).toBe(true);
-    expect(next().disabled).toBe(false);
+    expect(next().textContent).toBe("Return to practice");
     expect(document.activeElement).toBe(next());
     await clickNext();
     expect(visibleStep()).toBe("try");
@@ -1356,17 +1658,18 @@ describe("platform shortcuts and setup", () => {
   it("asks only for the microphone when a finished Windows setup needs access again", async () => {
     backend.onboarding_done = true;
     await windows(7, false);
-    expect(visibleStep()).toBe("permissions");
-    expect($("#perm-intro").textContent).toBe("Your settings are saved. Dictation needs microphone access.");
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Open dashboard");
+    expect($("#perm-intro").textContent).toBe("Your settings are saved. Dictation needs your microphone.");
   });
 
   it("gives a manual Windows route when opening microphone settings fails", async () => {
     overrides.request_microphone = () => { throw "Unavailable"; };
-    await windows(0, false);
+    await windows(STEP.microphone, false);
     $("#perm-mic-btn").click(); await settle();
     expect($("#ob-note").textContent).toMatch(/Windows Settings.*microphone/i);
     expect($("#perm-mic-btn").hidden).toBe(false);
-    expect(next().disabled).toBe(true);
+    expect(next().textContent).toBe("Skip for now");
   });
 
   it("distinguishes a missing shortcut from a blocked Windows microphone during practice", async () => {
@@ -1376,7 +1679,7 @@ describe("platform shortcuts and setup", () => {
     expect($("#try-model").textContent).toMatch(/desktop apps.*microphone/i);
     expect($("#try-recover").hidden).toBe(false);
     events["dictation-availability"]({ payload: { available: false, reason: "shortcut" } }); await settle();
-    expect($("#try-model").textContent).toMatch(/shortcut step/i);
+    expect($("#try-model").textContent).toMatch(/choose another one/i);
     expect($("#try-recover").hidden).toBe(false);
     expect($("#try-recover").textContent).toContain("shortcut");
     $("#try-recover").click(); await settle();
@@ -1386,20 +1689,18 @@ describe("platform shortcuts and setup", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it.each([["Fn", "RightOption"], ["RightOption", "Control"]])("explains a saved Windows AltGr conflict for %s and %s", async (hotkey, factory_modifier) => {
-    Object.assign(backend, { hotkey, factory_modifier, factory_target: true, factory_destination: "claude" });
+  it("warns that Right Alt types characters on some Windows keyboards", async () => {
     await windows(3);
-    expect($("#hk-draft-status").textContent).toContain("Choose keys");
-    expect($("#hk-factory").textContent).toMatch(/AltGr/);
-    expect($("#hk-quick").textContent).toMatch(/Right Shift.*Right Ctrl/);
-    expect($("#hk-quick").hidden).toBe(false);
-    expect(writes).toHaveLength(0);
-    $("#hk-quick").click(); await settle();
-    expect($("#hk-draft-status").textContent).toMatch(/Claude.*Right Shift.*Right Ctrl/);
-    expect($("#hk-factory").textContent).not.toContain("AltGr");
+    expect($("#hk-altgr").hidden).toBe(true);
+    $('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    expect(backend.hotkey).toBe("RightOption");
+    expect($("#hk-altgr").hidden).toBe(false);
+    expect($("#hk-altgr").textContent).toBe("Right Alt types characters on some keyboards. Right Ctrl does not.");
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect($("#hk-altgr").hidden).toBe(true);
   });
 
-  it("labels the Windows keys and offers a deliberate pair without enabling Factory", async () => {
+  it("labels the Windows keys", async () => {
     await windows(3);
     expect($(".ob-mode").getAttribute("aria-describedby")).toBe("hk-mode-hint");
     expect($("#hk-mode-hint").textContent).toMatch(/quick tap.*recording.*Hold.*Tap again.*Escape.*cancel/i);
@@ -1407,27 +1708,6 @@ describe("platform shortcuts and setup", () => {
     expect($("#hk-chips").textContent).toContain("Right Win");
     expect($("#hk-chips").textContent).not.toMatch(/⌘|⌥|Globe/);
     expect($("#hk-keys").textContent).toContain("Win");
-    expect($("#hk-quick").textContent).toContain("Right Shift");
-    $("#hk-quick").click(); await settle();
-    expect(backend.hotkey).toBe("Fn");
-    expect(backend.factory_modifier).toBe("RightShift");
-    expect(backend.factory_target).toBe(false);
-    expect($("#hk-factory").textContent).toContain("Right Shift");
-    expect($("#hk-keys").textContent).toContain("Ctrl");
-    expect($("#hk-quick").hidden).toBe(true);
-  });
-
-  it("uses the Mac pair only on request, leaving assistant handoff disabled", async () => {
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 3;
-    backend.hotkey = "LeftCmd";
-    await boot();
-    expect(writes).toHaveLength(0);
-    expect($("#hk-quick").textContent).toContain("Right ⌥");
-    $("#hk-quick").click(); await settle();
-    expect(backend.hotkey).toBe("RightCmd");
-    expect(backend.factory_modifier).toBe("RightOption");
-    expect(backend.factory_target).toBe(false);
-    expect($("#hk-factory").textContent).toContain("Right ⌥");
   });
 
   it("keeps AltGr out of Windows capture and recognizes Right Ctrl", async () => {
@@ -1452,7 +1732,7 @@ describe("platform shortcuts and setup", () => {
     });
     await windows(4);
     expect($("#setup-dictation-reason").textContent).not.toContain("Mac");
-    expect($("#setup-dictation-reason").textContent).toContain("compact");
+    expect($("#setup-dictation-reason").textContent).toBe("This compact model uses less memory than Parakeet Max.");
     expect($("#mac-chip").textContent).toContain("PC");
     expect($("#mac-cores").textContent).toContain("4");
   });
@@ -1609,7 +1889,7 @@ describe("first dictation", () => {
     await boot();
     expect($("#try-how").textContent).not.toMatch(/Hold|Tap/);
     expect($(".ob-chat").hidden).toBe(true);
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
     expect(next().disabled).toBe(false);
     backend.dictation_mode = "tap";
     overrides.effective_model_status = () => ({ status: "ready", model: "native" });
@@ -1620,12 +1900,53 @@ describe("first dictation", () => {
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_int8" });
     events["auth-state-changed"]({ payload: null }); await settle();
     expect($(".ob-chat").hidden).toBe(true);
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
     overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
     events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
     expect($("#try-model").hidden).toBe(true);
     expect($(".ob-chat").hidden).toBe(false);
     expect(calls).not.toContain("start_effective_model_download");
+  });
+
+  it("shows the download where the practice waits, and opens by itself when the model is here", async () => {
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "downloading", model: "parakeet_int8", pct: 20 });
+    await bootAt("try");
+    const wait = $("#try-wait");
+    expect(wait.hidden).toBe(false);
+    expect($("#try-model").textContent).toBe("Your speech model is downloading. Practice opens by itself when it is here.");
+    events["model-progress"]({ payload: { model: "parakeet_int8", pct: 60, bytes: 403 * MB, total: 671 * MB } });
+    expect(wait.textContent).toContain("60%");
+    expect($("#try-recover").hidden).toBe(true);
+    overrides.effective_model_status = () => ({ status: "ready", model: "parakeet_int8" });
+    events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
+    expect(wait.hidden).toBe(true);
+    expect($("#try-practice").hidden).toBe(false);
+    expect(document.activeElement).toBe($("#try-field"));
+  });
+
+  it("offers one button when the model is missing or its download failed", async () => {
+    perms = { microphone: true, accessibility: true };
+    overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: "parakeet_int8" });
+    await bootAt("try");
+    const act = $("#try-wait").querySelector("button")!;
+    expect($("#try-model").textContent).toBe("Dictation needs a speech model on this computer.");
+    expect(act.textContent).toBe("Download 671 MB");
+    expect($("#try-recover").hidden).toBe(true);
+    act.click(); await settle();
+    expect(calls.filter(name => name === "start_effective_model_download")).toHaveLength(1);
+    events["model-download-error"]({ payload: { model: "parakeet_int8", message: "You are offline." } }); await settle();
+    expect($("#try-wait").textContent).toContain("You are offline.");
+    expect(act.textContent).toBe("Try again");
+    expect($("#try-model").textContent).toBe("Dictation needs a speech model on this computer.");
+  });
+
+  it("leaves the choice of another model within reach while it waits", async () => {
+    perms = { microphone: true, accessibility: true };
+    await bootAt("try");
+    expect($("#try-choose").hidden).toBe(false);
+    $("#try-choose").click(); await settle();
+    expect(visibleStep()).toBe("setup");
   });
 
   it("on Done a late ready response cannot supersede a newer failed status", async () => {
@@ -1642,12 +1963,12 @@ describe("first dictation", () => {
     expect($("#done-keys").hidden).toBe(true);
     overrides.effective_model_status = () => ({ status: "ready" });
     events["model-status"]({ payload: { status: "ready" } }); await settle();
-    expect($("#done-how").textContent).toMatch(/Hold/);
+    expect($("#done-how").textContent).toMatch(/hold/i);
     expect($("#done-keys").hidden).toBe(false);
     overrides.effective_model_status = () => { throw "offline"; };
     events["settings-changed"]({ payload: null }); await settle();
     expect($("#done-how").textContent).toContain("Settings");
-    expect($("#done-how").textContent).not.toMatch(/Hold/);
+    expect($("#done-how").textContent).not.toMatch(/hold/i);
   });
 
   it("a previously ready plan cannot mask an external model change or update the queue", async () => {
@@ -1658,11 +1979,12 @@ describe("first dictation", () => {
     expect($('[data-model="dictation"]').dataset.state).toBe("ready");
     overrides.effective_model_status = () => ({ model: "parakeet_int8_202612", status: "error" });
     await clickNext();
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
+    expect($("#try-recover").textContent).toBe("Choose a speech model");
     expect($(".ob-chat").hidden).toBe(true);
     events["model-download-done"]({ payload: { model: "parakeet_int8" } }); await settle();
     expect($('[data-model="cleanup"]').dataset.state).toBe("downloading");
-    expect($("#try-model").textContent).toContain("Settings");
+    expect($("#try-model").textContent).toContain("needs a speech model");
     await clickNext();
     expect($("#done-how").textContent).toContain("Settings");
   });
@@ -1788,7 +2110,7 @@ describe("setup and downloads", () => {
     else if (outcome === "progress") expect($(".dl-pct").textContent).toBe("75%");
     else {
       expect($(".dl-retry").hidden).toBe(false);
-      expect($(".dl-retry").textContent).toBe("Retry");
+      expect($(".dl-retry").textContent).toBe("Try again");
       expect($(".dl-pct").textContent).toBe("34%");
       expect($(".dl-bytes").textContent).toBe("1.05 GB total");
       if (outcome === "error") expect($(".dl-eta").textContent).toBe("Network timed out");
@@ -1891,7 +2213,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "error", reason: "missing", model: canaryDecember });
     await resume(canaryDecember);
     const download = $(".dl-retry");
-    expect(download.textContent).toMatch(/Download Canary.*Dec.*2026/);
+    expect(download.textContent).toBe("Download Canary · Dec 2026");
     expect(calls).not.toContain("start_effective_model_download");
     download.click(); download.click(); await settle();
     expect(calls.filter(name => name === "start_effective_model_download")).toHaveLength(1);
@@ -1930,7 +2252,7 @@ describe("setup and downloads", () => {
   it("explains the December alternative before switching and labels the actual download", async () => {
     const reason = "Recommended for your Romanian practice.";
     overrides.system_profile = () => ({
-      recommended: { engine: december, label: "Parakeet · December 2026", size_mb: 660, reason },
+      recommended: { engine: december, label: "Parakeet · Dec 2026", size_mb: 660, reason },
     });
     await resume("parakeet_int8", 4);
     const use = $("#setup-use-recommended"), why = $("#setup-recommended-reason");
@@ -1945,7 +2267,7 @@ describe("setup and downloads", () => {
     expect(backend.stt_engine).toBe("parakeet_int8");
     await clickNext();
     expect(backend.stt_engine).toBe(december);
-    expect($('[data-model="dictation"] .dl-name').textContent).toMatch(/Parakeet.*December 2026/);
+    expect($('[data-model="dictation"] .dl-name').textContent).toBe("Parakeet · Dec 2026");
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: december });
   });
 
@@ -2173,19 +2495,32 @@ describe("setup and downloads", () => {
     expect(calls.filter(name => name === "start_llm_download")).toHaveLength(1);
   });
 
-  it("Back from a resumed practice page shows the current engine and waits for explicit consent", async () => {
+  it("shows the current engine behind Choose another model and waits for explicit consent", async () => {
     await resume(december, 6);
     backend.stt_engine = "parakeet_fp32";
     overrides.effective_model_status = () => ({ status: "error", model: "parakeet_fp32" });
-    $("#ob-back").click(); await settle();
-    expect(visibleStep()).toBe("download");
-    const button = $<HTMLButtonElement>('[data-model="dictation"] .dl-retry');
-    expect(button.hidden).toBe(false);
-    expect(button.textContent).toMatch(/Download.*Parakeet Max/);
+    $("#try-choose").click(); await settle();
+    expect(visibleStep()).toBe("setup");
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet Max");
+    expect(next().textContent).toBe("Download model");
     expect(calls).not.toContain("start_effective_model_download");
     expect(calls).not.toContain("start_llm_download");
-    button.click(); await settle();
+    await clickNext();
+    expect(visibleStep()).toBe("download");
     expect(ipc.invoke).toHaveBeenCalledWith("start_effective_model_download", { model: "parakeet_fp32" });
+  });
+
+  it("keeps the pages for another model beside the path", async () => {
+    await resume(december, 3);
+    await clickNext();
+    // Nobody has to choose a model to reach the practice.
+    expect(visibleStep()).toBe("try");
+    $("#try-choose").click(); await settle();
+    expect($("#ob-progress").textContent).toBe("Speech");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("try");
+    $("#ob-back").click(); await settle();
+    expect(visibleStep()).toBe("shortcut");
   });
 
   it("reconciles an older download plan on Back without reusing its consent", async () => {
@@ -2412,7 +2747,7 @@ describe("setup and downloads", () => {
     expect(row.querySelector(".dl-eta")!.textContent).toContain("Disk full");
     const retry = row.querySelector<HTMLButtonElement>(".dl-retry")!;
     expect(retry.hidden).toBe(false);
-    expect(retry.getAttribute("aria-label")).toMatch(/Retry dictation/i);
+    expect(retry.getAttribute("aria-label")).toBe("Try again, dictation download");
     retry.click(); await settle();
     expect(row.dataset.state).toBe("downloading");
     expect(row.querySelector(".dl-pct")!.textContent).toBe("0%");
@@ -2426,13 +2761,14 @@ describe("setup and downloads", () => {
     overrides.start_effective_model_download = () => { throw new Error("Another download is running."); };
     await resume();
     $(".dl-retry").click(); await settle();
-    expect($("#t-download").textContent).toContain("Retry");
+    expect($("#t-download").textContent).toBe("Your download stopped");
     expect($("#dl-help").textContent).toContain("Settings");
     expect($(".dl-eta").textContent).toBe("Another download is running.");
     expect(next().textContent).toBe("Set up later");
     await clickNext();
     expect($("#try-model").hidden).toBe(false);
-    expect($("#try-model").textContent).toMatch(/back.*retry/i);
+    expect($("#try-wait").textContent).toContain("Another download is running.");
+    expect($("#try-wait").querySelector("button")!.hidden).toBe(false);
     await clickNext();
     expect($("#t-done").textContent).not.toContain("You’re set");
     expect($("#done-how").textContent).toContain("Settings");
@@ -2450,7 +2786,7 @@ describe("setup and downloads", () => {
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect($("#try-model").hidden).toBe(true);
     await clickNext();
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
     expect($("#done-how").textContent).not.toContain("downloading");
   });
 
@@ -2465,7 +2801,7 @@ describe("setup and downloads", () => {
     expect($("#try-model").hidden).toBe(true);
     await clickNext();
     expect($("#done-how").textContent).toContain("Standard cleanup");
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
   });
 
   it("says that a PC cannot run local polish, downloads nothing and still finishes setup", async () => {
@@ -2494,7 +2830,7 @@ describe("setup and downloads", () => {
     overrides.effective_model_status = () => ({ status: "ready", model: december });
     events["model-download-done"]({ payload: { model: december } }); await settle();
     expect($("#done-how").textContent).not.toMatch(/downloading/i);
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
   });
 
   it("resumes a ready December model without requesting another download", async () => {
@@ -2747,6 +3083,41 @@ describe("dictation availability during practice", () => {
 
   const phase = (state: string, destination?: string) => events["pill-state"]({ payload: { state, destination } });
 
+  it("keeps the reason of a dictation that failed on the page, with the way to the microphone", async () => {
+    await practice();
+    const said = $("#try-cheer"), mic = $("#try-mic");
+    phase("recording"); phase("transcribing");
+    events["session-error"]({ payload: { message: "No sound from the microphone. Check that it is connected and not muted." } });
+    phase("idle");
+    expect(said.textContent).toBe("No sound from the microphone. Check that it is connected and not muted.");
+    expect(mic.hidden).toBe(false);
+    // The next try starts clean.
+    phase("recording");
+    expect(said.textContent).toContain("Listening…");
+    expect(mic.hidden).toBe(true);
+    events["session-error"]({ payload: { message: "No words recognised. Try again, closer to the microphone." } });
+    phase("idle");
+    mic.click(); await settle();
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Return to practice");
+    await clickNext();
+    expect(visibleStep()).toBe("try");
+    expect(said.textContent).toBe("");
+  });
+
+  it.each([
+    ["inject-refused", { reason: "Could not insert text. Check clipboard access and try again." }, "Could not insert text. Check clipboard access and try again."],
+    ["inject-fallback", { rest: false }, "Your words are on the clipboard. Press ⌘V to paste them here."],
+    ["inject-fallback", { rest: true }, "The rest of your words is on the clipboard. Press ⌘V to paste it here."],
+  ])("says what to do when the practice words did not arrive (%s)", async (name, payload, text) => {
+    await practice();
+    phase("recording"); phase("injecting");
+    events[name]({ payload }); phase("idle");
+    expect($("#try-cheer").textContent).toBe(text);
+    expect($("#try-mic").hidden).toBe(true);
+    expect(document.activeElement).toBe($("#try-field"));
+  });
+
   it.each(["Finish", "revoked access"])("keeps the phrase without replaying success after %s", async reason => {
     await practice();
     const field = $<HTMLTextAreaElement>("#try-field");
@@ -2935,7 +3306,7 @@ describe("dictation availability during practice", () => {
     await clickNext();
     expect(visibleStep()).toBe("done");
     expect($("#done-keys").hidden).toBe(false);
-    expect($("#done-draft").hidden).toBe(false);
+    expect($("#done-status").hidden).toBe(false);
     expect($("#done-how").textContent).toContain("Fn");
     expect(calls).not.toContain("open_dashboard");
   });
@@ -2982,8 +3353,8 @@ describe("dictation availability during practice", () => {
     expect($("#try-recover").hidden).toBe(false);
     expect($("#try-recover").textContent).toMatch(/permission/i);
     $("#try-recover").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
-    expect(next().disabled).toBe(true);
+    expect(visibleStep()).toBe("microphone");
+    expect(next().textContent).toBe("Skip for now");
     expect($("#perm-mic-btn").hidden).toBe(false);
     expect(calls).not.toContain("request_microphone");
     expect(backend.onboarding_step).toBe(6);
@@ -3032,7 +3403,7 @@ describe("dictation availability during practice", () => {
     delete overrides.dictation_availability;
     window.dispatchEvent(new Event("focus")); await settle();
     expect($("#done-keys").hidden).toBe(false);
-    expect($("#done-how").textContent).toContain("Hold");
+    expect($("#done-how").textContent).toMatch(/hold/i);
     expect(calls).not.toContain("auth_get_state");
   });
 
@@ -3043,7 +3414,7 @@ describe("dictation availability during practice", () => {
     expect($("#done-how").textContent).toMatch(/permission/i);
     expect($("#done-keys").hidden).toBe(true);
     $("#done-recover").click(); await settle();
-    expect(visibleStep()).toBe("permissions");
+    expect(visibleStep()).toBe("typing");
     perms.accessibility = true;
     window.dispatchEvent(new Event("focus")); await settle();
     await clickNext();
@@ -3218,22 +3589,22 @@ describe("setup keeps the engine the user has", () => {
   });
 
   it("offers a different recommendation and saves it only when the user picks it", async () => {
-    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2550, reason: "Plenty of memory." } });
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2550, reason: "Plenty of memory." } });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
-    expect($("#setup-dictation-label").textContent).toContain("Parakeet, fast");
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet Standard");
     const use = $<HTMLButtonElement>("#setup-use-recommended");
     expect(use.hidden).toBe(false);
-    expect(use.textContent).toContain("Parakeet full precision");
+    expect(use.textContent).toContain("Parakeet Max");
     use.click(); await settle();
-    expect($("#setup-dictation-label").textContent).toBe("Parakeet full precision");
+    expect($("#setup-dictation-label").textContent).toBe("Parakeet Max");
     expect(use.hidden).toBe(true);
     await clickNext();
     expect(backend.stt_engine).toBe("parakeet_fp32");
   });
 
   it("leaves the engine alone when the recommendation is not picked", async () => {
-    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet full precision", size_mb: 2550, reason: "" } });
+    overrides.system_profile = () => ({ chip: "Apple M4 Max", memory_gb: 64, cores: 16, recommended: { engine: "parakeet_fp32", label: "Parakeet Max", size_mb: 2550, reason: "" } });
     perms = { microphone: true, accessibility: true }; backend.onboarding_step = 4;
     await boot();
     await clickNext();
@@ -3462,10 +3833,10 @@ describe("saving", () => {
 
   it("optional saves fail quietly and never block the next step", async () => {
     overrides.set_settings = () => { throw new Error("unknown field"); };
-    perms = { microphone: true, accessibility: true }; backend.onboarding_step = 1;
-    await boot();
+    perms = { microphone: true, accessibility: true };
+    await bootAt("typing");
     await clickNext();
-    expect(visibleStep()).toBe("use");
+    expect(visibleStep()).toBe("shortcut");
     expect($("#ob-note").textContent).toBe("");
   });
 });

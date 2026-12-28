@@ -1,6 +1,7 @@
 //! Real programs in real terminals: small shell scripts, never an agent.
 use super::*;
 use crate::terminal::started;
+use std::cell::RefCell;
 use std::sync::Condvar;
 
 /// Generous: the test computer may be busy with other work.
@@ -77,6 +78,103 @@ fn run(code: &str) -> (Arc<Pty>, Arc<Notes>) {
     let notes = Arc::new(Notes::default());
     let pty = Pty::start(script(code), size(80, 24), 0, notes.clone()).unwrap();
     (pty, notes)
+}
+
+/// Lets bytes through, or fails like a terminal that is gone.
+type Spoil = Box<dyn FnMut(&[u8]) -> io::Result<usize> + Send>;
+
+/// A writer that takes the first `takes` writes and then no more. Whatever it
+/// took goes on to the terminal behind it, if there is one.
+pub(in crate::factory_terminals) struct Spoiled {
+    behind: Box<dyn Write + Send>,
+    /// Asked before each write.
+    takes: Spoil,
+}
+
+impl Write for Spoiled {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = (self.takes)(bytes)?;
+        self.behind.write_all(&bytes[..count])?;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.behind.flush()
+    }
+}
+
+thread_local! {
+    static SPOIL: RefCell<Option<Spoil>> = const { RefCell::new(None) };
+}
+
+/// The next terminal this thread starts asks `takes` before each write.
+pub(in crate::factory_terminals) fn spoil_next(
+    takes: impl FnMut(&[u8]) -> io::Result<usize> + Send + 'static,
+) {
+    SPOIL.with(|spoil| *spoil.borrow_mut() = Some(Box::new(takes)));
+}
+
+pub(super) fn spoiled(behind: Box<dyn Write + Send>) -> Box<dyn Write + Send> {
+    match SPOIL.with(|spoil| spoil.borrow_mut().take()) {
+        Some(takes) => Box::new(Spoiled { behind, takes }),
+        None => behind,
+    }
+}
+
+pub(in crate::factory_terminals) fn broken() -> io::Error {
+    io::ErrorKind::BrokenPipe.into()
+}
+
+/// A message, and what will be told about it.
+fn message(text: &str, then_return: bool) -> (Message, Receiver<Outcome>) {
+    let (told, outcome) = mpsc::channel();
+    let message = Message {
+        bytes: text.into(),
+        then_return,
+        may: Box::new(|| true),
+        told: Box::new(move |outcome| told.send(outcome).unwrap()),
+    };
+    (message, outcome)
+}
+
+/// An input without a program: what `takes` lets through ends up in the list.
+fn in_memory(
+    mut takes: impl FnMut(&[u8]) -> io::Result<usize> + Send + 'static,
+) -> (Input, Arc<Mutex<Vec<u8>>>) {
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let list = taken.clone();
+    let writer = Spoiled {
+        behind: Box::new(io::sink()),
+        takes: Box::new(move |bytes| {
+            let count = takes(bytes)?;
+            lock(&list).extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }),
+    };
+    (Input::start(Box::new(writer)), taken)
+}
+
+impl Input {
+    fn send(&self, text: &str, then_return: bool) -> Receiver<Outcome> {
+        self.send_if(text, then_return, || true)
+    }
+
+    fn send_if(
+        &self,
+        text: &str,
+        then_return: bool,
+        may: impl Fn() -> bool + Send + 'static,
+    ) -> Receiver<Outcome> {
+        let (message, outcome) = message(text, then_return);
+        self.push(Typed {
+            bytes: message.bytes,
+            then_return: message.then_return,
+            may: Some(Box::new(may)),
+            receipt: Receipt(Some(message.told)),
+        })
+        .unwrap();
+        outcome
+    }
 }
 
 /// The number a script printed after `name`, followed by a dot.
@@ -163,18 +261,123 @@ fn a_character_printed_in_two_halves_is_shown_whole() {
 
 #[test]
 fn a_return_is_not_part_of_the_text_before_it() {
-    // `dd` shows what a single read returns.
-    let (pty, notes) =
-        run("stty raw -echo; printf ready:; dd bs=100 count=1 2>/dev/null; printf :; dd bs=100 count=1 2>/dev/null | od -An -c");
-    notes.until_text("ready:");
-    pty.write_and_return(b"hello".to_vec()).unwrap();
-    notes.until_end();
-    assert!(
-        notes.text().starts_with("ready:hello:"),
-        "{:?}",
-        notes.text()
+    // Measured where it is written: a busy computer may read both at once.
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let seen = writes.clone();
+    let (input, _) = in_memory(move |bytes| {
+        lock(&seen).push((bytes.to_vec(), Instant::now()));
+        Ok(bytes.len())
+    });
+    let outcome = input.send("hello", true);
+    assert_eq!(outcome.recv_timeout(PATIENCE), Ok(Outcome::Written));
+    let writes = lock(&writes);
+    let [(text, first), (key, second)] = writes.as_slice() else {
+        panic!("{writes:?}");
+    };
+    assert_eq!(
+        (text.as_slice(), key.as_slice()),
+        (&b"hello"[..], &b"\r"[..])
     );
-    assert!(notes.text().contains("\\r"));
+    assert!(second.duration_since(*first) >= BEFORE_RETURN);
+}
+
+#[test]
+fn a_message_is_written_only_when_its_return_is_too() {
+    let (input, taken) = in_memory(|bytes| Ok(bytes.len()));
+    let outcome = input.send("fix it", true);
+    assert_eq!(outcome.recv_timeout(PATIENCE), Ok(Outcome::Written));
+    assert_eq!(*lock(&taken), b"fix it\r");
+    // It is told once.
+    assert!(outcome.recv_timeout(PATIENCE).is_err());
+
+    // A terminal can take a text in pieces.
+    let (input, taken) = in_memory(|bytes| Ok(bytes.len().min(2)));
+    let outcome = input.send("fix it", true);
+    assert_eq!(outcome.recv_timeout(PATIENCE), Ok(Outcome::Written));
+    assert_eq!(*lock(&taken), b"fix it\r");
+}
+
+#[test]
+fn a_writer_that_fails_says_whether_anything_went_in() {
+    // How many bytes go in before it fails, and what that means.
+    for (room, taken_text, expected) in [
+        (0, "", Outcome::Unsent),
+        (3, "fix", Outcome::Uncertain),
+        // Between the text and its Return.
+        (6, "fix it", Outcome::Uncertain),
+    ] {
+        let mut room = room;
+        let (input, taken) = in_memory(move |bytes| {
+            let count = bytes.len().min(room);
+            room -= count;
+            if count == 0 {
+                Err(broken())
+            } else {
+                Ok(count)
+            }
+        });
+        let outcome = input.send("fix it", true);
+        assert_eq!(outcome.recv_timeout(PATIENCE), Ok(expected), "{taken_text}");
+        assert_eq!(*lock(&taken), taken_text.as_bytes());
+    }
+}
+
+#[test]
+fn a_message_is_asked_about_before_its_text_and_before_its_return() {
+    // How often it is allowed, and what goes in.
+    for (allowed, taken_text, expected) in [
+        (0, "", Outcome::HeldBack),
+        (1, "fix it", Outcome::Uncertain),
+        (2, "fix it\r", Outcome::Written),
+    ] {
+        let (input, taken) = in_memory(|bytes| Ok(bytes.len()));
+        let asked = AtomicUsize::new(0);
+        let may = move || asked.fetch_add(1, Ordering::Relaxed) < allowed;
+        let outcome = input.send_if("fix it", true, may);
+        assert_eq!(outcome.recv_timeout(PATIENCE), Ok(expected));
+        assert_eq!(*lock(&taken), taken_text.as_bytes());
+        // The terminal still takes the keys of the person.
+        input.push(Typed::keys(b"x".to_vec())).unwrap();
+        let after = input.send("", false);
+        assert_eq!(after.recv_timeout(PATIENCE), Ok(Outcome::Written));
+        assert_eq!(*lock(&taken), format!("{taken_text}x").as_bytes());
+    }
+}
+
+#[test]
+fn what_waits_behind_a_failed_write_was_not_sent() {
+    let (reached, at_writer) = mpsc::channel();
+    let (open, gate) = mpsc::channel::<()>();
+    let (input, taken) = in_memory(move |_| {
+        reached.send(()).unwrap();
+        let _ = gate.recv();
+        Err(broken())
+    });
+    let first = input.send("one", true);
+    at_writer.recv_timeout(PATIENCE).unwrap();
+    // The queue has taken these, and the writer dies before their turn.
+    let behind = [input.send("two", true), input.send("three", false)];
+    drop(open);
+    for outcome in [&first, &behind[0], &behind[1]] {
+        assert_eq!(outcome.recv_timeout(PATIENCE), Ok(Outcome::Unsent));
+    }
+    assert!(lock(&taken).is_empty());
+    // From now on it is refused at once, and nobody is told a second time.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let (message, outcome) = message("four", true);
+        let typed = Typed {
+            bytes: message.bytes,
+            then_return: true,
+            may: None,
+            receipt: Receipt(Some(message.told)),
+        };
+        if input.push(typed) == Err(NO_INPUT) {
+            assert!(outcome.recv_timeout(PATIENCE).is_err());
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
 }
 
 #[test]
@@ -356,6 +559,10 @@ fn a_program_that_does_not_read_holds_up_nobody() {
         accepted += 1;
     }
     assert_eq!(accepted, 4);
+    // A prompt is refused as well, and nothing is told about it later.
+    let (message, outcome) = message("fix it", true);
+    assert_eq!(pty.send(message), Err(NOT_READING));
+    assert!(outcome.recv_timeout(PATIENCE).is_err());
     assert!(start.elapsed() < Duration::from_secs(2));
     pty.stop();
     notes.until_end();

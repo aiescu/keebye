@@ -76,14 +76,7 @@ export function createIntegrations(openPricing: () => void, openCheck: () => voi
       status.dataset.hover = row.dataset.follows ? "Follows the Terminal mode switch above"
         : !row.dataset.agent ? "" : state === "on" ? "Keebye found this command on your computer" : "Keebye did not find this command on your computer";
     }
-    for (const button of document.querySelectorAll(".int-unlock, #factory-unlock")) write(button, checkDue ? "Check Pro access" : "Unlock with Pro");
-    const banner = document.getElementById("factory-locked");
-    if (!banner) return;
-    banner.hidden = !locked("aiFactory");
-    banner.querySelector("h2")!.textContent = checkDue ? "Coding tasks are paused" : "Run a coding agent with Pro";
-    banner.querySelector("p")!.textContent = checkDue
-      ? "Keebye needs to check your Pro access online. You can still paste drafts into ChatGPT or Claude."
-      : "Use an installed coding agent with Pro. You can paste drafts into ChatGPT or Claude on the free plan.";
+    for (const button of document.querySelectorAll(".int-unlock")) write(button, checkDue ? "Check Pro access" : "Unlock with Pro");
   }
 
   function setCapabilities(next: Capabilities | null | undefined, overdue = false): void {
@@ -166,7 +159,7 @@ export function createIntegrations(openPricing: () => void, openCheck: () => voi
     for (const button of document.querySelectorAll<HTMLButtonElement>(".int-cat")) {
       button.addEventListener("click", () => showCategory(button.dataset.cat!));
     }
-    for (const button of document.querySelectorAll<HTMLButtonElement>(".int-unlock, #factory-unlock")) {
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".int-unlock")) {
       button.addEventListener("click", () => checkDue ? openCheck() : openPricing());
     }
     document.getElementById("mcp-retry")?.addEventListener("click", () => void loadCommands());

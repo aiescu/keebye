@@ -1,6 +1,6 @@
 //! Dashboard numbers and small derived values: day bucketing, streaks, words
-//! per minute, the referral code and the model recommendation. Pure: the shell
-//! turns timestamps into local day numbers and reads the hardware.
+//! per minute and the model recommendation. Pure: the shell turns timestamps
+//! into local day numbers and reads the hardware.
 
 use serde::Serialize;
 
@@ -110,18 +110,6 @@ pub fn word_count(spoken: Option<u64>, text: &str) -> u64 {
     spoken.unwrap_or_else(|| text.split_whitespace().count() as u64)
 }
 
-/// An 8-digit referral code derived from an account key. FNV-1a (64-bit) is
-/// spelled out here so the code never changes with the Rust release, and the
-/// key is salted so the code is not a hash anyone else computes from the id.
-pub fn referral_code(account_key: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in b"keebye-referral:".iter().chain(account_key.as_bytes()) {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{:08}", hash % 100_000_000)
-}
-
 /// Optional speech model suggestion for the languages and uses selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Recommendation {
@@ -229,18 +217,6 @@ mod tests {
         assert_eq!(word_count(Some(4), "one two"), 4);
         assert_eq!(word_count(None, "  one two\nthree "), 3);
         assert_eq!(word_count(None, ""), 0);
-    }
-
-    #[test]
-    fn referral_code_is_eight_stable_digits_that_hide_the_key() {
-        let code = referral_code("user-123");
-        assert_eq!(code.len(), 8);
-        assert!(code.bytes().all(|b| b.is_ascii_digit()));
-        assert_eq!(code, referral_code("user-123"));
-        assert_ne!(code, referral_code("user-124"));
-        assert!(!code.contains("123"));
-        // Pinned: the code must not change between releases.
-        assert_eq!(referral_code("user-123"), "21546574");
     }
 
     #[test]

@@ -1,6 +1,4 @@
 import { isWindows } from "./platform";
-import type { Destination } from "./factory-route";
-import type { TaskAgent } from "./settings-types";
 
 // Keep asset selection local. A newer backend may advertise an unknown
 // terminal or agent, but its label must never become a URL or HTML.
@@ -40,13 +38,6 @@ export function glyph(name: "terminal" | "code" | "content-copy" | "chat"): HTML
 
 export function terminalIcon(): HTMLImageElement {
   return appIcon(isWindows() ? "windows-terminal" : "terminal");
-}
-
-export function destinationIcon(dest: Destination, agent?: TaskAgent): HTMLImageElement {
-  if (dest === "chatgpt" || dest === "claude") return appIcon(dest);
-  if (agent === "claude") return appIcon("claude-code");
-  if (agent === "codex") return appIcon("codex");
-  return terminalIcon();
 }
 
 function knownIcon(name: string): HTMLImageElement | undefined {

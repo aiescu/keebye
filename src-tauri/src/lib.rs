@@ -3,6 +3,7 @@
 // Windows arm behind `#[cfg]`, exposing the same public API so the orchestration
 // modules (`app_state`, `injector`) need no platform branches. See
 // `docs/WINDOWS.md` for what is implemented vs stubbed on Windows.
+pub mod agent_chat;
 pub mod app_state;
 pub mod ask;
 mod assistant;
@@ -11,12 +12,15 @@ pub mod auth;
 pub mod db;
 pub mod db_key;
 pub mod entitlements;
+pub mod factory_runs;
 pub mod factory_tasks;
 pub mod factory_terminals;
+mod first_run;
 pub mod focus;
 pub mod hotkey_tap;
 pub mod injector;
 pub mod insights;
+pub mod invite;
 pub mod keep_awake;
 pub mod local_agents;
 pub mod local_ipc;
@@ -24,6 +28,7 @@ pub mod mcp_stdio;
 pub mod model_fetch;
 mod model_hash;
 pub mod model_progress;
+pub mod notices;
 pub mod overlay;
 pub mod paste_key;
 pub mod pasteboard;
@@ -104,6 +109,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tray::ask_in_app_menu(&handle)?;
             overlay::create(&handle)?;
+            notices::start(&handle);
 
             // Show the settings window whenever the tray (or anything else) emits
             // `open-settings`. Creation is deferred off this emit callback rather
@@ -156,6 +162,8 @@ pub fn run() {
                 });
             }
 
+            agent_chat::instructions::tidy();
+
             // Sign-in is required: this decides the launch window (login when
             // signed out, onboarding on an authenticated first run), validates
             // any stored session, and starts the token-refresh loop.
@@ -205,6 +213,13 @@ pub fn run() {
             app_state::validate_custom_hotkey,
             app_state::hotkey_status,
             app_state::set_hotkey_capture,
+            first_run::key_lesson,
+            first_run::microphone_check,
+            first_run::open_system_page,
+            #[cfg(target_os = "macos")]
+            first_run::typing_page,
+            #[cfg(target_os = "macos")]
+            first_run::system_languages,
             app_state::set_settings,
             app_state::permissions_ok,
             app_state::permissions_status,
@@ -229,7 +244,7 @@ pub fn run() {
             app_state::llm_polish_status,
             insights::insights_stats,
             insights::system_profile,
-            insights::referral_info,
+            invite::invite_open,
             model_progress::model_download_status,
             mcp_stdio::agent_tool_path,
             ask::ask_pending,
@@ -241,6 +256,13 @@ pub fn run() {
             assistant::factory_drafts,
             assistant::factory_discard,
             assistant::factory_paste,
+            notices::factory_states,
+            notices::factory_needs_you,
+            notices::notice_card,
+            notices::notice_area,
+            notices::notice_later,
+            notices::notice_open,
+            notices::notice_target,
             factory_tasks::tasks_status,
             factory_tasks::tasks_projects,
             factory_tasks::tasks_choose_project,
@@ -250,14 +272,22 @@ pub fn run() {
             factory_tasks::tasks_respond,
             factory_tasks::tasks_cancel,
             factory_tasks::tasks_pending_draft,
+            factory_tasks::tasks_keep_review,
+            factory_tasks::tasks_kept_review,
             factory_tasks::tasks_activity,
             factory_tasks::tasks_agents,
+            factory_runs::runs_open,
+            factory_runs::runs_continue,
+            factory_runs::runs_limits,
+            factory_runs::runs_remove,
+            factory_runs::runs_remove_all,
             factory_terminals::terminals_list,
             factory_terminals::terminals_open,
             factory_terminals::terminals_attach,
             factory_terminals::terminals_input,
             factory_terminals::terminals_resize,
             factory_terminals::terminals_send,
+            factory_terminals::terminals_draft,
             factory_terminals::terminals_plan,
             factory_terminals::terminals_restart,
             factory_terminals::terminals_close,
@@ -266,6 +296,20 @@ pub fn run() {
             factory_terminals::terminals_projects,
             factory_terminals::terminals_choose_project,
             factory_terminals::terminals_agents,
+            agent_chat::agent_setup,
+            agent_chat::agent_save,
+            agent_chat::agent_choose,
+            agent_chat::agent_folders,
+            agent_chat::agent_choose_folder,
+            agent_chat::agent_chats,
+            agent_chat::agent_chat,
+            agent_chat::agent_send,
+            agent_chat::agent_stop,
+            agent_chat::agent_retry,
+            agent_chat::agent_options,
+            agent_chat::agent_rename,
+            agent_chat::agent_delete,
+            factory_terminals::agent_sign_in,
             factory_terminals::quit::terminals_quit_question,
             factory_terminals::quit::terminals_quit,
             terminal::supported_targets,
@@ -277,6 +321,8 @@ pub fn run() {
             app_state::history_recover_last,
             auth::auth_get_state,
             auth::auth_open_login,
+            auth::account_plan_now,
+            auth::account_plan_refresh,
             auth::auth_open_site,
             auth::auth_logout,
             auth::auth_cancel_login,
@@ -291,8 +337,11 @@ pub fn run() {
                 auth::reopen(app);
             }
             if let tauri::RunEvent::Exit = event {
+                // Before the reset, which takes this for a sign-out.
+                agent_chat::close();
                 assistant::reset(app);
                 factory_terminals::end_all();
+                factory_runs::settle();
                 if let Some(state) = app.try_state::<app_state::AppState>() {
                     state.shutdown();
                 }

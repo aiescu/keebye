@@ -31,6 +31,7 @@
 .g-code { --symbol: url("/icons/ui/code.png"); }
 .g-content-copy { --symbol: url("/icons/ui/content-copy.png"); }
 .g-desktop-mac { --symbol: url("/icons/ui/desktop-mac.png"); }
+.g-edit { --symbol: url("/icons/ui/edit.png"); }
 .g-email { --symbol: url("/icons/ui/email-outline.png"); }
 .g-extension { --symbol: url("/icons/ui/extension-outline.png"); }
 [aria-selected="true"] .g-extension { --symbol: url("/icons/ui/extension.png"); }
@@ -61,3 +62,4 @@
 [aria-selected="true"] .g-settings { --symbol: url("/icons/ui/settings.png"); }
 .g-terminal { --symbol: url("/icons/ui/terminal.png"); }
 .g-sidebar { --symbol: url("/icons/ui/view-sidebar-outline.png"); }
+.g-web { --symbol: url("/icons/ui/web.png"); }

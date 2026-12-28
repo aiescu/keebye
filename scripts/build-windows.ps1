@@ -139,6 +139,9 @@ if ($LASTEXITCODE -ne 0) { Fail "Packaging failed." }
 foreach ($item in @("nsis\*.exe", "msi\*.msi")) {
   $files = Get-ChildItem -Path (Join-Path $output "bundle\$item") -File
   if (!$files) { Fail "The builder produced no $item installer." }
-  foreach ($file in $files) { Ok $file.FullName }
+  foreach ($file in $files) {
+    Ok $file.FullName
+    Write-Host "       SHA-256 $((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLower())"
+  }
 }
 Write-Host "These local installers are unsigned." -ForegroundColor DarkGray

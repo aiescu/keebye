@@ -59,7 +59,7 @@ fn lock(state: &Mutex<ChildState>) -> MutexGuard<'_, ChildState> {
 }
 
 /// Ends what a run is busy with: its program, or its wait for a reset.
-pub(super) struct Cancellation(Busy);
+pub(crate) struct Cancellation(Busy);
 
 enum Busy {
     Program(Weak<Mutex<ChildState>>),
@@ -91,9 +91,9 @@ impl Cancellation {
     }
 }
 
-pub(super) struct Process(Arc<Mutex<ChildState>>);
+pub(crate) struct Process(Arc<Mutex<ChildState>>);
 
-pub(super) struct Budget {
+pub(crate) struct Budget {
     _done: mpsc::Sender<()>,
     deadline: Instant,
 }

@@ -1,0 +1,2 @@
+# Kee is told the same on every system, whatever Git does to line ends.
+crates/keebye-core/src/agent/*.md text eol=lf

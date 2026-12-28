@@ -1,6 +1,6 @@
 [package]
 name = "keebye"
-version = "0.1.0"
+version = "0.3.0"
 description = "A Tauri App"
 authors = ["Keebye"]
 edition = "2021"
@@ -128,6 +128,7 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
     "NSPasteboard",
     "NSPasteboardItem",
+    "NSScreen",
     "NSWorkspace",
     "NSRunningApplication",
 ] }

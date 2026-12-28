@@ -1,17 +1,29 @@
 name: Windows client checks
-# This branch has no release credentials. Run only on explicit validation
-# commits while developing the desktop client. Never sign or publish a build.
+# Starts only by hand, for one exact commit. It reads the repository and has no
+# release credentials: it never signs or publishes a build.
 on:
-  push:
-    branches: [feat/open-sky-dictation]
-    paths:
-      - .github/workflows/windows-client.yml
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit to check, all 40 characters
+        required: true
+        type: string
 permissions:
   contents: read
 
 jobs:
+  commit:
+    name: Exact commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse a branch or a short number, which can mean another commit tomorrow
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: '[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]'
   native:
     name: Windows x64 client
+    needs: commit
     runs-on: windows-2022
     timeout-minutes: 90
     env:
@@ -27,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Check build prerequisites
         shell: pwsh
@@ -214,3 +227,11 @@ jobs:
           ./scripts/build-windows.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/check-windows-package.ps1 -BuildProfile release
+      - name: Record the commit and the hashes of the installers
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem 'target\release\bundle\nsis\*.exe', 'target\release\bundle\msi\*.msi' -File -ErrorAction Stop
+          @("Commit $(git rev-parse HEAD)", '') + @($files | Get-FileHash -Algorithm SHA256 | ForEach-Object {
+            "- $($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)"
+          }) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append

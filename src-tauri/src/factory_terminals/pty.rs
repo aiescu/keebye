@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use keebye_core::delivery::Outcome;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 
 use super::output::{CursorQuestion, Decoder, Kept, Pace, Piece};
@@ -40,6 +41,7 @@ const LEFT_BEHIND: Duration = Duration::from_secs(3);
 
 const NOT_STARTED: &str = "The program could not be started. Check that it is still installed.";
 const NOT_READING: &str = "The program is not reading what you type.";
+const NO_INPUT: &str = "This terminal does not take any more input.";
 pub(super) const ENDED: &str = "The program in this terminal has ended.";
 
 pub(super) trait Watch: Send + Sync + 'static {
@@ -93,6 +95,8 @@ impl Pty {
         let pair = portable_pty::native_pty_system().openpty(size)?;
         let reader = pair.master.try_clone_reader()?;
         let writer = writer(pair.master.as_ref())?;
+        #[cfg(all(test, target_os = "macos"))]
+        let writer = tests::spoiled(writer);
         let mut child = pair.slave.spawn_command(command)?;
         // The program has its own handle. Ours would keep the terminal open.
         drop(pair.slave);
@@ -147,16 +151,19 @@ impl Pty {
         (kept.seq(), kept.replay())
     }
 
-    /// Queues input and returns at once.
+    /// Queues the person's keys and returns at once.
     pub fn write(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
-        self.input.push(Input::keys(bytes))
+        self.input.push(Typed::keys(bytes))
     }
 
-    /// Queues a text and the Return that sends it. Nothing comes between them.
-    pub fn write_and_return(&self, bytes: Vec<u8>) -> Result<(), &'static str> {
+    /// Queues something Keebye sends. Its receipt hears what became of it,
+    /// unless this refuses it: then nothing was written.
+    pub fn send(&self, message: Message) -> Result<(), &'static str> {
         self.input.push(Typed {
-            bytes,
-            then_return: true,
+            bytes: message.bytes,
+            then_return: message.then_return,
+            may: Some(message.may),
+            receipt: Receipt(Some(message.told)),
         })
     }
 
@@ -229,9 +236,59 @@ fn writer(master: &dyn MasterPty) -> anyhow::Result<Box<dyn Write + Send>> {
     master.take_writer()
 }
 
+/// Something Keebye sends, and who wants to know what became of it.
+pub(super) struct Message {
+    pub bytes: Vec<u8>,
+    /// Press Return after it. Nothing comes between the two.
+    pub then_return: bool,
+    pub may: May,
+    pub told: Told,
+}
+
+/// Asked right before the text and again right before its Return, from the
+/// thread that writes.
+pub(super) type May = Box<dyn Fn() -> bool + Send>;
+/// Called once, from the thread that writes.
+pub(super) type Told = Box<dyn FnOnce(Outcome) + Send>;
+
 struct Typed {
     bytes: Vec<u8>,
     then_return: bool,
+    /// `None` for the person's own keys.
+    may: Option<May>,
+    receipt: Receipt,
+}
+
+impl Typed {
+    fn keys(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            then_return: false,
+            may: None,
+            receipt: Receipt(None),
+        }
+    }
+
+    fn may(&self) -> bool {
+        self.may.as_ref().is_none_or(|may| may())
+    }
+}
+
+/// Tells what became of something. Whatever is dropped on the way was not sent.
+struct Receipt(Option<Told>);
+
+impl Receipt {
+    fn tell(&mut self, outcome: Outcome) {
+        if let Some(told) = self.0.take() {
+            told(outcome);
+        }
+    }
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        self.tell(Outcome::Unsent);
+    }
 }
 
 struct Input {
@@ -240,13 +297,6 @@ struct Input {
 }
 
 impl Input {
-    fn keys(bytes: Vec<u8>) -> Typed {
-        Typed {
-            bytes,
-            then_return: false,
-        }
-    }
-
     fn start(writer: Box<dyn Write + Send>) -> Self {
         let (queue, typed) = mpsc::channel();
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -255,35 +305,63 @@ impl Input {
         Self { queue, waiting }
     }
 
-    fn push(&self, typed: Typed) -> Result<(), &'static str> {
+    /// Who hears of a refusal here is not told a second time.
+    fn push(&self, mut typed: Typed) -> Result<(), &'static str> {
         let bytes = typed.bytes.len();
         if self.waiting.load(Ordering::Relaxed) + bytes > INPUT_WAITING {
+            typed.receipt.0 = None;
             return Err(NOT_READING);
         }
         self.waiting.fetch_add(bytes, Ordering::Relaxed);
-        self.queue.send(typed).map_err(|_| ENDED)
+        self.queue.send(typed).map_err(|refused| {
+            let mut typed = refused.0;
+            typed.receipt.0 = None;
+            NO_INPUT
+        })
     }
 }
 
 /// Ends when the terminal is gone or nobody can type into it any more.
 fn write(mut writer: Box<dyn Write + Send>, queue: &Receiver<Typed>, waiting: &AtomicUsize) {
-    for typed in queue {
-        let bytes = typed.bytes.len();
-        let written = writer
-            .write_all(&typed.bytes)
-            .and_then(|()| writer.flush())
-            .and_then(|()| {
-                if !typed.then_return {
-                    return Ok(());
-                }
-                thread::sleep(BEFORE_RETURN);
-                writer.write_all(b"\r").and_then(|()| writer.flush())
-            });
-        waiting.fetch_sub(bytes, Ordering::Relaxed);
+    for mut typed in queue {
+        let written = put_all(writer.as_mut(), &typed);
+        waiting.fetch_sub(typed.bytes.len(), Ordering::Relaxed);
+        typed.receipt.tell(written.unwrap_or_else(|failed| failed));
         if written.is_err() {
             return;
         }
     }
+}
+
+/// The text and its Return. An error ends the terminal's input.
+fn put_all(writer: &mut dyn Write, typed: &Typed) -> Result<Outcome, Outcome> {
+    if !typed.may() {
+        return Ok(Outcome::HeldBack);
+    }
+    put(writer, &typed.bytes)?;
+    if typed.then_return {
+        thread::sleep(BEFORE_RETURN);
+        // From here on the text stands there without its Return.
+        if !typed.may() {
+            return Ok(Outcome::Uncertain);
+        }
+        put(writer, b"\r").map_err(|_| Outcome::Uncertain)?;
+    }
+    Ok(Outcome::Written)
+}
+
+/// Says after a failure whether anything went in.
+fn put(writer: &mut dyn Write, bytes: &[u8]) -> Result<(), Outcome> {
+    let mut left = bytes;
+    while !left.is_empty() {
+        match writer.write(left) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Ok(count) if count > 0 => left = &left[count..],
+            _ if left.len() == bytes.len() => return Err(Outcome::Unsent),
+            _ => return Err(Outcome::Uncertain),
+        }
+    }
+    writer.flush().map_err(|_| Outcome::Uncertain)
 }
 
 enum News {
@@ -427,4 +505,4 @@ fn next(news: &Receiver<News>, due: Option<Instant>) -> Result<Option<News>, Rec
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "pty_tests.rs"]
-mod tests;
+pub(super) mod tests;

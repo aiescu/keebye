@@ -40,7 +40,7 @@ export function reservedForAltGr({ hotkey, factory_modifier }: Pair): boolean {
     || (hotkey === "RightOption" && factory_modifier === "Control"));
 }
 
-export const altGrHint = "Keebye reserves this shortcut for AltGr. Choose Right Shift + Right Ctrl for Factory.";
+export const altGrHint = "Keebye reserves this shortcut for AltGr. Choose Right Shift + Right Ctrl to draft.";
 
 export function conflictingKeys(pair: Pair): boolean {
   const { hotkey, factory_modifier: modifier } = pair;

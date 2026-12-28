@@ -103,7 +103,7 @@ function viewOf({ availability, model, hotkey, settings, pipeline, question }: F
   if (terminal === false && !question) return plain("wait", "This terminal has ended", "Start it again, or click another terminal to talk to that one");
   const key = keyName(settings, hotkey.armed), tap = settings.dictation_mode === "tap";
   const goes = question ? "Your words answer the question of an agent."
-    : `Your words go ${terminal ? "into " + called(terminal) : "where the cursor is"}.`;
+    : `Your words go ${terminal ? "to " + called(terminal) : "where the cursor is"}.`;
   return {
     look: "ready", text: tap ? "Tap" : "Hold", key, rest: question ? "to answer an agent" : "to talk", to: terminal && !question ? "to " + called(terminal) : undefined,
     say: "Ready to dictate", hint: `${tap ? `Tap ${key}, speak, then tap it again.` : `Hold ${key} while you speak.`} ${goes}`,
