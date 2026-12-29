@@ -1129,6 +1129,9 @@ function wireTry(): void {
   const another = $<HTMLButtonElement>("try-another");
   const status = $("try-cheer");
   const labels = { recording: "Listening…", transcribing: "Transcribing…", injecting: "Inserting text…" };
+  // How long the next event may take before it counts as lost. A recording ends by itself after five
+  // minutes, and the first transcription may have to load the model. Esc gives the controls back at once.
+  const patience = { recording: 310_000, transcribing: 60_000, injecting: 60_000 };
   let phase: keyof typeof labels | undefined;
   let received = false;
   let leaving = false;
@@ -1171,7 +1174,7 @@ function wireTry(): void {
     else if (state !== "transcribing" && state !== "injecting") { release(state === "idle"); return; }
     phase = state;
     clearTimeout(timer);
-    timer = window.setTimeout(() => release(), 5000);
+    timer = window.setTimeout(() => release(), patience[phase]);
     another.disabled = backBtn.disabled = true;
     practicePanel.classList.remove("is-celebrating");
     status.dataset.waiting = "true";

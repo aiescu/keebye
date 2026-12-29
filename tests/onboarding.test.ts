@@ -3189,6 +3189,31 @@ describe("dictation availability during practice", () => {
     expect(field.value).toBe("Bună ziua!");
   });
 
+  it("greets the words of a long practice dictation too", async () => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field"), said = $("#try-cheer");
+    phase("recording");
+    // The app ends a recording after five minutes.
+    vi.advanceTimersByTime(300_000);
+    expect(said.textContent).toMatch(/listening/i);
+    phase("transcribing");
+    vi.advanceTimersByTime(20_000);
+    expect(said.textContent).toMatch(/transcribing/i);
+    phase("injecting");
+    field.value = "Bună ziua!"; field.dispatchEvent(new Event("input"));
+    phase("idle");
+    expect(said.textContent).toContain("Your words are here");
+  });
+
+  it("gives the controls back when the end of a recording is never told", async () => {
+    await practice();
+    phase("recording");
+    expect(next().disabled).toBe(true);
+    vi.advanceTimersByTime(310_000);
+    expect(next().disabled).toBe(false);
+    expect($("#try-cheer").textContent).toBe("");
+  });
+
   it.each(["blur", "timeout", "escape", "idle"])("releases practice on %s and ignores a late injection", async reason => {
     await practice();
     const field = $<HTMLTextAreaElement>("#try-field");
@@ -3196,7 +3221,7 @@ describe("dictation availability during practice", () => {
     expect(next().disabled).toBe(true);
     if (reason === "blur") window.dispatchEvent(new Event("blur"));
     if (reason === "escape") field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    if (reason === "timeout") vi.advanceTimersByTime(6000);
+    if (reason === "timeout") vi.advanceTimersByTime(60_000);
     if (reason === "idle") phase("idle");
     phase("injecting");
     expect(next().disabled).toBe(false);
