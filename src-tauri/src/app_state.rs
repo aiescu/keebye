@@ -3745,11 +3745,14 @@ mod premerge_state_tests {
         .unwrap();
     }
 
-    /// History locked with `HISTORY_KEY`, as a crash leaves it: the last row is
-    /// still in the write-ahead log.
     fn locked_history() -> PathBuf {
+        crashed_history(Some(HISTORY_KEY))
+    }
+
+    /// History as a crash leaves it: the last row is still in the write-ahead log.
+    fn crashed_history(key: Option<&str>) -> PathBuf {
         let (source, path) = (new_history_path(), new_history_path());
-        let db = Db::open_keyed(&source, Some(HISTORY_KEY)).unwrap();
+        let db = Db::open_keyed(&source, key).unwrap();
         save_a_row(&db, "keep me");
         for file in ["keebye.db", "keebye.db-wal"] {
             std::fs::copy(source.with_file_name(file), path.with_file_name(file)).unwrap();
@@ -3829,6 +3832,89 @@ mod premerge_state_tests {
             drop(db);
             assert!(db::is_locked(&path), "{seed}");
             assert_old_history_opens(&path);
+        }
+    }
+
+    /// What stands beside the history, by name.
+    fn beside(path: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|file| {
+                let file = file.unwrap();
+                let bytes = std::fs::read(file.path()).unwrap();
+                (file.file_name().into_string().unwrap(), bytes)
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn locking_or_unlocking_that_was_cut_off_loses_nothing_and_leaves_no_copy() {
+        let key = || Ok(Some(HISTORY_KEY.into()));
+        for locked in [true, false] {
+            // The copy that Keebye was writing: locked if the history was not.
+            let (copied, tag) = if locked {
+                (None, "dec")
+            } else {
+                (Some(HISTORY_KEY), "enc")
+            };
+            let source = new_history_path();
+            let db = Db::open_keyed(&source, copied).unwrap();
+            save_a_row(&db, "keep me");
+            drop(db);
+            let whole = std::fs::read(&source).unwrap();
+            let _ = std::fs::remove_dir_all(source.parent().unwrap());
+            let copy = format!("keebye.db.{tag}-tmp");
+            // Ended before the copy, in the middle of it, after it.
+            for size in [None, Some(0), Some(whole.len() / 2), Some(whole.len())] {
+                // The setting is as it was, or was changed back since.
+                for encrypt in [true, false] {
+                    let case = format!("locked {locked}, copy {size:?}, encrypt {encrypt}");
+                    let path = crashed_history(locked.then_some(HISTORY_KEY));
+                    if let Some(size) = size {
+                        std::fs::write(path.with_file_name(&copy), &whole[..size]).unwrap();
+                        let journal = path.with_file_name(format!("{copy}-journal"));
+                        std::fs::write(journal, "keep me").unwrap();
+                    }
+                    let db = open_history_at(&path, encrypt, key, || panic!("made a key")).unwrap();
+                    let rows = db.list(10, 0).unwrap();
+                    assert_eq!(rows.len(), 1, "{case}");
+                    assert_eq!(rows[0].text, "keep me", "{case}");
+                    let files = beside(&path);
+                    let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+                    assert_eq!(
+                        names,
+                        ["keebye.db", "keebye.db-shm", "keebye.db-wal"],
+                        "{case}"
+                    );
+                    let readable = files.iter().any(|(_, bytes)| {
+                        bytes
+                            .windows(b"keep me".len())
+                            .any(|part| part == b"keep me")
+                    });
+                    assert_eq!(readable, !encrypt, "{case}");
+                    drop(db);
+                    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_beside_a_history_that_does_not_open_is_left_alone() {
+        // It may be all that can still be read.
+        for key in [None, Some("f".repeat(64))] {
+            for encrypt in [true, false] {
+                let path = locked_history();
+                let copy = path.with_file_name("keebye.db.dec-tmp");
+                std::fs::write(&copy, "keep me").unwrap();
+                let opened =
+                    open_history_at(&path, encrypt, || Ok(key.clone()), || panic!("made a key"));
+                assert!(opened.is_err());
+                assert_eq!(std::fs::read(&copy).unwrap(), b"keep me");
+                assert_old_history_opens(&path);
+            }
         }
     }
 

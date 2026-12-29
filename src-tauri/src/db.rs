@@ -143,6 +143,10 @@ impl Db {
         db.prune()?;
         db.prune_runs()?;
         tidy_log(&db.lock());
+        // The history opens, so nobody needs what a conversion left that was cut off.
+        for tag in ["enc", "dec"] {
+            remove_copy(&tmp_sibling(path, tag));
+        }
         Ok(db)
     }
 
@@ -375,52 +379,68 @@ pub fn is_locked(path: &Path) -> bool {
 
 /// Convert the plaintext DB at `path` into a SQLCipher-encrypted one keyed by
 /// `key`, atomically. Call only on a plaintext file (check
-/// [`is_plaintext_sqlite`] first). Schema + data are copied via
-/// `sqlcipher_export`; `user_version` is re-established by [`migrate`] on the
-/// next keyed open, so it need not be copied here.
+/// [`is_plaintext_sqlite`] first).
 pub fn encrypt_in_place(path: &Path, key: &str) -> Result<()> {
-    let tmp = tmp_sibling(path, "enc");
-    let _ = std::fs::remove_file(&tmp);
-    {
-        let conn = Connection::open(path)
-            .with_context(|| format!("open plaintext db {}", path.display()))?;
-        conn.execute(
-            "ATTACH DATABASE ?1 AS target KEY ?2",
-            rusqlite::params![tmp.to_string_lossy(), key],
-        )
-        .context("attach encrypted target")?;
-        conn.query_row("SELECT sqlcipher_export('target')", [], |_| Ok(()))
-            .context("sqlcipher_export to encrypted target")?;
-        conn.execute("DETACH DATABASE target", [])
-            .context("detach encrypted target")?;
-    }
-    swap_into_place(&tmp, path)
+    convert(path, None, key, "enc")
 }
 
 /// Convert the SQLCipher-encrypted DB at `path` (opened with `key`) back into a
 /// plaintext DB, atomically. Used when the user turns the `history_encrypted`
 /// setting off. A wrong key fails here (before anything is clobbered).
 pub fn decrypt_in_place(path: &Path, key: &str) -> Result<()> {
-    let tmp = tmp_sibling(path, "dec");
-    let _ = std::fs::remove_file(&tmp);
-    {
-        let conn = Connection::open(path)
-            .with_context(|| format!("open encrypted db {}", path.display()))?;
+    convert(path, Some(key), "", "dec")
+}
+
+/// Copy the DB at `path` under `new_key` (none is empty) and put the copy in its
+/// place. Schema + data are copied via `sqlcipher_export`; `user_version` is
+/// re-established by [`migrate`] on the next open, so it need not be copied here.
+///
+/// Keebye can end at any moment of this. So the file at `path` holds everything
+/// until the copy takes its place in one step, and a copy that is found later is
+/// never the only one: [`Db::open_keyed`] removes it.
+fn convert(path: &Path, key: Option<&str>, new_key: &str, tag: &str) -> Result<()> {
+    let tmp = tmp_sibling(path, tag);
+    let conn = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+    if let Some(key) = key {
         apply_key(&conn, key)?;
-        // Force a read so a wrong key errors now, before we touch the file.
-        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .context("read encrypted source (wrong key?)")?;
-        conn.execute(
-            "ATTACH DATABASE ?1 AS target KEY ''",
-            rusqlite::params![tmp.to_string_lossy()],
-        )
-        .context("attach plaintext target")?;
-        conn.query_row("SELECT sqlcipher_export('target')", [], |_| Ok(()))
-            .context("sqlcipher_export to plaintext target")?;
-        conn.execute("DETACH DATABASE target", [])
-            .context("detach plaintext target")?;
     }
-    swap_into_place(&tmp, path)
+    // Force a read so a wrong key errors now, before we touch any file.
+    conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+        .context("read the source (wrong key?)")?;
+    // The log goes before the copy comes, so nothing may be left in it.
+    empty_log(&conn)?;
+    remove_copy(&tmp);
+    let copied = copy_to(&conn, &tmp, new_key);
+    drop(conn);
+    copied
+        .and_then(|()| swap_into_place(&tmp, path))
+        .inspect_err(|_| remove_copy(&tmp))
+}
+
+fn copy_to(conn: &Connection, tmp: &Path, key: &str) -> Result<()> {
+    conn.execute(
+        "ATTACH DATABASE ?1 AS target KEY ?2",
+        rusqlite::params![tmp.to_string_lossy(), key],
+    )
+    .context("attach the target")?;
+    conn.query_row("SELECT sqlcipher_export('target')", [], |_| Ok(()))
+        .context("sqlcipher_export to the target")?;
+    conn.execute("DETACH DATABASE target", [])
+        .context("detach the target")?;
+    Ok(())
+}
+
+/// Remove a copy that did not take the place of the DB, with its journal. An
+/// unlocked one can be read by anyone with access to the folder.
+fn remove_copy(tmp: &Path) {
+    for file in [tmp.to_path_buf(), sidecar(tmp, "-journal")] {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("keebye: could not remove {} ({e})", file.display());
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A sibling temp path `<name>.<tag>-tmp` next to `path`, for staging a migrated DB.
@@ -436,6 +456,12 @@ fn tmp_sibling(path: &Path, tag: &str) -> PathBuf {
 /// Atomically replace `dest` with `tmp`, removing `dest`'s now-stale WAL
 /// sidecars (`-wal` / `-shm`) so they can't corrupt the freshly migrated file.
 fn swap_into_place(tmp: &Path, dest: &Path) -> Result<()> {
+    // The power can fail too: the copy has to be on the disk before the rest goes.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(tmp)
+        .and_then(|file| file.sync_all())
+        .with_context(|| format!("save {}", tmp.display()))?;
     let _ = std::fs::remove_file(sidecar(dest, "-wal"));
     let _ = std::fs::remove_file(sidecar(dest, "-shm"));
     std::fs::rename(tmp, dest)
@@ -1121,6 +1147,29 @@ pub(crate) mod tests {
         assert_eq!(all.len(), 2, "all rows survive migration");
         assert_eq!(all[0].text, "second note");
         assert_eq!(db.search("first", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_conversion_never_drops_rows_that_are_still_in_the_log() {
+        // While another program reads the file, the last row stays in the log.
+        let path = tmp_db("busy_conversion");
+        let (db, _) = unlocked_history(&path);
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM dictations;")
+            .unwrap();
+        db.record(&sample("the last one")).unwrap();
+        drop(db);
+        assert!(encrypt_in_place(&path, KEY).is_err());
+        assert!(!tmp_sibling(&path, "enc").exists());
+        drop(reader);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.latest().unwrap().unwrap().text, "the last one");
+        assert_eq!(db.list(10, 0).unwrap().len(), 4);
+        drop(db);
+        encrypt_in_place(&path, KEY).unwrap();
+        let db = Db::open_keyed(&path, Some(KEY)).unwrap();
+        assert_eq!(db.list(10, 0).unwrap().len(), 4);
     }
 
     #[test]
