@@ -16,6 +16,8 @@
 
 use std::collections::HashMap;
 
+use crate::languages::Languages;
+
 /// Minimum fraction of the input's spoken words that must survive into the
 /// output. A faithful cleanup keeps most words (it only trims fillers and fixes
 /// punctuation); regurgitation/paraphrase shares almost none of them.
@@ -131,7 +133,7 @@ const OPPOSITE_PREFIXES: [&str; 27] = [
 /// Returns true when `output` is a plausible cleaned-up version of `input`
 /// (retains most of the spoken words, no runaway expansion or repetition).
 /// Used to reject LLM hallucination/regurgitation and fall back to rule-based.
-pub fn passes(input: &str, output: &str) -> bool {
+pub fn passes(input: &str, output: &str, languages: &Languages) -> bool {
     if output.trim().is_empty() {
         return false;
     }
@@ -155,7 +157,7 @@ pub fn passes(input: &str, output: &str) -> bool {
     }
 
     // The "no" of "thursday no wait friday" negates nothing.
-    let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text)));
+    let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text, languages)));
     let content = words(input);
     let taken_back = taken_back(
         &content,
@@ -209,7 +211,10 @@ pub fn passes(input: &str, output: &str) -> bool {
     // Dropped-content guard, on the input without its fillers and stutters.
     let mut gained = lost_words(&kept, &said);
     gained.retain(|&i| !in_tokens.contains(&kept[i]));
-    if drops_content(&said, &kept, &gained, output) || !same_order(&said, &kept) {
+    if drops_content(&said, &kept, &gained, output)
+        || !same_order(&said, &kept)
+        || drops_he(input, &said, &kept, languages)
+    {
         return false;
     }
 
@@ -415,6 +420,11 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
         return true;
     }
     lost.retain(|i| !back.contains(i));
+    // The prompt asks for fillers to be removed. An "um" that is still here is a
+    // word: "um 14 Uhr", "um carro".
+    if lost.iter().any(|&i| said[i] == "um") {
+        return true;
+    }
     // A model that stops early loses the end. The last word may be a fixed one,
     // or the day of "5 May".
     let end = (0..said.len()).rev().find(|i| !back.contains(i));
@@ -450,6 +460,21 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
     }
     let most = DROP_BASE + joiners.min(spoken / DROP_PER_INPUT_WORDS);
     dropped > most.min(spoken / DROP_ONE_IN)
+}
+
+/// Whether the output lost an "er" that may be a word: "he" in German, "is" in
+/// Danish, "there" in Dutch and "you" in Swedish.
+fn drops_he(input: &str, said: &[String], kept: &[String], languages: &Languages) -> bool {
+    let words: Vec<&str> = input.split_whitespace().collect();
+    let is_word = |(i, w): (usize, &&str)| {
+        matches!(w.trim_matches(|c: char| !c.is_alphanumeric()), "er" | "Er")
+            && languages.may_be(
+                &["de", "da", "nl", "sv"],
+                &words[..i].join(" "),
+                &words[i + 1..].join(" "),
+            )
+    };
+    lost_words(said, kept).iter().any(|&i| said[i] == "er") && words.iter().enumerate().any(is_word)
 }
 
 /// Whether the words that both texts say equally often come in the same order.
@@ -1574,11 +1599,79 @@ fn tokenize(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn languages(codes: &[&str]) -> Languages {
+        Languages::new(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+    }
+
+    fn passes(input: &str, output: &str) -> bool {
+        super::passes(input, output, &Languages::default())
+    }
+
     #[test]
     fn faithful_cleanup_passes() {
         assert!(passes(
             "um so the the test starts now",
             "So the test starts now."
+        ));
+    }
+
+    #[test]
+    fn a_word_that_is_only_a_filler_in_english_may_not_go() {
+        for (language, spoken, edited) in [
+            ("de", "wir treffen uns um 14 uhr", "Wir treffen uns 14 Uhr."),
+            (
+                "de",
+                "sie bittet um rückruf bis morgen",
+                "Sie bittet Rückruf bis morgen.",
+            ),
+            (
+                "de",
+                "ich weiß dass er morgen kommt",
+                "Ich weiß, dass morgen kommt.",
+            ),
+            (
+                "pt",
+                "ele quer comprar um carro novo",
+                "Ele quer comprar carro novo.",
+            ),
+            (
+                "da",
+                "mødet er flyttet til fredag",
+                "Mødet flyttet til fredag.",
+            ),
+            (
+                "da",
+                "Er mødet flyttet til fredag?",
+                "Mødet flyttet til fredag?",
+            ),
+            ("nl", "ik denk er morgen aan", "Ik denk morgen aan."),
+            (
+                "sv",
+                "jag ringer er i morgon bitti",
+                "Jag ringer i morgon bitti.",
+            ),
+        ] {
+            for chosen in [&[language][..], &["en", language], &[]] {
+                let chosen = languages(chosen);
+                assert!(!super::passes(spoken, edited, &chosen), "{edited}");
+            }
+        }
+        for (spoken, edited) in [
+            ("um i think er we should go", "I think we should go."),
+            ("can you um send it er today", "Can you send it today?"),
+        ] {
+            for chosen in [&["en"][..], &["en", "de", "da"], &["ro"], &[]] {
+                assert!(
+                    super::passes(spoken, edited, &languages(chosen)),
+                    "{edited}"
+                );
+            }
+        }
+        // What was taken back may still go.
+        assert!(super::passes(
+            "wir treffen uns um drei ich meine um vier",
+            "Wir treffen uns um vier.",
+            &languages(&["de"]),
         ));
     }
 

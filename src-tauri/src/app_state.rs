@@ -80,6 +80,7 @@ use keebye_core::hotkey::{Cmd, Note, Trigger};
 use keebye_core::inject_plan::{
     may_continue, not_inserted, plan_injection, FocusInfo, InjectPlan, Stop,
 };
+use keebye_core::languages::Languages;
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
@@ -1390,11 +1391,9 @@ impl Policy for AppPolicy {
         // This asks another app, so not while the settings are locked.
         let bundle = self.utterance.app_in_front();
         let settings = lock_settings(&self.settings);
-        let (terminal_mode, voice_commands) = pro_switches(
-            settings.terminal_mode,
-            settings.voice_commands,
-            capabilities(&self.app),
-        );
+        let caps = capabilities(&self.app);
+        let (terminal_mode, voice_commands) =
+            pro_switches(settings.terminal_mode, settings.voice_commands, caps);
         let enhancement_enabled = bundle
             .and_then(|bundle| settings.per_app_enhancement.get(&bundle).copied())
             .unwrap_or(settings.enhancement_default);
@@ -1421,6 +1420,7 @@ impl Policy for AppPolicy {
             terminal,
             command_target,
             names,
+            languages: written_languages(&settings, caps.canary),
         }
     }
 }
@@ -4760,6 +4760,28 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn the_text_is_cleaned_up_in_the_languages_it_can_be_in() {
+        let new = |codes: &[&str]| {
+            Languages::new(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+        };
+        let mut settings = Settings {
+            languages: vec!["en".into(), "de".into()],
+            stt_language: "pt".into(),
+            ..Settings::default()
+        };
+        assert_eq!(written_languages(&settings, true), new(&["en", "de"]));
+        // Canary only hears its own language, whatever was chosen in setup.
+        settings.stt_engine = "canary".into();
+        assert_eq!(written_languages(&settings, true), new(&["pt"]));
+        settings.translate_to_english = true;
+        assert_eq!(written_languages(&settings, true), new(&["en"]));
+        // Without Pro, Parakeet listens instead of Canary.
+        assert_eq!(written_languages(&settings, false), new(&["en", "de"]));
+        settings.stt_engine = "native".into();
+        assert_eq!(written_languages(&settings, true), new(&[]));
+    }
+
+    #[test]
     fn terminal_mode_and_voice_commands_are_pro_only() {
         let free = crate::entitlements::Capabilities::default();
         let pro = crate::entitlements::Capabilities::for_status(Some("pro"));
@@ -5139,6 +5161,18 @@ fn effective_engine(setting: &str, canary: bool) -> SttEngineKind {
     match SttEngineKind::parse(setting) {
         kind if kind.is_canary() && !canary => SttEngineKind::Parakeet(Precision::Int8),
         kind => kind,
+    }
+}
+
+/// The languages a transcript can be in. Canary hears only the one that is set
+/// for it, and may translate it. Apple Speech hears the one of the system,
+/// whatever the user chose.
+fn written_languages(settings: &Settings, canary: bool) -> Languages {
+    match effective_engine(&settings.stt_engine, canary) {
+        SttEngineKind::Native => Languages::default(),
+        kind if !kind.is_canary() => Languages::new(&settings.languages),
+        _ if settings.translate_to_english => Languages::new(&["en".into()]),
+        _ => Languages::new(std::slice::from_ref(&settings.stt_language)),
     }
 }
 

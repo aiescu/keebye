@@ -1070,7 +1070,7 @@ function languageProfileHint(): string {
   }
   if (engine === "native" && !isWindows()) return "Apple Speech uses the system language. This list is saved for other engines.";
   if (engine === "cloud") return "Select one language as a hint for cloud dictation, or several for automatic detection.";
-  return "Parakeet detects the language as you speak. Your choices help it use the right writing system.";
+  return "Parakeet detects the language as you speak. Your choices help it use the right writing system and tell a filler from a word.";
 }
 
 function renderBuildHint(engine: string): void {

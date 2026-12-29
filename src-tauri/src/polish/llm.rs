@@ -35,6 +35,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
 use keebye_core::cleanup;
+use keebye_core::languages::Languages;
 use keebye_core::polish_prompt::{self, Rejection};
 use keebye_core::session::Polisher;
 
@@ -171,14 +172,14 @@ impl LocalLlmPolisher {
 
     /// Diagnostic: run one generation and report raw output, timings, the
     /// final text `polish` would return, and why it fell back (if it did).
-    pub fn trace(&mut self, text: &str) -> PolishTrace {
+    pub fn trace(&mut self, text: &str, languages: &Languages) -> PolishTrace {
         let start = Instant::now();
         let generation = self.generate(text);
-        let decision = decide(text, &generation);
+        let decision = decide(text, languages, &generation);
         PolishTrace {
             generation: generation.map_err(|e| format!("{e:#}")),
             fallback: decision.as_ref().err().cloned(),
-            final_text: decision.unwrap_or_else(|_| cleanup::cleanup(text)),
+            final_text: decision.unwrap_or_else(|_| cleanup::cleanup(text, languages)),
             total: start.elapsed(),
         }
     }
@@ -278,15 +279,15 @@ impl LocalLlmPolisher {
 }
 
 impl Polisher for LocalLlmPolisher {
-    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+    fn polish(&mut self, text: &str, languages: &Languages, enhancement_enabled: bool) -> String {
         if !enhancement_enabled {
             return text.to_string();
         }
         if text.trim().is_empty() {
-            return cleanup::cleanup(text);
+            return cleanup::cleanup(text, languages);
         }
         let generation = self.generate(text);
-        match decide(text, &generation) {
+        match decide(text, languages, &generation) {
             Ok(polished) => {
                 if let Ok(g) = &generation {
                     eprintln!(
@@ -299,18 +300,24 @@ impl Polisher for LocalLlmPolisher {
             }
             Err(reason) => {
                 eprintln!("keebye: polish: using rule-based cleanup ({reason})");
-                cleanup::cleanup(text)
+                cleanup::cleanup(text, languages)
             }
         }
     }
 }
 
 /// The polished text, or why the rule-based cleanup is used instead.
-fn decide(text: &str, generation: &Result<Generation>) -> std::result::Result<String, String> {
+fn decide(
+    text: &str,
+    languages: &Languages,
+    generation: &Result<Generation>,
+) -> std::result::Result<String, String> {
     match generation {
         Err(e) => Err(format!("model error: {e:#}")),
         Ok(g) if g.timed_out => Err(Rejection::TimedOut.to_string()),
-        Ok(g) => polish_prompt::accept(text, &g.raw, g.completed).map_err(|r| r.to_string()),
+        Ok(g) => {
+            polish_prompt::accept(text, &g.raw, languages, g.completed).map_err(|r| r.to_string())
+        }
     }
 }
 
@@ -372,19 +379,31 @@ mod tests {
 
     #[test]
     fn budget_exhaustion_rejects_plausible_prefix() {
-        let decision = decide(INPUT, &generation(PREFIX, false, false));
+        let decision = decide(
+            INPUT,
+            &Languages::default(),
+            &generation(PREFIX, false, false),
+        );
         assert!(decision.unwrap_err().contains("token budget"));
     }
 
     #[test]
     fn deadline_falls_back() {
-        let decision = decide(INPUT, &generation(PREFIX, false, true));
+        let decision = decide(
+            INPUT,
+            &Languages::default(),
+            &generation(PREFIX, false, true),
+        );
         assert_eq!(decision.unwrap_err(), Rejection::TimedOut.to_string());
     }
 
     #[test]
     fn model_error_falls_back() {
-        let decision = decide(INPUT, &Err(anyhow::anyhow!("decode failed")));
+        let decision = decide(
+            INPUT,
+            &Languages::default(),
+            &Err(anyhow::anyhow!("decode failed")),
+        );
         assert!(decision.unwrap_err().contains("decode failed"));
     }
 
@@ -392,8 +411,12 @@ mod tests {
     fn completed_cleanup_is_used() {
         let complete = INPUT.trim_start_matches("um ");
         assert_eq!(
-            decide(INPUT, &generation(complete, true, false)),
-            Ok(polish_prompt::sweep(complete))
+            decide(
+                INPUT,
+                &Languages::default(),
+                &generation(complete, true, false)
+            ),
+            Ok(polish_prompt::sweep(complete, &Languages::default()))
         );
     }
 
@@ -401,6 +424,7 @@ mod tests {
     fn echoed_transcript_falls_back() {
         let decision = decide(
             "hello what's up",
+            &Languages::default(),
             &generation("hello what's up", true, false),
         );
         assert_eq!(decision.unwrap_err(), Rejection::Unchanged.to_string());

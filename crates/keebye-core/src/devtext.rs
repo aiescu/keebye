@@ -3467,7 +3467,7 @@ mod tests {
                 "pass --dry-run, then review @src-tauri/src/app_state.rs",
             ),
         ] {
-            let polished = polisher.polish(&shaped, enabled);
+            let polished = polisher.polish(&shaped, &Default::default(), enabled);
             assert_eq!(finish(&polished, &agent), expected);
         }
         let text = "Pass double dash dry dash run.";

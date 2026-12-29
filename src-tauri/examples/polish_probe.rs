@@ -15,6 +15,7 @@ fn main() -> anyhow::Result<()> {
     use std::time::Instant;
 
     use keebye_core::cleanup;
+    use keebye_core::languages::Languages;
     use keebye_lib::model_fetch::LLM_MODEL_FILE;
     use keebye_lib::polish::LocalLlmPolisher;
 
@@ -63,8 +64,8 @@ fn main() -> anyhow::Result<()> {
             println!("===== round {} =====", round + 1);
         }
         for s in samples {
-            let trace = polisher.trace(s);
-            let rule = cleanup::cleanup(s);
+            let trace = polisher.trace(s, &Languages::default());
+            let rule = cleanup::cleanup(s, &Languages::default());
             println!("IN   : {s}");
             match &trace.generation {
                 Ok(g) => {

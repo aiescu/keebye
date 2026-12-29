@@ -57,7 +57,9 @@ cleaned by Qwen3-1.7B (Q4_K_M, ~1.28 GB) running on device through
    small word that matters ("almost", "except", "maybe", "if"). Added emoji and
    bold marks are not noticed. Fillers and what the speaker took back
    ("thursday no wait friday") may come on top, up to `6 + words / 10` words in
-   all, as long as the correction itself stays. Joined forms (`parse_config`,
+   all, as long as the correction itself stays. "Um" and "er" must stay where
+   they can be a word of a language the person chose, as in the German "um 14
+   Uhr" and "er kommt". Joined forms (`parse_config`,
    `src/config.rs`) and figures for spoken numbers are not counted as new.
    The words that both texts say equally often must come in the same order, so
    "anna owes bob money" cannot become "Bob owes Anna money", nor "is it ready"

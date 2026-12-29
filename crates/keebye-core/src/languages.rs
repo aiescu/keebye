@@ -1,0 +1,122 @@
+//! The languages a person dictates in, for the rules that change words.
+//!
+//! "Um" is a hesitation in English, "around" in German and "a" in Portuguese. A
+//! rule that removes or replaces such a word asks [`Languages`] first. A filler
+//! that stays is a blemish and a lost word is damage, so in doubt the word stays.
+
+use crate::cleanup::ends_sentence;
+
+/// Language codes (ISO 639-1). Empty when nothing is known, as on an install
+/// from before setup asked for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Languages(Vec<String>);
+
+/// Small English words that no other offered language uses every day.
+const ENGLISH: &str = "
+    the and you your they them their this that these those it its with would could should can what
+    how when where why which who if because but please think need know get run ask use about from
+    into than there here some any being did does make maybe our today tomorrow yesterday really
+    again something anything say said tell going gonna every everything never always only first next
+    much many after before without between it's that's there's what's let's i'm i'll i've i'd you're you'll
+    we're we'll we've they're don't doesn't didn't can't couldn't won't wouldn't isn't
+";
+/// More of them, which Danish, Dutch, Polish or Swedish has too: "Kan I komme?"
+const ALSO_NORTHERN: &str = "I we is at of be he she have want are were or";
+const NORTHERN: &[&str] = &["da", "nl", "pl", "sv"];
+/// Small words that show another language, even around an English name.
+const OTHER: &str = "
+    der dem des das ist und mit von für bei nach im zum zur vom ein eine einen einem einer nicht
+    auch noch wir ich sie uns mich sich wie aber oder sind wird wurde zu es auf uhr bitte wenn dass
+    de da em uma não é foi para por que meu minha seu sua mais ao tem ele ela os dos
+    el los una con le les une un et est qui je tu il elle nous vous pour dans sur sans
+    che di sono nu să și că cu pe din este sunt
+    na se ne ni mi za što kaj sem smo ali kako že ale jak jest nie się
+    og och det den jeg jag ikke inte på som til av af har är het een dat niet voor zijn ik je
+";
+
+impl Languages {
+    /// "en-US" and "EN" count as "en".
+    pub fn new(codes: &[String]) -> Self {
+        let base = |code: &String| {
+            let base = code.trim().split(['-', '_']).next().unwrap_or("");
+            base.to_lowercase()
+        };
+        Self(codes.iter().map(base).filter(|c| !c.is_empty()).collect())
+    }
+
+    pub(crate) fn unknown(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn chosen(&self, code: &str) -> bool {
+        self.unknown() || self.0.iter().any(|c| c == code)
+    }
+
+    /// Whether the sentence around a word may be in one of the languages `codes`.
+    /// `before` and `after` are the text on both sides.
+    pub(crate) fn may_be(&self, codes: &[&str], before: &str, after: &str) -> bool {
+        let mut possible = codes.iter().filter(|c| self.chosen(c)).peekable();
+        if possible.peek().is_none() {
+            return false;
+        }
+        let northern = possible.any(|c| NORTHERN.contains(c));
+        !self.chosen("en") || !clearly_english(northern, before, after)
+    }
+}
+
+/// One English word after the place in question proves nothing, unless it is
+/// "the", because it can start a name: "Criei um how to". Nor does "I", which is
+/// "and" in Croatian.
+fn clearly_english(northern: bool, before: &str, after: &str) -> bool {
+    // IT and IST are no small words.
+    let small = |list: &str, w: &str| {
+        let acronym = w.chars().nth(1).is_some_and(char::is_uppercase);
+        let lower = w.to_lowercase();
+        !acronym && list.split_whitespace().any(|l| l == w || l == lower)
+    };
+    let english = |w: &String| small(ENGLISH, w) || !northern && small(ALSO_NORTHERN, w);
+    let bare = |w: &&str| {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .replace('’', "'")
+    };
+    let before: Vec<&str> = before.split_whitespace().collect();
+    let after: Vec<&str> = after.split_whitespace().collect();
+    let start = before.iter().rposition(|w| ends_sentence(w));
+    let end = after.iter().position(|w| ends_sentence(w));
+    let mut said: Vec<String> = before[start.map_or(0, |n| n + 1)..]
+        .iter()
+        .map(bare)
+        .collect();
+    let shown = said.iter().any(|w| w != "I" && english(w));
+    said.extend(after[..end.map_or(after.len(), |n| n + 1)].iter().map(bare));
+    (shown || said.iter().filter(|w| english(w)).count() > 1 || said.iter().any(|w| w == "the"))
+        && !said.iter().any(|w| small(OTHER, w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sentence_is_only_english_if_that_is_possible_and_clear() {
+        let may_be_german = |chosen: &[&str], text: &str| {
+            let chosen: Vec<String> = chosen.iter().map(|c| c.to_string()).collect();
+            let (before, after) = text.split_once("um").unwrap();
+            Languages::new(&chosen).may_be(&["de"], before, after)
+        };
+        let english = "I think um we should go";
+        assert!(may_be_german(&["de-DE"], english));
+        assert!(!may_be_german(&["DE", "en"], english));
+        assert!(!may_be_german(&[], english));
+        assert!(!may_be_german(&["en", "ro"], "Treffen um drei"));
+        for unclear in [
+            "Treffen um drei",
+            "Das Meeting ist um three",
+            "Startet um how to",
+            "Yes, you can. Treffen um drei. What is it?",
+        ] {
+            assert!(may_be_german(&[], unclear), "{unclear}");
+            assert!(may_be_german(&["en", "de"], unclear), "{unclear}");
+        }
+    }
+}

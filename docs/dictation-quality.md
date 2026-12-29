@@ -57,6 +57,15 @@ Checking files confirms the model on disk. Microphone and input
 permissions are separate. On Free, the check applies to the available
 Parakeet model and leaves your saved Canary preferences in place.
 
+## Words that are fillers in another language
+
+Cleanup takes out “um” and “uh”. In German and Portuguese “um” is an
+ordinary word. Choose every language you dictate in under **Settings →
+Speech**, in **Languages you speak**. “Um” then goes only where it stands
+between pauses, where you say it twice or in a sentence that is clearly
+English. If no language was ever chosen, Keebye judges by the sentence and
+keeps the word where it may be German or Portuguese.
+
 ## Correcting what you heard
 
 Choose **Correct** on a recent dictation in Home or History. Select the

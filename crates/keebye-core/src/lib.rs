@@ -21,6 +21,7 @@ pub mod inject_plan;
 pub mod insights;
 pub mod invite;
 pub mod key_lesson;
+pub mod languages;
 pub mod lexicon;
 pub mod metrics;
 pub mod mic_check;

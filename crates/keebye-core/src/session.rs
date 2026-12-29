@@ -56,6 +56,7 @@ use std::time::Duration;
 use crate::ask::{self, Destination, QuestionId};
 use crate::gesture::Gesture;
 use crate::hotkey;
+use crate::languages::Languages;
 use crate::{
     cleanup, devtext, gain, hints, lexicon,
     metrics::{self, DictationMetrics},
@@ -413,8 +414,9 @@ pub trait Polisher: Send {
     /// Transform a raw (already dictionary-applied) transcript into final text.
     /// Implementations must be safe to call on every utterance and must not
     /// panic. `enhancement_enabled` mirrors the per-app enhancement gate: when
-    /// `false`, implementations must return the input unchanged.
-    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String;
+    /// `false`, implementations must return the input unchanged. `languages`
+    /// are the ones the speaker chose.
+    fn polish(&mut self, text: &str, languages: &Languages, enhancement_enabled: bool) -> String;
 }
 
 /// The default [`Polisher`]: the zero-dependency rule-based [`cleanup::cleanup`]
@@ -424,9 +426,9 @@ pub trait Polisher: Send {
 pub struct RuleBasedPolisher;
 
 impl Polisher for RuleBasedPolisher {
-    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+    fn polish(&mut self, text: &str, languages: &Languages, enhancement_enabled: bool) -> String {
         if enhancement_enabled {
-            cleanup::cleanup(text)
+            cleanup::cleanup(text, languages)
         } else {
             text.to_string()
         }
@@ -434,8 +436,8 @@ impl Polisher for RuleBasedPolisher {
 }
 
 impl Polisher for Box<dyn Polisher> {
-    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
-        (**self).polish(text, enhancement_enabled)
+    fn polish(&mut self, text: &str, languages: &Languages, enhancement_enabled: bool) -> String {
+        (**self).polish(text, languages, enhancement_enabled)
     }
 }
 
@@ -455,6 +457,8 @@ pub struct PipelineContext {
     /// Names the speaker is likely to say (see [`hints`]), corrected in the
     /// transcript after the dictionary. Empty when there are none.
     pub names: Vec<hints::Hint>,
+    /// The languages the speaker chose, for the rules that change words.
+    pub languages: Languages,
 }
 
 /// A History selection can span a name we corrected or words joined by
@@ -472,7 +476,8 @@ fn displayed_phrases(raw: &str, displayed: String, ctx: &PipelineContext) -> Str
     }
     let names = hints::apply(raw, &ctx.names);
     let automatic = lexicon::apply(&names, &[], ctx.terminal.is_some());
-    if RuleBasedPolisher.polish(&automatic, ctx.enhancement_enabled) != displayed {
+    let polished = RuleBasedPolisher.polish(&automatic, &ctx.languages, ctx.enhancement_enabled);
+    if polished != displayed {
         return displayed;
     }
     crate::dictionary::apply_phrases(&displayed, &ctx.dictionary)
@@ -795,10 +800,10 @@ where
     /// Keep the user's words if an optional polisher produces a blank
     /// response. A recording containing only fillers can still clean to
     /// nothing, which the session handles before routing the result.
-    fn polish(&mut self, text: &str, enabled: bool) -> String {
-        let polished = self.polisher.polish(text, enabled);
+    fn polish(&mut self, text: &str, languages: &Languages, enabled: bool) -> String {
+        let polished = self.polisher.polish(text, languages, enabled);
         if polished.trim().is_empty() {
-            RuleBasedPolisher.polish(text, enabled)
+            RuleBasedPolisher.polish(text, languages, enabled)
         } else {
             polished
         }
@@ -971,14 +976,15 @@ where
                     Some(terminal) => {
                         let (shaped, still_prose) = devtext::apply(&dictionaried, terminal);
                         if still_prose {
-                            let polished = self.polish(&shaped, ctx.enhancement_enabled);
+                            let polished =
+                                self.polish(&shaped, &ctx.languages, ctx.enhancement_enabled);
                             devtext::finish(&polished, terminal)
                         } else {
                             prose = false;
                             shaped
                         }
                     }
-                    None => self.polish(&dictionaried, ctx.enhancement_enabled),
+                    None => self.polish(&dictionaried, &ctx.languages, ctx.enhancement_enabled),
                 };
                 if ctx.enhancement_enabled || !prose {
                     initial.restore(&mut text);
@@ -1383,6 +1389,7 @@ mod tests {
         terminal: Option<devtext::Context>,
         command_target: Option<devtext::Target>,
         names: Vec<hints::Hint>,
+        languages: Languages,
         begun: usize,
         no_preview: bool,
     }
@@ -1398,6 +1405,7 @@ mod tests {
                 terminal: self.terminal.clone(),
                 command_target: self.command_target,
                 names: self.names.clone(),
+                languages: self.languages.clone(),
             }
         }
         fn begin(&mut self) {
@@ -1414,7 +1422,7 @@ mod tests {
         seen: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>,
     }
     impl Polisher for SpyPolisher {
-        fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+        fn polish(&mut self, text: &str, _: &Languages, enhancement_enabled: bool) -> String {
             self.seen
                 .lock()
                 .expect("spy lock")
@@ -1460,6 +1468,7 @@ mod tests {
                 terminal: None,
                 command_target: None,
                 names: Vec::new(),
+                languages: Languages::new(&["en".into()]),
                 begun: 0,
                 no_preview: false,
             },
@@ -2633,6 +2642,7 @@ mod tests {
                     }),
                     command_target: None,
                     names: Vec::new(),
+                    languages: Languages::default(),
                     begun: 0,
                     no_preview: false,
                 },
@@ -3187,7 +3197,7 @@ mod tests {
     fn a_blank_polisher_result_falls_back_to_the_users_words() {
         struct Blank;
         impl Polisher for Blank {
-            fn polish(&mut self, _: &str, _: bool) -> String {
+            fn polish(&mut self, _: &str, _: &Languages, _: bool) -> String {
                 " \t\n".into()
             }
         }
