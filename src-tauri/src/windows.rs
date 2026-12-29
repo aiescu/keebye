@@ -9,6 +9,7 @@
 //! `NSPanel` and is unaffected by the policy change.
 
 mod frames;
+pub(crate) mod links;
 pub(crate) mod stage;
 mod steps;
 
@@ -319,7 +320,7 @@ fn build(
         }
         None => builder,
     };
-    let win = builder.build()?;
+    let win = links::stay_home(app, builder).build()?;
     // Only a Mac places a new window exactly.
     #[cfg(not(target_os = "macos"))]
     if let Some((frame, _)) = hidden {

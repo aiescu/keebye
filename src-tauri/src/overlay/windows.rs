@@ -9,12 +9,13 @@
 use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
 
 use super::Floating;
+use crate::windows::links::stay_home;
 
 /// Create a window and leave it present but visually empty.
 pub(crate) fn float(app: &AppHandle, floating: &Floating) -> tauri::Result<()> {
     let ((x, y), (width, height)) = (floating.position, floating.size);
     let url = WebviewUrl::App(floating.url.into());
-    let window = WebviewWindowBuilder::new(app, floating.label, url)
+    let window = stay_home(app, WebviewWindowBuilder::new(app, floating.label, url))
         .title("Keebye")
         .inner_size(width, height)
         .position(x, y)

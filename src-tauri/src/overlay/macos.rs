@@ -30,6 +30,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Size, We
 use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelBuilder, PanelLevel, StyleMask};
 
 use super::Floating;
+use crate::windows::links::stay_home;
 
 // Panel subclass: a floating panel that can never become the key/main window,
 // so it cannot take keyboard focus from the dictation target.
@@ -47,6 +48,7 @@ tauri_panel! {
 /// panel exists; its JS takes over from there.
 pub(crate) fn float(app: &AppHandle, floating: &Floating) -> tauri::Result<()> {
     let ((x, y), (width, height)) = (floating.position, floating.size);
+    let handle = app.clone();
     let panel = PanelBuilder::<_, PillPanel>::new(app, floating.label)
         .url(WebviewUrl::App(floating.url.into()))
         .position(Position::Logical(LogicalPosition { x, y }))
@@ -55,8 +57,9 @@ pub(crate) fn float(app: &AppHandle, floating: &Floating) -> tauri::Result<()> {
         .has_shadow(false)
         .collection_behavior(CollectionBehavior::new().can_join_all_spaces().stationary())
         .hides_on_deactivate(false)
-        .with_window(|w| {
-            w.title("Keebye")
+        .with_window(move |w| {
+            stay_home(&handle, w)
+                .title("Keebye")
                 .decorations(false)
                 .transparent(true)
                 .background_color(tauri::window::Color(0, 0, 0, 0))
