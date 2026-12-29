@@ -205,7 +205,7 @@ struct Options {
 fn options(agent: local_agents::Agent, access: Access, conversation: Conversation) -> Options {
     let fixed: &[&str] = match (agent, access) {
         // Without the tools that edit files. It can still read what Git knows,
-        // and asks before every other command.
+        // and asks before any other command that the person has not allowed.
         (local_agents::Agent::Claude, Access::Read) => &[
             "--permission-mode",
             "default",

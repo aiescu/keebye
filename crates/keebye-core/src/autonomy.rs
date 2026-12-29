@@ -26,7 +26,8 @@ pub enum Agent {
 pub enum Access {
     /// It has no tools that edit files.
     Read,
-    /// It asks before changes and commands, whatever its own settings say.
+    /// It asks before it changes a file. What the person allowed in the agent
+    /// itself runs without a question, and Codex runs commands that only read.
     Ask,
     /// It works on without asking, inside its own safety rules.
     Auto,
