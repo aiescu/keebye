@@ -239,6 +239,24 @@ mod tests {
     }
 
     #[test]
+    fn old_words_leave_the_file_while_keebye_runs() {
+        let path = tmp_db("old_words");
+        let db = Db::open(&path).unwrap();
+        db.save_run("me", &run("old", now_ms() - RETENTION_MS - 1000))
+            .unwrap();
+        // Saved before History was switched off: no new dictation clears it away.
+        db.lock()
+            .execute(
+                "INSERT INTO dictations (created_at, text, engine, language) VALUES (?1, ?2, 'native', 'en')",
+                rusqlite::params![now_ms() - RETENTION_MS - 1000, MARKER],
+            )
+            .unwrap();
+        assert!(readable_copies(&path) >= 2);
+        db.prune().unwrap();
+        assert_eq!(readable_copies(&path), 0);
+    }
+
+    #[test]
     fn a_run_that_cannot_be_read_hides_no_other() {
         let db = mem_db();
         db.save_run("me", &run("a", now_ms())).unwrap();

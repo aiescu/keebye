@@ -4,7 +4,7 @@
 //! One bundled-SQLite connection behind a `Mutex`, WAL mode, schema versioned via
 //! `PRAGMA user_version`. Successful eligible sessions retain sample and word
 //! counts alongside text, never audio. Rows are pruned to a bounded retention
-//! window on open and after every insert, so the store
+//! window on open, after every insert and once a day, so the store
 //! stays small and old dictations don't linger. This is a deliberate
 //! privacy-first contrast to cloud rivals that retain audio + transcripts
 //! server-side; everything here is local and the user can inspect or wipe it.
@@ -141,7 +141,6 @@ impl Db {
             keyed: key.is_some(),
         };
         db.prune()?;
-        db.prune_runs()?;
         tidy_log(&db.lock());
         // The history opens, so nobody needs what a conversion left that was cut off.
         for tag in ["enc", "dec"] {
@@ -282,10 +281,11 @@ impl Db {
         Ok(tidy_log(&conn) && rebuilt)
     }
 
-    /// Prune rows older than the retention window.
+    /// Prune dictations and runs older than the retention window. The lists leave
+    /// them out anyway, but their words are still in the file.
     pub fn prune(&self) -> Result<()> {
-        let conn = self.lock();
-        prune_conn(&conn, now_ms(), self.keyed)
+        prune_conn(&self.lock(), now_ms(), self.keyed)?;
+        self.prune_runs()
     }
 }
 

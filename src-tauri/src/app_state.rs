@@ -1536,6 +1536,18 @@ impl AppState {
         self.history.clone()
     }
 
+    /// Takes words that have become too old out of its file. Rebuilding the file
+    /// of a full month can take a moment, so nobody waits for it.
+    pub(crate) fn prune_history(&self) {
+        if let Some(db) = self.history_db() {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = db.prune() {
+                    eprintln!("keebye: could not clear old history ({e:#})");
+                }
+            });
+        }
+    }
+
     /// Why it did not, in the words of the History window.
     pub(crate) fn history_problem(&self) -> Option<String> {
         self.history_problem.clone()

@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keebye_core::account::{account_plan, read_billing, refusal, AccountPlan, Billing, Facts};
+use keebye_core::due::due;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Url};
 
@@ -44,6 +45,9 @@ const REFRESH_AHEAD_MS: i64 = 3_600_000;
 /// Background tick; the profile (plan) re-fetch runs every tenth tick (~10 min).
 const TICK: Duration = Duration::from_secs(60);
 const PROFILE_REFRESH_TICKS: u32 = 10;
+/// How often old words leave the history file while Keebye runs. A computer that
+/// is never switched off would otherwise keep them until the next start.
+const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn frontend_url() -> String {
     configured_url("KEEBYE_FRONTEND_URL", DEFAULT_FRONTEND_URL)
@@ -1668,16 +1672,23 @@ fn enforce_entitlement(app: &AppHandle) {
 }
 
 /// Minute tick: every ~10 minutes re-fetch the profile (plan changes) and renew
-/// a token that is due. Close to its expiry, try the renewal every minute.
+/// a token that is due. Close to its expiry, try the renewal every minute. Once
+/// a day the history lets go of what is too old, also while nobody is signed in.
 fn spawn_upkeep(app: AppHandle) {
     if dev_bypass() {
         return;
     }
     tauri::async_runtime::spawn(async move {
         let mut ticks: u32 = 0;
+        // Opening the history has just done it.
+        let mut pruned = SystemTime::now();
         loop {
             tokio::time::sleep(TICK).await;
             ticks = ticks.wrapping_add(1);
+            if due(pruned, PRUNE_EVERY, SystemTime::now()) {
+                pruned = SystemTime::now();
+                app.state::<crate::app_state::AppState>().prune_history();
+            }
             // Keep the hotkey gate synchronized with authentication.
             enforce_entitlement(&app);
             let Some((_, session)) = app.state::<AuthState>().snapshot() else {
