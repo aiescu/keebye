@@ -6,8 +6,7 @@
 
 use crate::cleanup::ends_sentence;
 
-/// Language codes (ISO 639-1). Empty when nothing is known, as on an install
-/// from before setup asked for them.
+/// Language codes (ISO 639-1). Empty when nothing is known. Then it can be any.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Languages {
     codes: Vec<String>,

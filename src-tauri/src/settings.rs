@@ -281,7 +281,7 @@ pub struct Settings {
     /// Languages the user speaks, as codes (`"en"`, `"ro"`, …), chosen in
     /// onboarding. Default empty: nothing is known, so no script guard runs
     /// (an install from before onboarding asked must not start rewriting
-    /// Cyrillic or Greek output).
+    /// Cyrillic or Greek output), and cleanup goes by the computer's languages.
     #[serde(default)]
     pub languages: Vec<String>,
     /// What the user dictates for (onboarding answers such as `"coding"`).

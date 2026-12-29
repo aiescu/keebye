@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn everyday_sentences_of_every_offered_language_keep_their_words() {
         for (language, sentences) in EVERYDAY {
-            // An old install has no list.
+            // Without a list it can be any language.
             for chosen in [&[*language][..], &["en", language], &[]] {
                 for said in *sentences {
                     let typed = super::cleanup(said, &languages(chosen));

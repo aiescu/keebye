@@ -4778,8 +4778,30 @@ mod premerge_state_tests {
         assert_eq!(written_languages(&settings, true), new(&["en"]));
         // Without Pro, Parakeet listens instead of Canary.
         assert_eq!(written_languages(&settings, false), new(&["en", "de"]));
+        // Apple Speech hears one language, and an empty list is not "any language".
         settings.stt_engine = "native".into();
-        assert_eq!(written_languages(&settings, true), new(&[]));
+        #[cfg(target_os = "macos")]
+        assert_ne!(written_languages(&settings, true), new(&["en", "de"]));
+        assert_ne!(written_languages(&settings, true), new(&[]));
+        let old = Settings::default();
+        assert_ne!(written_languages(&old, true), new(&[]));
+    }
+
+    #[test]
+    fn an_old_install_is_cleaned_up_in_the_languages_of_the_computer() {
+        let typed = |computer: &[&str], said: &str| {
+            let computer = computer.iter().map(|tag| tag.to_string()).collect();
+            keebye_core::cleanup::cleanup(said, &never_chosen(computer))
+        };
+        for computer in [&["en-US"][..], &["en-GB", "ro-RO"], &[]] {
+            assert_eq!(typed(computer, "Deploy um tomorrow"), "Deploy tomorrow.");
+            let said = "create a a new branch";
+            assert_eq!(typed(computer, said), "Create a new branch.");
+        }
+        let said = "Er bat um Hilfe.";
+        assert_eq!(typed(&["de-DE"], said), said);
+        let said = "I think um we should go.";
+        assert_eq!(typed(&["de-DE"], said), "I think we should go.");
     }
 
     #[test]
@@ -5170,11 +5192,23 @@ fn effective_engine(setting: &str, canary: bool) -> SttEngineKind {
 /// whatever the user chose.
 fn written_languages(settings: &Settings, canary: bool) -> Languages {
     match effective_engine(&settings.stt_engine, canary) {
-        SttEngineKind::Native => Languages::default(),
+        #[cfg(target_os = "macos")]
+        SttEngineKind::Native => Languages::new(&[stt::apple_speech::system_language()]),
+        kind if !kind.is_canary() && settings.languages.is_empty() => {
+            never_chosen(crate::first_run::system_languages())
+        }
         kind if !kind.is_canary() => Languages::new(&settings.languages),
         _ if settings.translate_to_english => Languages::new(&["en".into()]),
         _ => Languages::new(std::slice::from_ref(&settings.stt_language)),
     }
+}
+
+/// The languages of somebody whose Keebye is older than the question: those of the
+/// computer, and English, which Settings shows as chosen until then. The setting
+/// stays empty, because it also decides which letters may be typed.
+fn never_chosen(mut computer: Vec<String>) -> Languages {
+    computer.push("en".into());
+    Languages::new(&computer)
 }
 
 /// The language to name to the cloud engine: the one language the user says

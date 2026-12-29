@@ -273,13 +273,21 @@ pub fn system_languages() -> Vec<String> {
     listed.iter().map(|tag| tag.to_string()).collect()
 }
 
+/// The same on Windows, for the rules of dictation. Setup asks its page.
+#[cfg(target_os = "windows")]
+pub fn system_languages() -> Vec<String> {
+    use windows::System::UserProfile::GlobalizationPreferences;
+    GlobalizationPreferences::Languages()
+        .map(|listed| listed.into_iter().map(|tag| tag.to_string()).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn this_mac_names_its_languages_by_tag() {
+    fn this_computer_names_its_languages_by_tag() {
         for tag in system_languages() {
             assert!(
                 tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
