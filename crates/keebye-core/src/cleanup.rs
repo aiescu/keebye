@@ -215,10 +215,14 @@ fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
         "noventa",
         "cento",
     ];
-    let before = |n: usize| i.checked_sub(n).map_or("", |p| without_end_mark(words[p]));
-    let counted = one_of(next, DIGITS)
-        || one_of(before(1), DIGITS)
-        || before(1) == "e" && one_of(before(2), TENS);
+    // "Um, um, dois" is 112: the words on both sides of all of them count.
+    let start = i - words[..i].iter().rev().take_while(is_um).count();
+    let end = i + words[i..].iter().take_while(is_um).count();
+    let before = |at: usize, n: usize| at.checked_sub(n).map_or("", |p| without_end_mark(words[p]));
+    let after = words.get(end).map_or("", |w| without_end_mark(w));
+    let counted = one_of(after, DIGITS)
+        || one_of(before(start, 1), DIGITS)
+        || before(start, 1) == "e" && one_of(before(start, 2), TENS);
     if counted {
         return true;
     }
@@ -226,16 +230,15 @@ fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
     let may_be = |codes: &[&str]| languages.may_be(codes, &behind, &ahead);
     let pause = |w: &str| !w.ends_with(char::is_alphanumeric);
     // "Ich glaube um, um, wir gehen", but "wir ziehen um, um Geld zu sparen".
-    let start = i - words[..i].iter().rev().take_while(is_um).count();
-    let end = i + words[i..].iter().take_while(is_um).count();
     let twice = end - start > 1 && pause(words[end - 1]);
     let alone = words.len() == 1;
     if twice || (alone || pause(words[i])) && previous.is_none_or(pause) {
-        // Portuguese counts with it: "Quantos? Um, por favor."
+        // Portuguese counts with it: "Quantos? Um, por favor." Three in a row are 111.
         let one = alone && !languages.unknown()
+            || end - start > 2
             || one_of(next, &["por", "obrigado", "obrigada"])
-            || one_of(before(1), &["zero", "meia"])
-            || one_of(next, &["zero", "meia"]);
+            || one_of(before(start, 1), &["zero", "meia"])
+            || one_of(after, &["zero", "meia"]);
         return one && may_be(&["pt"])
             || previous.is_some_and(|w| w.ends_with(',')) && in_order_to(&words[i + 1..]);
     }
@@ -250,7 +253,7 @@ fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
                         || letter(|c| "üßãõçáêíóú".contains(c))
                         // English or Romanian has these, so they count only right before it.
                         || previous.is_some_and(|w| one_of(w, &["com", "em", "tem", "foi", "cada"]))
-                            && before(2) != "dot")
+                            && before(i, 2) != "dot")
         }
         // "Ich ziehe um, weil…" is part of the verb. A pause has a comma on both sides.
         _ => !other && (near(GERMAN) || near(PORTUGUESE)),
@@ -890,6 +893,24 @@ mod tests {
         assert_eq!(cleanup("um"), "");
         assert_eq!(super::cleanup("um", &languages(&[])), "");
         assert_eq!(super::cleanup("um", &languages(&["de"])), "");
+    }
+
+    #[test]
+    fn a_portuguese_number_keeps_every_one() {
+        for chosen in [&["pt"][..], &["en", "pt"], &[]] {
+            for said in [
+                "Ligue para o um, um, dois.",
+                "O código é um, um, dois, zero.",
+                "O código é zero, um, um.",
+                "O PIN é três, um, um, um.",
+                "O PIN é um um um um.",
+                "O PIN é um, um, um, um.",
+                "Meia, um, um, sete.",
+            ] {
+                let typed = super::cleanup(said, &languages(chosen));
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
     }
 
     #[test]
