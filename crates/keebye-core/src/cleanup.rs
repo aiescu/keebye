@@ -916,6 +916,20 @@ mod tests {
     }
 
     #[test]
+    fn um_before_a_number_stays_also_beside_an_english_name() {
+        for chosen in [&["en"][..], &["de"], &["en", "de"], &["en", "pt"], &[]] {
+            for said in [
+                "Treffen um 14 Uhr.",
+                "Heute Game of Thrones um 21:15.",
+                "Umsatz steigt laut Bank of America um 5 Prozent.",
+                "The Last of Us merece um 10.",
+            ] {
+                assert_eq!(super::cleanup(said, &languages(chosen)), said, "{chosen:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_romanian_letter_stays_and_a_stutter_goes() {
         for chosen in [&["ro"][..], &["en", "ro"], &[]] {
             for said in [
