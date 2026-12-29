@@ -133,11 +133,11 @@ fn two_words(words: &[&str], word: &str, ahead: &[&str], languages: &Languages) 
     };
     let codes: &[&str] = match (last.trim_end_matches(','), word) {
         // "Kommer I i morgen?" is "you" and "in", "Rozdział I i II" is "one and two".
-        ("I", "i") => &["da", "sv", "pl", "hr", "cs", "sk"],
+        ("I", "i") | ("i", "I") => &["da", "sv", "pl", "hr", "cs", "sk"],
         // "Huset vi bor i i dag", "tout ce qu'il y a a changé".
         ("i", "i") => &["da", "sv"],
-        ("a", "a") => &["fr"],
-        // "A a B jsou hotové" is "A and B".
+        // "Varianta a a varianta b" is "variant a and variant b".
+        ("a", "a") => &["fr", "cs", "sk", "pl", "sl", "hr"],
         ("A", "a") => &["cs", "sk", "pl", "sl", "hr"],
         // "Es kommt darauf an an welchem Tag", "wir ziehen um um Geld zu sparen".
         ("an", "an") => &["de"],
@@ -837,15 +837,16 @@ mod tests {
             "Um, por favor.",
             "Eles vivem em paz um com o outro.",
         ]),
-        ("hr", &["Poglavlje I i II su gotova.", "Nije mi palo na um.", "Zdrav um u zdravom tijelu.", "Imaj na um da sutra ne radimo."]),
-        ("sl", &["Zdrav um v zdravem telesu.", "Njegov um je bister.", "Um in srce sta pomembna."]),
-        ("cs", &["A a B jsou hotové.", "Ten člověk má um.", "Její um obdivují všichni.", "Je to lidský um."]),
-        ("sk", &["Ľudský um nemá hranice.", "Jeho um obdivujú všetci.", "Má um aj talent."]),
+        ("hr", &["Poglavlje I i II su gotova.", "Nije mi palo na um.", "Zdrav um u zdravom tijelu.", "Imaj na um da sutra ne radimo.", "Zamijeni poglavlje II i I u tekstu.", "Slovo a a zatim b."]),
+        ("sl", &["Zdrav um v zdravem telesu.", "Njegov um je bister.", "Um in srce sta pomembna.", "Točka a a ne b."]),
+        ("cs", &["A a B jsou hotové.", "Ten člověk má um.", "Její um obdivují všichni.", "Je to lidský um.", "Kapitola II i I jsou hotové.", "Varianta a a varianta b jsou stejné."]),
+        ("sk", &["Ľudský um nemá hranice.", "Jeho um obdivujú všetci.", "Má um aj talent.", "Bod a a bod b sú hotové."]),
         ("da", &[
             "Kommer I i morgen?",
             "Er I i gang?",
             "Hvornår er I i Aarhus?",
             "Kan I i stedet sende den på mandag?",
+            "Hvilken by er det i I bor?",
         ]),
         ("da", &["Er du klar?", "Hvad er klokken?", "Mødet er flyttet til fredag."]),
         ("nl", &["Er is nog koffie.", "Ik denk er morgen aan.", "Wat is er aan de hand?"]),
@@ -854,7 +855,7 @@ mod tests {
         ("it", &["Eh già, hai ragione.", "Ah, ho capito.", "Mm, che buono."]),
         ("fr", &["Tout ce qu'il y a a changé.", "Eh bien, on y va.", "Ah, je comprends.", "Hm, ce n'est pas sûr."]),
         ("ro", &["Eh, nu contează.", "Ah, am înțeles.", "Hm, nu cred."]),
-        ("pl", &["Rozdział I i II są gotowe.", "A a B to dwie różne rzeczy.", "Hm, nie wiem."]),
+        ("pl", &["Rozdział I i II są gotowe.", "A a B to dwie różne rzeczy.", "Klasa II i I jadą razem.", "Wariant a a potem wariant b.", "Hm, nie wiem."]),
         ("hu", &["Ah, értem.", "Hm, nem tudom.", "Eh, mindegy."]),
         ("fi", &["Ah, ymmärrän.", "Hm, en tiedä.", "He ovat jo täällä."]),
         ("et", &["Ah, saan aru.", "Hm, ma ei tea.", "Need on minu omad."]),
