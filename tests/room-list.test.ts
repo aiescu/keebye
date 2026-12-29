@@ -67,6 +67,29 @@ test("Tab reaches the row in use, and the arrows go through all states", () => {
   expect((document.activeElement as HTMLElement).dataset.run).toBe("c");
 });
 
+test("where the list is only marks, the keyboard passes by the rows that are not there", () => {
+  const talk = (key: string, state: Run["state"]) => run("chat:" + key, state, { kind: "chat", agent: null });
+  const all = (b: Run["state"]) => [talk("a", "working"), talk("b", b), talk("c", "resting"), run("d", "working")];
+  const at = () => (document.activeElement as HTMLElement).dataset.run;
+  list.draw(all("working"), "d");
+  rows()[2].focus();
+  // The window gets narrower: a chat at rest shows only in the whole list.
+  document.head.innerHTML = '<style>.run[data-state="resting"] { display: none; }</style>';
+  list.draw(all("working"), "d");
+  expect(rows().map(row => row.tabIndex)).toEqual([-1, -1, -1, 0]);
+  expect(at()).toBe("d");
+  key("Home");
+  expect(at()).toBe("chat:a");
+  key("ArrowDown");
+  expect(at()).toBe("chat:b");
+  // It comes to rest under the keyboard.
+  list.draw(all("resting"), "d");
+  expect(at()).toBe("d");
+  key("ArrowUp");
+  expect(at()).toBe("chat:a");
+  document.head.replaceChildren();
+});
+
 test("the sentence of a working run stays long enough to be read", () => {
   const says = () => box.querySelector(".run-line")!.textContent;
   list.draw([run("a", "working", { line: "Reading" })], null);

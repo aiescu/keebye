@@ -265,3 +265,12 @@ test("the pill rises from below, sinks again and is not there in between", () =>
   const calm = css.split("@media (prefers-reduced-motion: reduce) {")[1];
   expect(block(calm, ".pill, .pill.visible")).toMatch(/transform: translate\(-50%, -50%\);\s*transition: opacity \d+ms[^;]*, visibility \d+ms !important/);
 });
+
+test("where the list of the Factory shrinks to marks or goes away, a button opens the whole of it over the page", () => {
+  const block = (text: string, selector: string) => text.split(`${selector} {`)[1]?.split("}")[0] ?? "";
+  const rules = [...(read("terminals.css") + read("chat.css")).matchAll(/@media \(max-width: (?:639|899)px\)[^{]*\{\n([^]*?)\n\}/g)].map(([, inside]) => inside).join("\n");
+  expect(block(rules, ".term-bar .list-open:not([hidden])")).toContain("display: flex");
+  expect(block(rules, ".runs[data-open]")).toContain("position: absolute");
+  // Everything that hides a part of the list leaves the open one alone.
+  for (const line of rules.split("\n").filter(line => /\.runs?\b|\.chat-new/.test(line))) expect(line).toMatch(/^  \.runs(\[data-open\]|:not\(\[data-open\]\))/);
+});

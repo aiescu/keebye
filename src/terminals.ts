@@ -242,6 +242,8 @@ function showList(on: boolean): void {
   if (on === el("runs").hasAttribute("data-open")) return;
   el("runs").toggleAttribute("data-open", on);
   el("list-open").setAttribute("aria-expanded", String(on));
+  // Other rows can be seen now than before.
+  drawList();
   if (on) list.focus();
 }
 

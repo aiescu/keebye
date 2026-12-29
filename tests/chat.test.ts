@@ -1152,6 +1152,17 @@ test("the list leads from a chat to a terminal and back, and a new chat has a ke
   expect(document.activeElement).toBe(made[0].area);
 });
 
+test("where the list is only marks, a button opens all of it with the keyboard on a chat", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "From last week" });
+  await start([800, 560]);
+  document.head.innerHTML = '<style>.runs:not([data-open]) .run[data-state="resting"] { display: none; }</style>';
+  // It stays like this until the next drawing, which finds nothing for Tab.
+  await settle(1500);
+  expect(all(".run").map(row => row.tabIndex)).toEqual([-1]);
+  await click("#list-open");
+  expect(document.activeElement).toBe($(".run"));
+});
+
 test("the window opens again on what was in front", async () => {
   app.add();
   app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello" });
