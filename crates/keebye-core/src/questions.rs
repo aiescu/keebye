@@ -40,7 +40,8 @@ pub fn asks_for_input(text: &str) -> bool {
 /// The same for an answer in a chat, where the questions can be what somebody
 /// asked for: ten for an interview, or titles with an answer under each. The
 /// agent is told to ask one thing at a time, so two or more in a list or in
-/// titles ask nobody, unless the line above them says that the agent does.
+/// titles ask nobody, unless it says that it wants the answers. A last title
+/// with nothing but a list below it asks as well: that can be the choices.
 pub fn asks_in_chat(text: &str) -> bool {
     let own = own_words(text);
     let all = own.trim_end().lines().count();
@@ -58,13 +59,21 @@ pub fn asks_in_chat(text: &str) -> bool {
         })
         .collect();
     let marks = ['?', '？', '؟'];
-    let mut among = (0..lines.len()).filter(|&at| lines[at].2 && lines[at].0.contains(marks));
+    let asked = |at: &usize| lines[*at].2 && lines[*at].0.contains(marks);
+    let mut among = (0..lines.len()).filter(asked);
     let (Some(first), Some(_)) = (among.next(), among.next()) else {
         return asks_for_input(text);
     };
-    let mut above = lines[..first].iter().rev();
-    let above = above.find(|(line, listed, _)| !listed && !line.trim().is_empty());
-    if above.is_some_and(|(line, ..)| begins_to_ask(line)) {
+    let says = |at: usize| {
+        let (line, listed, _) = lines[at];
+        !listed && (at < first && begins_to_ask(line) || wants_answers(line))
+    };
+    let title = (first..lines.len()).rfind(|at| asked(at) && !lines[*at].1);
+    let choices = title.is_some_and(|at| {
+        let mut below = lines[at + 1..].iter();
+        below.all(|(line, listed, _)| *listed || line.trim().is_empty())
+    });
+    if choices || (0..lines.len()).any(says) {
         return asks_for_input(text);
     }
     let rest = lines.iter().map(|(line, _, among)| match among {
@@ -77,8 +86,25 @@ pub fn asks_in_chat(text: &str) -> bool {
 /// Whether the agent wants the answers to the questions under this line.
 fn begins_to_ask(line: &str) -> bool {
     let line = line.to_lowercase();
+    // "A few quick questions:", but not "A few questions for the landlord:"
+    let end = line.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let end = end.trim_end_matches(" first").trim_end_matches(" for you");
+    let bare = ["questions", "întrebări", "fragen"]
+        .iter()
+        .any(|word| end.ends_with(word));
+    let mut words = line.split(|c: char| !c.is_alphanumeric());
     ASKS_BELOW.iter().any(|words| line.contains(words))
         || line.contains("i have ") && line.contains("question")
+        || bare && words.any(|word| FEW.contains(&word))
+}
+
+/// Whether the agent goes on once it has the answers: "Once I have your
+/// answers, I'll write it", but not "Keep your answers short."
+fn wants_answers(line: &str) -> bool {
+    let line = line.to_lowercase().replace('’', "'");
+    let mut words = line.split(|c: char| !c.is_alphanumeric());
+    ANSWERS.iter().any(|answers| line.contains(answers))
+        && words.any(|word| matches!(word, "i" | "me" | "am" | "îmi" | "ich"))
 }
 
 const ASKS_BELOW: &[&str] = &[
@@ -91,6 +117,23 @@ const ASKS_BELOW: &[&str] = &[
     "spune-mi",
     "bevor ich ",
     "sag mir",
+];
+
+/// An agent has a few questions of its own. Somebody who wants a list asks for
+/// ten.
+const FEW: &[&str] = &[
+    "few", "couple", "quick", "two", "three", "câteva", "două", "trei", "paar", "zwei", "drei",
+];
+
+const ANSWERS: &[&str] = &[
+    "your answer",
+    "you answer",
+    "you've answered",
+    "answer these",
+    "răspunsurile tale",
+    "îmi răspunzi",
+    "deine antwort",
+    "ihre antwort",
 ];
 
 /// Most characters of a question that is shown on its own.
@@ -648,7 +691,13 @@ mod tests {
             questions.to_owned(),
             format!("Five questions for the interview:\n\n{questions}"),
             format!("{questions}\n\nTake notes of the answers."),
+            format!("{questions}\n\nKeep your answers short."),
+            format!("Here are ten questions:\n\n{questions}"),
+            format!("A few questions for the landlord:\n\n{questions}"),
+            format!("Am pregătit câteva întrebări pentru interviu:\n\n{questions}"),
+            format!("Ein paar Fragen für das Gespräch:\n\n{questions}"),
             titles.to_owned(),
+            format!("**What do I need?**\n- the lease\n- a pen\n\n{titles}"),
         ] {
             assert!(!asks_in_chat(&text), "{text}");
         }
@@ -664,6 +713,27 @@ mod tests {
             "- Which color should it have?".to_owned(),
             "**Which color should it have?**\n- red\n- blue".to_owned(),
             "Red or blue?".to_owned(),
+        ] {
+            assert!(asks_in_chat(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn questions_of_the_agent_itself_wait_for_the_person() {
+        let list = "1. Which database do you use?\n2. Do you want a dark mode?\n3. Who may see it?";
+        for text in [
+            // One question with its choices, below a report with a title that asks.
+            "## What went wrong?\nThe token ran out.\n\n**Should I renew it earlier?**\n- Yes: nobody is signed out.\n- No: it stays as it is.".to_owned(),
+            "**Which color should it have?**\n- Red, as in the logo?\n- Or blue?".to_owned(),
+            // It says so, but not right above the first question.
+            "I have a few questions before I start.\n\n**Data**\n- Which database do you use?\n- Who may see it?\n\n**Look**\n- Do you want a dark mode?".to_owned(),
+            format!("I can build that.\n\n{list}\n\nOnce I have your answers, I’ll write the page."),
+            format!("{list}\n\nCând am răspunsurile tale, scriu pagina."),
+            format!("{list}\n\nSobald ich deine Antworten habe, schreibe ich die Seite."),
+            format!("A few quick questions:\n\n{list}"),
+            format!("**Just two questions first:**\n\n{list}"),
+            format!("Am câteva întrebări:\n\n{list}"),
+            format!("Ich habe ein paar Fragen:\n\n{list}"),
         ] {
             assert!(asks_in_chat(&text), "{text}");
         }
