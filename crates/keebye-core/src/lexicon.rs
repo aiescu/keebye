@@ -535,10 +535,10 @@ fn ordinary(
                 && ["", "please", "and", "then", "to", "you", "the", "an"]
                     .contains(&before.as_str())
         }
-        // "L'agent va nous aider", "Peux-tu m'aider ?"
+        // "L'agent va nous aider", "Peux-tu m'aider ?", "Ce prompt va beaucoup aider"
         ["aider"] => {
             let elided = left.len() > 1 && dictionary::key(left[i - 1].text) == "'";
-            elided || BEFORE_FRENCH_AIDER.contains(&before.as_str())
+            elided || BEFORE_FRENCH_AIDER.contains(&before.as_str()) || !named && may_be(&["fr"])
         }
         _ => false,
     }
@@ -1241,5 +1241,24 @@ mod tests {
         }
         let typed = super::apply("ask that Cloud Call", &[], &languages(&["en", "de"]), false);
         assert_eq!(typed, "ask that Claude Code");
+    }
+
+    #[test]
+    fn the_french_verb_aider_stays_lowercase_next_to_an_agent() {
+        for said in [
+            "Peux-tu aider l'agent à trouver le bug ?",
+            "Comment aider l'agent à trouver le bug ?",
+            "Ce prompt va beaucoup aider.",
+            "Le voisin vient aider dans le repo.",
+        ] {
+            for chosen in [&["fr"][..], &["en", "fr"], &[]] {
+                let typed = super::apply(said, &[], &languages(chosen), true);
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
+        for chosen in [&["en"][..], &["en", "fr"], &["de"], &[]] {
+            let typed = super::apply("run aider on it", &[], &languages(chosen), true);
+            assert_eq!(typed, "run Aider on it", "{chosen:?}");
+        }
     }
 }
