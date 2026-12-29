@@ -658,14 +658,18 @@ impl Autonomy {
     /// How long the screen has shown the same. Codex blinks its window title
     /// while it waits for the person, so output alone does not mean work.
     fn still_ms(&mut self, screen: &str) -> u64 {
-        if self.screen != screen {
-            self.screen = screen.to_owned();
+        let shown = without_status(screen);
+        if self.screen != shown {
+            self.screen = shown.to_owned();
             self.screen_since = self.time;
             self.asks = asks(self.agent, screen);
         }
-        u64::try_from(self.time - self.screen_since)
-            .unwrap_or(0)
-            .saturating_mul(1000)
+        self.still().saturating_mul(1000)
+    }
+
+    /// For how many seconds the agent had shown nothing new at the last look.
+    pub fn still(&self) -> u64 {
+        u64::try_from(self.time - self.screen_since).unwrap_or(0)
     }
 
     /// Seconds since a moment. The time asleep does not count: agents need a
@@ -1546,6 +1550,44 @@ fn rows_of(screen: &str) -> Vec<Row> {
         rows.drain(survey);
     }
     rows
+}
+
+/// More rows than this below the input line are no status.
+const STATUS_ROWS: usize = 4;
+
+/// The screen down to the lower edge of the input line, where an agent shows
+/// its work. The person can put a clock into the status below, and that is no
+/// work. Without both edges, or with something else below, all of it counts.
+pub(crate) fn without_status(screen: &str) -> &str {
+    let edge = |row: &str| {
+        let row = row.trim_start_matches(['╭', '╰', '┌', '└']);
+        row.starts_with("──") || row.starts_with("━━")
+    };
+    let lines: Vec<&str> = screen.split_inclusive('\n').collect();
+    let mut edges = (0..lines.len()).rev().filter(|at| edge(lines[*at]));
+    let (Some(lower), Some(upper)) = (edges.next(), edges.next()) else {
+        return screen;
+    };
+    let input = rows_of(&lines[upper + 1..lower].concat());
+    let below = rows_of(&lines[lower + 1..].concat());
+    // The helpers of an agent can stand there, each with how long it works.
+    let helper = |row: &Row| row.text.starts_with(['○', '◯']) || counts_seconds(&row.text);
+    let other = |row: &Row| row.pointer || row.marked || helper(row);
+    if !input.first().is_some_and(|row| row.pointer)
+        || below.len() > STATUS_ROWS
+        || below.iter().any(other)
+    {
+        return screen;
+    }
+    let shown = lines[..=lower].iter().map(|line| line.len()).sum();
+    &screen[..shown]
+}
+
+/// `2m 13s`
+fn counts_seconds(text: &str) -> bool {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let mut numbers = words.filter_map(|word| word.strip_suffix('s'));
+    numbers.any(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Where Claude Code asks how it is doing, if that is the last thing on the
@@ -4681,6 +4723,81 @@ mod tests {
         let shortened = screen("✻ Conversation compacted (ctrl+o for history)");
         let sent = acts(&mut autonomy, &shortened, NOW + 30, 60);
         assert_eq!(sent, [(10, say("Check it again."))]);
+    }
+
+    /// One look a second for a minute at a terminal that never stops printing.
+    fn watched(plan: Plan, screen: impl Fn(i64) -> String) -> (Autonomy, Vec<Act>) {
+        let mut autonomy = Autonomy::new(Agent::Claude, plan);
+        let looks = (0..60).map(|second| {
+            let act = autonomy.observe(&Seen {
+                now: NOW + second,
+                utc_offset: EET,
+                screen: &screen(second),
+                quiet_ms: 200,
+                drafting: false,
+                sent: false,
+            });
+            if act != Act::Nothing {
+                autonomy.told(Outcome::Written);
+            }
+            act
+        });
+        let acts = looks.filter(|act| *act != Act::Nothing).collect();
+        (autonomy, acts)
+    }
+
+    /// An agent that works for so long, with `status` below its input line.
+    fn done_after(seconds: i64, second: i64, status: &str) -> String {
+        let work = if second < seconds {
+            format!("✻ Thinking… ({second}s)")
+        } else {
+            "● Done.".into()
+        };
+        format!("❯ fix the login\n\n{work}\n\n────────\n❯\n────────\n{status}")
+    }
+
+    /// Claude Code can draw its status line again every second, for example
+    /// with the time in it.
+    #[test]
+    fn a_clock_below_the_input_line_hides_neither_a_limit_nor_the_end() {
+        let clock = |second: i64| format!("  notes · 14:00:{second:02}\n  ⏵⏵ auto mode on\n");
+        let (autonomy, _) = watched(keep_going(), |second| {
+            format!(
+                "❯ fix the login\n\n  ⎿  {THREE}\n\n────────\n❯\n────────\n{}",
+                clock(second)
+            )
+        });
+        let until = Some(at_three());
+        assert_eq!(autonomy.phase(), &Phase::Waiting { until });
+
+        let screen = |second| done_after(20, second, &clock(second));
+        assert_eq!(watched(repeating(1), screen).1, [say("Check it again.")]);
+    }
+
+    #[test]
+    fn work_is_not_over_while_something_else_moves() {
+        for screen in [
+            // Above the input line.
+            &(|second| done_after(60, second, "  notes\n")) as &dyn Fn(i64) -> String,
+            // It says so below the line.
+            &|second| {
+                let status = format!("  14:00:{second:02} · esc to interrupt\n");
+                done_after(20, second, &status)
+            },
+            // Its helpers go on, and it counts for how long.
+            &|second| done_after(20, second, &format!("  Explore  Tests  {second}s\n")),
+            &|second| done_after(20, second, &format!("  ◯ Explore  {second}.1k tokens\n")),
+            &|second| done_after(20, second, &format!("  ● Explore  {second}.1k tokens\n")),
+            // Nobody knows such a screen.
+            &|second| done_after(20, second, &"  a row\n".repeat(5 + second as usize % 2)),
+            // No input line, or none with an edge below it.
+            &|second| format!("❯ fix the login\n\n● Reading\n\n  14:00:{second:02}\n"),
+            &|second| format!("❯ fix the login\n\n● Done.\n\n❯\n\n  14:00:{second:02}\n"),
+        ] {
+            let (autonomy, acts) = watched(repeating(1), screen);
+            assert_eq!(acts, [], "{}", screen(59));
+            assert_eq!(autonomy.phase(), &Phase::Watching, "{}", screen(59));
+        }
     }
 
     #[test]

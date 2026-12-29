@@ -1707,6 +1707,22 @@ fn autonomous_mode_waits_for_the_limit_and_goes_on() {
     assert_eq!(desk.log(&id), log);
 }
 
+/// Claude Code draws its status line again and again if a clock is in it.
+#[test]
+fn a_clock_below_the_input_line_does_not_keep_the_computer_awake() {
+    let desk = Desk::new();
+    let code = "printf '────────\\r\\n❯\\r\\n────────\\r\\n'; n=0; while :; do n=$((n+1)); \
+                printf '\\r  notes · 14:00:%04d' $n; sleep 0.05; done";
+    let id = desk.open(Agent::Claude, code, None).unwrap();
+    desk.live(&id).set_plan(keep_going(), Some(&ana()));
+    desk.until_text(&id, "14:00:0005");
+    for (later, awake) in [(0, true), (100, true), (130, false)] {
+        desk.look_at(MIDNIGHT + later, 0);
+        let needed = desk.terminals.need_computer(&Moment::now());
+        assert_eq!(needed, awake, "after {later} seconds");
+    }
+}
+
 #[test]
 fn a_failed_look_does_not_end_the_clock() {
     let desk = Desk::new();

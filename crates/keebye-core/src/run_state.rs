@@ -10,7 +10,7 @@
 
 use serde::Serialize;
 
-use crate::autonomy::{open_question, Agent, Phase, Seen, Signs, Stop};
+use crate::autonomy::{open_question, without_status, Agent, Phase, Seen, Signs, Stop};
 use crate::chat::record::Row;
 use crate::chat::standing::State;
 use crate::insights::days_from_civil;
@@ -207,8 +207,8 @@ impl Standing {
 #[derive(Clone, Debug, Default)]
 pub struct Watch {
     activity: Activity,
-    /// Codex blinks its title while it waits, so only what is on the screen
-    /// counts as output.
+    /// Codex blinks its title while it waits, and a status line can hold a
+    /// clock, so only what is on the screen above that counts as output.
     screen: String,
     /// It was given something to do. What it prints before that is its start.
     prompted: bool,
@@ -225,8 +225,9 @@ impl Watch {
     }
 
     pub fn look(&mut self, look: &Look) -> Standing {
-        if self.screen != look.screen {
-            self.screen = look.screen.to_owned();
+        let shown = without_status(look.screen);
+        if self.screen != shown {
+            self.screen = shown.to_owned();
             self.activity.output(look.last_output);
         }
         let standing = self.standing(look);
@@ -728,6 +729,35 @@ mod tests {
             "● Done.\n\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss",
         );
         assert_eq!(terminal.rests(20), RunState::Ready.into());
+    }
+
+    /// The status line of Claude Code can have a clock in it.
+    #[test]
+    fn a_clock_below_the_input_line_is_no_work() {
+        let mut terminal = Terminal::new();
+        terminal.works(5);
+        let with_clock = |screen: String| {
+            move |second: u64| {
+                let clock = format!("  notes · 14:00:{second:02}\n");
+                screen.replace("  ? for shortcuts\n", &clock)
+            }
+        };
+        let done = with_clock(claude("● Done."));
+        for second in 0..60 {
+            let standing = terminal.draws(&done(second));
+            let expected = if second < 10 {
+                RunState::Working
+            } else {
+                RunState::Ready
+            };
+            assert_eq!(standing, expected.into(), "after {second} seconds");
+        }
+        // The next work is seen all the same.
+        for second in 0..5 {
+            let working = claude(&format!("✻ Thinking… ({second}s)"));
+            terminal.draws(&with_clock(working)(second));
+        }
+        assert_eq!(terminal.look(), RunState::Working.into());
     }
 
     #[test]
