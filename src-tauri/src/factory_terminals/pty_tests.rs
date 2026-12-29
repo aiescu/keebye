@@ -490,6 +490,75 @@ fn a_program_gets_the_chance_to_say_goodbye() {
     assert!(notes.text().contains("saved"));
 }
 
+/// Ctrl+Z in Claude Code: it says so and stops itself, as if a shell were there
+/// to go on with.
+const SUSPENDS_ITSELF: &str = r#"stty raw -echo; exec perl -e '$|=1;
+$SIG{HUP}=$SIG{TERM}="IGNORE" if $ARGV[0]; $SIG{CONT}=sub { print "awake." }; print "pid:$$.";
+while (1) { sysread(STDIN, $key, 1) or next; print "got:$key."; kill STOP => $$ if $key eq "\x1a" }' "#;
+
+#[test]
+fn an_agent_that_suspends_itself_goes_on() {
+    let (pty, notes) = run(SUSPENDS_ITSELF);
+    notes.until_text("pid:");
+    for again in 1..=3 {
+        pty.write(b"\x1a".to_vec()).unwrap();
+        notes.until("another time awake", |told| {
+            (text_of(told).matches("awake.").count() >= again).then_some(())
+        });
+    }
+    pty.write(b"y".to_vec()).unwrap();
+    notes.until_text("got:y.");
+    pty.stop();
+    notes.until_end();
+}
+
+#[test]
+fn a_terminal_whose_agent_suspended_itself_can_be_closed() {
+    // The second one ignores the hang-up as well.
+    for stubborn in ["", "1"] {
+        let (pty, notes) = run(&format!("{SUSPENDS_ITSELF} {stubborn}"));
+        let agent = number(&notes.until_text("."), "pid:");
+        pty.write(b"\x1a".to_vec()).unwrap();
+        notes.until_text("got:\x1a.");
+        thread::sleep(Duration::from_millis(100));
+        let (told, closed) = mpsc::channel();
+        let closing = thread::spawn(move || {
+            pty.stop();
+            let _ = told.send(());
+        });
+        let in_time = closed.recv_timeout(Duration::from_secs(5)).is_ok();
+        // Lets the test end also when closing hangs.
+        // SAFETY: a plain call for a process that this test has started.
+        unsafe { libc::kill(agent, libc::SIGKILL) };
+        closing.join().unwrap();
+        assert!(in_time, "closing still waits, stubborn {stubborn:?}");
+        assert!(gone_soon(agent));
+    }
+}
+
+#[test]
+fn a_job_that_was_paused_in_a_shell_stays_paused() {
+    let notes = Arc::new(Notes::default());
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.arg("-i");
+    command.env("PS1", "prompt>");
+    command.cwd(std::env::temp_dir());
+    let pty = Pty::start(command, size(200, 24), 0, notes.clone()).unwrap();
+    notes.until_text("prompt>");
+    // The words in two parts: the shell shows the typed command as well.
+    let job = r#"perl -e '$|=1; $SIG{CONT}=sub { print "a"."wake." }; print "rea"."dy."; sleep 1 while 1'"#;
+    pty.write(format!("{job}\n").into_bytes()).unwrap();
+    notes.until_text("ready.");
+    pty.write(b"\x1a".to_vec()).unwrap();
+    notes.until_text("Stopped");
+    thread::sleep(Duration::from_millis(300));
+    assert!(!notes.text().contains("awake."));
+    pty.write(b"fg\n".to_vec()).unwrap();
+    notes.until_text("awake.");
+    pty.stop();
+    notes.until_end();
+}
+
 /// Starts a helper in a session of its own, where no hang-up reaches it.
 const HELPER: &str = r#"perl -MPOSIX -e '$SIG{HUP}="IGNORE"; fork && exit 0 if $ARGV[0]; setsid(); $|=1; print "helper:$$."; sleep 600' "#;
 

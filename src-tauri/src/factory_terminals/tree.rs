@@ -89,7 +89,13 @@ impl Tree {
     /// signal ended it.
     pub fn wait(&self, mut child: Box<dyn Child + Send + Sync>) -> Option<i32> {
         #[cfg(target_os = "macos")]
-        wait_without_collecting(self.pid);
+        while only_stopped(self.pid) {
+            // Claude Code does this at Ctrl+Z. No shell is there to bring it
+            // back, so it goes on at once. The lock keeps this away from a
+            // program that `stop` has just frozen to end it.
+            let _still_there = self.gone();
+            signal(self.pid, libc::SIGCONT);
+        }
         // On a Mac the pid is free for another program once this returns, so
         // nobody may be about to signal it.
         #[cfg(target_os = "macos")]
@@ -180,20 +186,22 @@ fn started_by(program: i32) -> Vec<Known> {
     found
 }
 
-/// Blocks until `pid` ends, and leaves it uncollected so that the pid stays
-/// taken.
+/// Blocks until `pid` ends or stops, and says whether it has only stopped: a
+/// Mac tells that although nobody asks for it. An ended one is left
+/// uncollected so that its pid stays taken.
 #[cfg(target_os = "macos")]
-fn wait_without_collecting(pid: i32) {
+fn only_stopped(pid: i32) -> bool {
     loop {
         // SAFETY: `info` is plain data the call may write to, and `pid` is our
         // own child, which nobody else collects.
-        let ended = unsafe {
+        let (done, what) = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             let options = libc::WEXITED | libc::WNOWAIT;
-            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) == 0
+            let done = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) == 0;
+            (done, info.si_code)
         };
-        if ended || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return;
+        if done || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return done && what == libc::CLD_STOPPED;
         }
     }
 }
