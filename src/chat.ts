@@ -369,7 +369,7 @@ export function wireKee(owner: KeeOwner): Kee {
         if (who !== account) return;
         rows = rows.filter(one => one.id !== chat.id);
         loaded.delete(chat.id);
-        if (current === chat.id) { begin(); field.focus(); }
+        if (current === chat.id) { begin(); focus(); }
         drafts.delete(chat.id);
         owner.changed();
       }, error => owner.notice(uiError(error)));

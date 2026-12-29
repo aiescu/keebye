@@ -1104,6 +1104,19 @@ test("deleting a chat asks first, and then the first page is there", async () =>
   expect(all(".run")).toEqual([]);
 });
 
+test("without Pro the keyboard goes to See plans after a chat was deleted", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "One" });
+  app.kee.setup.blocked = { why: "pro", text: "Kee is part of Keebye Pro." };
+  await start();
+  await click(".run[data-kind=chat]");
+  await click("#chat-more");
+  await click(all(".menu-item").find(one => one.textContent === "Delete chat")!);
+  $<HTMLFormElement>("#chat-delete-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle(50);
+  expect(calls("agent_delete")).toHaveLength(1);
+  expect([view(), document.activeElement]).toEqual(["blocked", named("See plans")]);
+});
+
 test("Kee takes another name, notes and another agent, and stays open when that fails", async () => {
   app.kee.setup.note = "Keep it short.";
   await start();
