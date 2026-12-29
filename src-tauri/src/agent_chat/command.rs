@@ -13,7 +13,8 @@ use keebye_core::agent::{toml_string, Access};
 use keebye_core::chat::Works;
 
 use super::instructions::Paper;
-use crate::local_agents::{command::session_id, Program};
+use crate::local_agents::command::{session_id, CODEX_LIMITS};
+use crate::local_agents::Program;
 
 const NO_PAPER: &str =
     "Keebye could not write down the instructions for the agent. Check that your disk has space.";
@@ -137,20 +138,7 @@ fn claude(command: &mut Command, order: &Order) -> Result<Paper, String> {
 
 fn codex(command: &mut Command, order: &Order) {
     let told = format!("developer_instructions={}", toml_string(order.instructions));
-    command.args([
-        "exec",
-        "--json",
-        "--ignore-user-config",
-        // A rule can let a command run outside the sandbox.
-        "--ignore-rules",
-        "--disable",
-        "apps",
-        "--config",
-        "approval_policy=\"never\"",
-        "--config",
-        "sandbox_workspace_write.network_access=false",
-        "--config",
-        "sandbox_workspace_write.writable_roots=[]",
+    command.args(["exec", "--json"]).args(CODEX_LIMITS).args([
         "--config",
         &told,
         "--sandbox",
