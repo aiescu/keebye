@@ -126,6 +126,7 @@ function flash(text: string, error = false): void {
   // confirmation after each click was noise (founder request 2026-09-11); the
   // status bar is reserved for "your change did not stick", which stays put
   // until the next successful save clears it.
+  delete statusEl.dataset.hint;
   if (!error) {
     statusEl.textContent = "";
     delete statusEl.dataset.tone;
@@ -133,6 +134,15 @@ function flash(text: string, error = false): void {
   }
   statusEl.textContent = text;
   statusEl.dataset.tone = "error";
+}
+
+/** What to do next on this page, such as filling in a second field. It goes with the page. */
+function hint(text: string): void {
+  flash(text, true);
+  statusEl.dataset.hint = "";
+}
+function dropHint(): void {
+  if (statusEl.dataset.hint !== undefined) flash("");
 }
 
 /**
@@ -732,6 +742,7 @@ function previewDictionaryDraft(composing = false): void {
 
 function resetDictionaryDraft(returnFocus = true, sample = dictExample.value): void {
   editing = null;
+  dropHint();
   dictFrom.value = dictTo.value = "";
   write(dictAdd, "Add");
   dictCancel.hidden = true;
@@ -787,7 +798,7 @@ function renderDictionary(): void {
       if (submitting) return;
       if (dictFrom.value || dictTo.value) {
         dictCancel.hidden = false;
-        flash("Finish or cancel the current replacement first.", true);
+        hint("Finish or cancel the current replacement first.");
         dictFrom.focus();
         return;
       }
@@ -862,7 +873,7 @@ function refreshDictionary(): void {
         pending.dictionary = latest.dictionary;
         renderDictionary();
       }
-    } catch { flash("Could not refresh Dictionary. Reopen this tab to retry.", true); }
+    } catch { hint("Could not refresh Dictionary. Reopen this tab to retry."); }
   });
 }
 
@@ -896,7 +907,7 @@ function wireDictionary(): void {
     const from = rawFrom.trim();
     const to = rawTo.trim();
     if (!from || !to) {
-      flash("Enter both spellings to save a replacement.", true);
+      hint("Enter both spellings to save a replacement.");
       (!from ? dictFrom : dictTo).focus();
       return;
     }
@@ -1006,10 +1017,7 @@ function wirePerApp(): void {
   addCurrent.addEventListener("click", async () => {
     const bundle = await invoke<string | null>("current_frontmost_bundle");
     if (!bundle) {
-      flash(
-        "No other app detected yet. Use the target app briefly, then try again.",
-        true,
-      );
+      hint("No other app detected yet. Use the target app briefly, then try again.");
       return;
     }
     // Default the new override to the opposite of the global default so the
@@ -1941,6 +1949,7 @@ async function boot(): Promise<void> {
   // window inert with nothing on screen to say why.
   const sections: [string, () => void][] = [
     ["dashboard", () => wireDashboard(message => flash(message, true), id => {
+      dropHint();
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
       if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }

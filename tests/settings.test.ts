@@ -1826,6 +1826,31 @@ test("adding an app that is listed already keeps the choice made for it and show
   expect(backend.per_app_enhancement["com.apple.Notes"]).toBe(false);
 });
 
+test("a hint about an unfinished replacement goes with its page, a failed save stays", async () => {
+  const said = () => el("#status").textContent;
+  el("#tab-dictionary").click(); await settle();
+  el("#dict-from").value = "type script"; el("#dict-add").click(); await settle();
+  expect(said()).toBe("Enter both spellings to save a replacement.");
+  el("#tab-home").click(); await settle();
+  expect(said()).toBe("");
+  expect(el("#status").dataset.tone).toBeUndefined();
+  expect(el("#dict-from").value).toBe("type script");
+  saveGate = deferred(); change("#history-enabled", false); await settle();
+  saveGate.reject("disk full"); await settle();
+  el("#tab-settings").click(); await settle();
+  expect(said()).toContain("disk full");
+});
+
+test("finishing the replacement takes the hint about it away", async () => {
+  await showDictionary([["open sky", "Sky"], ["kube control", "kubectl"]]);
+  const edit = document.querySelectorAll<HTMLElement>("#dict-body [data-edit]");
+  edit[0].click(); edit[1].click();
+  expect(el("#status").textContent).toContain("Finish or cancel");
+  // Saved as it was, so there is nothing to write.
+  el("#dict-add").click(); await settle();
+  expect(el("#status").textContent).toBe("");
+});
+
 test("pointing at a language or an app in Settings says what a click does", async () => {
   Object.assign(backend, { languages: ["en"], per_app_enhancement: { "com.tinyspeck.slackmacgap": true } });
   change("#history-enabled", false); await settle();
