@@ -98,7 +98,7 @@ impl Languages {
         self.codes.is_empty()
     }
 
-    fn chosen(&self, code: &str) -> bool {
+    pub(crate) fn chosen(&self, code: &str) -> bool {
         self.unknown() || self.codes.iter().any(|c| c == code)
     }
 

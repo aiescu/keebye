@@ -239,8 +239,14 @@ fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
             || one_of(next, &["por", "obrigado", "obrigada"])
             || one_of(before(start, 1), &["zero", "meia"])
             || one_of(after, &["zero", "meia"]);
-        return one && may_be(&["pt"])
-            || previous.is_some_and(|w| w.ends_with(',')) && in_order_to(&words[i + 1..]);
+        // "Dos três, um, a Maria, já pagou" has one between pauses, and only English
+        // hesitates with it. German has it there only in "um … zu".
+        let without_english = !languages.chosen("en") && may_be(&["pt", "hr", "sl", "cs", "sk"]);
+        let opens = previous.is_none_or(ends_sentence);
+        return without_english
+            || one && may_be(&["pt"])
+            || (opens || previous.is_some_and(|w| w.ends_with(',')))
+                && in_order_to(&words[i + 1..], opens);
     }
     let shown = match words[i] {
         "um" | "Um" => {
@@ -262,11 +268,15 @@ fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
 }
 
 // "Ich rufe an, um, wie besprochen, den Termin zu klären": the verb with "zu"
-// ("klären", "anzurufen") is still to come in this sentence.
-fn in_order_to(ahead: &[&str]) -> bool {
+// ("klären", "anzurufen") is still to come in this sentence. If "um" opens it, more
+// comes after that verb and a comma, unlike in "Um, wir gehen zu den Kollegen".
+fn in_order_to(ahead: &[&str], opens: bool) -> bool {
     let len = ahead.iter().take_while(|w| !ends_sentence(w)).count();
     let sentence = &ahead[..ahead.len().min(len + 1)];
-    let verb = |w: &str| without_end_mark(w).ends_with('n');
+    let verb = |w: &str| {
+        without_end_mark(w).ends_with('n')
+            && (!opens || w.ends_with(',') && w.starts_with(char::is_lowercase))
+    };
     sentence
         .iter()
         .any(|w| w.find("zu").is_some_and(|at| at > 0) && verb(w))
@@ -824,6 +834,8 @@ mod tests {
             "Drehen Sie sich um.",
             "Es kommt darauf an an welchem Tag.",
             "Ich rufe an, um, wie besprochen, den Termin zu klären.",
+            "Um, wie besprochen, den Termin zu klären, rufe ich Sie morgen an.",
+            "Danke. Um, falls nötig, die Unterlagen anzufordern, melde ich mich.",
             "Treffen um drei.",
             "Er weiß, dass er kommt.",
         ]),
@@ -876,9 +888,13 @@ mod tests {
 
     #[test]
     fn a_clear_um_goes_in_languages_that_have_the_word() {
-        for chosen in [&["de"][..], &["pt"], &["de", "pt", "en"], &[]] {
+        for chosen in [&["de"][..], &["de", "en"], &["de", "pt", "en"], &[]] {
             for (said, typed) in [
                 ("Um, ich weiß nicht.", "Ich weiß nicht."),
+                (
+                    "Um, wir gehen zu den Kollegen.",
+                    "Wir gehen zu den Kollegen.",
+                ),
                 ("Ich glaube, um, wir gehen.", "Ich glaube, wir gehen."),
                 ("Ich glaube um, um, wir gehen.", "Ich glaube wir gehen."),
                 ("Eu acho, um, que sim.", "Eu acho, que sim."),
@@ -894,6 +910,19 @@ mod tests {
         assert_eq!(cleanup("um"), "");
         assert_eq!(super::cleanup("um", &languages(&[])), "");
         assert_eq!(super::cleanup("um", &languages(&["de"])), "");
+    }
+
+    #[test]
+    fn um_between_pauses_stays_for_somebody_who_never_speaks_english() {
+        for (language, said) in [
+            ("pt", "Quantos bilhetes? Um, talvez dois."),
+            ("pt", "Dos três clientes, um, a Maria, já pagou."),
+            ("pt", "A porta é a um, um."),
+            ("sl", "Um, srce in roke."),
+        ] {
+            let typed = super::cleanup(said, &languages(&[language]));
+            assert_eq!(typed, said);
+        }
     }
 
     #[test]

@@ -63,7 +63,8 @@ Cleanup takes out “um” and “uh”. In German and Portuguese “um” is an
 ordinary word. Choose every language you dictate in under **Settings →
 Speech**, in **Languages you speak**. “Um” then goes only where it stands
 between pauses, where you say it twice or in a sentence that is clearly
-English. If no language was ever chosen, Keebye judges by the sentence and
+English. If you chose Portuguese and not English, it stays between pauses
+too: “Um, talvez dois.” If no language was ever chosen, Keebye judges by the sentence and
 keeps the word where it may be German or Portuguese.
 
 ## Correcting what you heard
