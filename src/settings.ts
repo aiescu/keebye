@@ -1728,7 +1728,7 @@ function renderTaskAgent(): void {
     const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
     option.disabled = !installed;
     const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
-    option.textContent = installed ? name : name + " (not installed)";
+    option.textContent = installed ? name : name + " (not found)";
   }
   select.value = choice;
   const hint = document.getElementById("task-agent-hint")!;
@@ -1737,7 +1737,7 @@ function renderTaskAgent(): void {
     ? "Available agents · " + [agents.claude && "Claude Code", agents.codex && "Codex"].filter(Boolean).join(" and ")
     : "Desktop drafts work without a coding agent.";
   hint.textContent = agents && !agents.claude && !agents.codex
-    ? "Install Claude Code or Codex to run a coding task on this computer."
+    ? "Keebye cannot find Claude Code or Codex. Install one of them to run a coding task on this computer."
     : agents && choice !== "auto" && !agents[choice]
       ? AGENT_NAMES[choice] + " is unavailable. Choose an installed agent to continue."
     : choice === "auto"

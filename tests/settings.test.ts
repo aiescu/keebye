@@ -1443,7 +1443,7 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
   window.dispatchEvent(new Event("focus")); await settle();
   const options = [...document.querySelectorAll<HTMLOptionElement>("#task-agent option")];
   expect(options.map(option => [option.value, option.disabled, option.textContent])).toEqual([
-    ["auto", false, "Automatic"], ["claude", false, "Claude Code"], ["codex", true, "Codex (not installed)"],
+    ["auto", false, "Automatic"], ["claude", false, "Claude Code"], ["codex", true, "Codex (not found)"],
   ]);
   expect(el("#task-agent-hint").textContent).toContain("Automatic uses Claude Code");
 
@@ -1459,7 +1459,7 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
 
   agents = { claude: false, codex: false, chosen: "claude", using: null };
   window.dispatchEvent(new Event("focus")); await settle();
-  expect(el("#task-agent-hint").textContent).toContain("Install Claude Code or Codex");
+  expect(el("#task-agent-hint").textContent).toBe("Keebye cannot find Claude Code or Codex. Install one of them to run a coding task on this computer.");
 });
 
 test("spoken task alerts default on and voice commands default off for settings that predate them", async () => {
