@@ -1599,11 +1599,13 @@ fn survey_in(rows: &[Row]) -> Option<std::ops::Range<usize>> {
     let more = more.take_while(|row| !(row.pointer || row.marked || row.apart));
     let end = start + 1 + more.count();
     let asked = joined(&rows[start..end], " ");
-    let (_, options) = asked.split_once("? (optional)")?;
+    let (question, options) = asked.split_once("? (optional)")?;
+    // The agent can end a question of its own like this.
+    let of_claude = question.starts_with("how ") && question.contains(" claude ");
     let options = options.trim_start();
     // `1: Bad    2: Fine`
     let survey = options.is_empty() || options.starts_with(|c: char| c.is_ascii_digit());
-    survey.then_some(start..end)
+    (of_claude && survey).then_some(start..end)
 }
 
 fn joined<'a>(rows: impl IntoIterator<Item = &'a Row>, separator: &str) -> String {
@@ -2866,6 +2868,17 @@ mod tests {
                 open_question(Agent::Claude, &format!("{said}\n\n────\n❯ \n────")).as_deref(),
                 Some("Should I delete the old table?")
             );
+        }
+    }
+
+    #[test]
+    fn an_optional_question_of_the_agent_itself_waits_for_the_person() {
+        for said in [
+            "● Which title should the page have? (optional)",
+            "● Do you want a changelog? (optional)\n  1. Yes\n  2. No",
+        ] {
+            let after = ten_minutes_after("fix the login", said);
+            assert_eq!(after, (Phase::NeedsYou, false), "{said}");
         }
     }
 
