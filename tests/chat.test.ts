@@ -879,6 +879,38 @@ test("the view stays at the end only while the person is there", async () => {
   expect(document.activeElement).toBe(field());
 });
 
+/** The chat of a small window, as high as `sizes` says. */
+function sized(sizes: { height: number }): HTMLElement {
+  const scroll = $("#chat-scroll");
+  Object.defineProperties(scroll, { scrollHeight: { configurable: true, get: () => sizes.height }, clientHeight: { configurable: true, value: 400 } });
+  return scroll;
+}
+const scrollTo = (scroll: HTMLElement, top: number) => { scroll.scrollTop = top; scroll.dispatchEvent(new Event("scroll")); };
+
+test("whoever goes back a line or two stays there while the answer grows, and follows it again at the end", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
+  const grow = (text: string) => { sizes.height += 20; app.kee.does(chat.id, [{ seq: 2, kind: "agent", text, done: false }]); return settle(); };
+  scrollTo(scroll, 600);
+  await grow("It");
+  // The browser stops at the end of the page.
+  scrollTo(scroll, sizes.height - 400);
+  // One press of the arrow key goes back 40 pixels.
+  scrollTo(scroll, 580);
+  expect($("#chat-newest").hidden).toBe(false);
+  await grow("It is");
+  await settle(3000);
+  expect(scroll.scrollTop).toBe(580);
+  // New words can also come before the page hears that somebody went back.
+  scroll.scrollTop = 570;
+  await grow("It is the");
+  expect(scroll.scrollTop).toBe(570);
+  // Going down, the end does not have to be met exactly.
+  scrollTo(scroll, 640);
+  expect($("#chat-newest").hidden).toBe(true);
+  await grow("It is the picture");
+  expect(scroll.scrollTop).toBe(sizes.height);
+});
+
 test("at the limit the chat goes on after the reset only when somebody says so, or with the other agent at once", async () => {
   const chat = await working();
   app.kee.limit(chat.id);

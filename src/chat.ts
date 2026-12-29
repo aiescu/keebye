@@ -63,7 +63,7 @@ export interface Kee {
   tick(now: number): void;
 }
 
-/** So near to its end, a chat follows its last words. */
+/** Whoever comes down so near to the end of a chat follows its last words again. */
 const NEAR = 48;
 /** The figure stands up for a moment when the answer is there, then it rests. */
 const SEEN = 4000;
@@ -78,7 +78,8 @@ export function wireKee(owner: KeeOwner): Kee {
   let setup: AgentSetup | null = null, folders: Project[] = [], rows: ChatRow[] = [], current: string | null = null;
   /** Counts the accounts. An answer for an earlier one is not shown. */
   let account = 0, seeing: ReturnType<typeof setTimeout> | undefined, sending = false;
-  let follows = true;
+  /** The chat stays at its end while it grows. `stood` is where it was scrolled to when anybody last looked. */
+  let follows = true, stood = 0;
   const loaded = new Map<string, Chat>(), drafts = new Map<string | null, string>();
   const row = (): ChatRow | null => rows.find(one => one.id === current) ?? null;
   const called = () => setup?.name.trim() || "Kee";
@@ -110,15 +111,27 @@ export function wireKee(owner: KeeOwner): Kee {
     follow();
   }
 
-  /** Stay at the end, unless the person has gone back to read. */
-  function follow(): void {
-    if (follows) scroll.scrollTop = scroll.scrollHeight;
+  /**
+   * Where the person stands. Whoever goes up, however little and by whatever
+   * means, reads from there on. Only down at the end the chat follows again.
+   */
+  function look(): void {
+    const at = scroll.scrollTop, below = scroll.scrollHeight - scroll.clientHeight - at;
+    // Behind the terminals it has no height, and nobody moves it.
+    if (scroll.clientHeight) {
+      if (below <= 1 || at > stood && below < NEAR) follows = true; else if (at < stood) follows = false;
+      stood = at;
+    }
     newest.hidden = follows;
   }
-  scroll.addEventListener("scroll", () => {
-    follows = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR;
-    newest.hidden = follows;
-  }, { passive: true });
+  /** Stay at the end, unless the person has gone back to read. */
+  function follow(): void {
+    look();
+    if (!follows) return;
+    scroll.scrollTop = scroll.scrollHeight;
+    stood = scroll.scrollTop;
+  }
+  scroll.addEventListener("scroll", look, { passive: true });
   new ResizeObserver(follow).observe(scroll);
   newest.onclick = () => {
     follows = true;
