@@ -215,13 +215,6 @@ static MODEL_PROGRESS: Mutex<Option<(PathBuf, u8)>> = Mutex::new(None);
 /// never clobber each other's flag.
 static LLM_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
-/// Max download attempts before giving up (final `model-download-error`). Mirrors
-/// the app's "unbounded reconnect with backoff" philosophy, but bounded for a
-/// one-shot fetch. `download_model` resumes partials, so a retry never restarts.
-const MODEL_DOWNLOAD_MAX_ATTEMPTS: u32 = 5;
-/// Backoff cap between download retries (2s, 4s, 8s, 16s, 30s… deterministic).
-const MODEL_DOWNLOAD_BACKOFF_CAP: Duration = Duration::from_secs(30);
-
 /// RAII reset for the LLM download: releases the single-flight flag on drop
 /// so a task panic (today there is none) can never strand a `true` flag and
 /// permanently block re-download. Acquired right after the winning CAS.
@@ -2483,9 +2476,9 @@ fn model_status_for(model: &'static str, present: bool, downloading: bool) -> Mo
 /// needs an explicit retry when the slot is free. Emits `model-status`, `model-progress`,
 /// `model-download-done`, and `model-download-error` throughout.
 ///
-/// A transient first-launch network blip self-heals: the download is retried up
-/// to [`MODEL_DOWNLOAD_MAX_ATTEMPTS`] times with deterministic exponential
-/// backoff (2s, 4s, 8s, 16s, 30s cap). Because `download_model` resumes partials
+/// A transient first-launch network blip self-heals: the download is retried
+/// with deterministic exponential backoff until too many tries in a row bring
+/// nothing ([`model_fetch::Tries`]). Because `download_model` resumes partials
 /// (`.partial` + HTTP `Range`), each retry continues rather than restarting. The
 /// pill stays in `downloading` between attempts; only the *final* failure emits
 /// `model-status: error` + `model-download-error`.
@@ -2510,7 +2503,8 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
         // Keep the slot across retries and release it even if the task unwinds.
         let guard = guard;
 
-        for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
+        let mut tries = model_fetch::Tries::new(&manifest, &dest);
+        loop {
             if kind.is_canary() && !capabilities(&app).canary {
                 crate::model_progress::TRACKER.fail(model_name(kind));
                 drop(guard);
@@ -2549,7 +2543,7 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                     return;
                 }
                 Err(e) => {
-                    if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
+                    let Some(backoff) = tries.failed(&manifest, &dest) else {
                         // All attempts exhausted: the cause goes to the log, and
                         // the screen says what to do.
                         eprintln!("keebye: model download failed ({e:#})");
@@ -2562,12 +2556,10 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                             ModelStatusPayload::error(model_name(kind), message),
                         );
                         return;
-                    }
+                    };
                     // Transient: wait out the backoff, then resume the partial.
-                    let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
                     eprintln!(
-                        "keebye: model download attempt {attempt}/{MODEL_DOWNLOAD_MAX_ATTEMPTS} \
-                         failed ({e:#}); retrying in {}s",
+                        "keebye: model download failed ({e:#}); retrying in {}s",
                         backoff.as_secs()
                     );
                     tokio::time::sleep(backoff).await;
@@ -2737,7 +2729,8 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
         let manifest = model_fetch::default_llm_manifest();
         crate::model_progress::TRACKER.begin(LLM_MODEL);
 
-        for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
+        let mut tries = model_fetch::Tries::new(&manifest, &dest);
+        loop {
             // Revalidate at dispatch and on each retry. A new Pro account
             // cannot inherit the first account's download request.
             let expected = engine.as_ref().map(|_| owner);
@@ -2766,7 +2759,7 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
                     return;
                 }
                 Err(e) => {
-                    if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
+                    let Some(backoff) = tries.failed(&manifest, &dest) else {
                         crate::model_progress::TRACKER.fail(LLM_MODEL);
                         drop(guard);
                         eprintln!("keebye: LLM model download failed ({e:#})");
@@ -2777,11 +2770,9 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
                             ModelStatusPayload::error(LLM_MODEL, message),
                         );
                         return;
-                    }
-                    let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
+                    };
                     eprintln!(
-                        "keebye: LLM model download attempt {attempt}/{MODEL_DOWNLOAD_MAX_ATTEMPTS} \
-                         failed ({e:#}); retrying in {}s",
+                        "keebye: LLM model download failed ({e:#}); retrying in {}s",
                         backoff.as_secs()
                     );
                     tokio::time::sleep(backoff).await;
