@@ -369,6 +369,7 @@ fn a_message_gets_its_answer_and_the_next_one_goes_on_from_there() {
             .read("resume-args")
             .contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
         assert_eq!(words(&desk, &id).len(), 4);
+        until("is saved", || Arc::strong_count(&desk) == 1);
         // All of it is still there after a restart.
         let later = stage.desk();
         assert_eq!(words(&later, &id).len(), 4);
@@ -845,6 +846,7 @@ fn a_chat_needs_the_person_until_they_have_looked() {
     assert_eq!(stage.stood(&id), Some(RunState::Working));
     until("asks", || stage.stood(&id) == Some(RunState::NeedsYou));
     assert!(!row(&desk, &id).seen);
+    until("is saved", || Arc::strong_count(&desk) == 1);
     // Still so after a restart, and nobody has to open the page for it.
     let later = stage.desk();
     later.follow(stage.who.lock().unwrap().as_ref());
