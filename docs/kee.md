@@ -73,6 +73,6 @@ The chats stand in the list at the left, the newest first. ⌘N (Ctrl+Shift+N on
 
 Keebye keeps the chats on this computer, in the same file as your dictation history, which is encrypted while **Lock saved history** is on. They belong to the account you are signed in with. Signing out hides them, and they are back when you sign in again.
 
-Chats are not deleted after 30 days like dictations. Keebye keeps the 100 chats you used last, and of a very long chat the newest part, up to 400 entries or 1 MB. Your last message always stays. A message can have 20,000 characters.
+Chats are not deleted after 30 days like dictations. Keebye keeps the 100 chats you used last, and of a very long chat the newest part, up to 400 entries or 1 MB. Your last message always stays. One answer is kept up to 64 KB, and the chat says so when it was longer. A message can have 20,000 characters.
 
 Delete a chat to remove it from that file. Claude Code and Codex also keep their conversations in their own folders. Keebye does not touch those, so delete them there if you want them gone.

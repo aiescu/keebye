@@ -146,10 +146,14 @@ pub struct Log {
     changed: BTreeSet<u32>,
     /// The open answer broke off, so the next piece begins it again.
     broken: bool,
+    /// An answer has lost its end since the work began.
+    cut: bool,
 }
 
 /// Most bytes of one answer that are kept.
 const MOST_ANSWER: usize = 64 * 1024;
+/// Below an answer that was longer.
+const CUT: &str = "This answer is too long to keep whole, so its end is missing. Ask for the rest in your next message.";
 /// Most items of one chat, and most bytes of words in them. The oldest go, but
 /// never the last message of the person.
 pub const MOST_ITEMS: usize = 400;
@@ -259,6 +263,10 @@ impl Log {
                 }
             }
         }
+        // Not sooner: the agent can say the same answer twice.
+        if std::mem::take(&mut self.cut) {
+            self.note(Tone::Info, CUT, None);
+        }
     }
 
     pub fn note(&mut self, tone: Tone, text: &str, action: Option<Action>) {
@@ -289,7 +297,7 @@ impl Log {
             if broken {
                 text.clear();
             }
-            if text.len() < MOST_ANSWER {
+            if text.len() <= MOST_ANSWER {
                 text.push_str(piece);
                 self.changed.insert(*seq);
             }
@@ -310,6 +318,7 @@ impl Log {
         if whole.is_empty() {
             return self.answer_ends();
         }
+        self.cut |= whole.len() > MOST_ANSWER;
         let whole = clip(whole, MOST_ANSWER);
         match self.items.last_mut() {
             Some(Item::Agent { text, done, .. }) if *done && text.trim() == whole => {}
@@ -350,6 +359,7 @@ impl Log {
         }) = self.items.last_mut()
         {
             if !*done {
+                self.cut |= text.trim_end().len() > MOST_ANSWER;
                 *text = clip(text.trim_end(), MOST_ANSWER);
                 *done = true;
                 self.changed.insert(*seq);
@@ -805,6 +815,33 @@ mod tests {
         assert!(order.is_sorted() && order[3] < text.len(), "{text}");
         assert!(!text.contains("At a limit") && text.ends_with("And the red?"));
         assert!(!text.contains("is missing"));
+    }
+
+    #[test]
+    fn an_answer_that_lost_its_end_says_so_once() {
+        let long = "Отчёт. ".repeat(6_000);
+        for whole in [true, false] {
+            let mut log = Log::default();
+            log.you("Translate the report", AT);
+            log.answer_begins();
+            for piece in long.split_inclusive(' ') {
+                log.answer_grows(piece, AT);
+            }
+            if whole {
+                log.answer(&long, AT);
+                log.answer(&long, AT);
+            }
+            log.stops();
+            log.stops();
+            let [_, Item::Agent { text, .. }, Item::Note { text: note, .. }] = log.items() else {
+                panic!("{:?}", log.items().len());
+            };
+            assert!(text.ends_with('…') && note.contains("end is missing"));
+        }
+        let mut log = Log::default();
+        log.answer(&"a".repeat(MOST_ANSWER), AT);
+        log.stops();
+        assert_eq!(log.items().len(), 1);
     }
 
     #[test]
