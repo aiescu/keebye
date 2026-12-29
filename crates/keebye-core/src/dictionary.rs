@@ -380,6 +380,7 @@ fn replace<'a>(
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for_each_match(text, entries, |span, write| {
+        let span = with_full_stop(text, span, write);
         out.push_str(&text[copied..span.start]);
         if let Some(personal) = &mut personal {
             personal.0.push(out.len()..out.len() + write.len());
@@ -389,6 +390,15 @@ fn replace<'a>(
     });
     out.push_str(&text[copied..]);
     out
+}
+
+/// "I work at acme." with the spelling "ACME Inc." needs one full stop, not two.
+/// The three of an ellipsis stay.
+fn with_full_stop(text: &str, span: Range<usize>, write: &str) -> Range<usize> {
+    let rest = text[span.end..].strip_prefix('.');
+    let single = rest.is_some_and(|r| !r.starts_with(|c: char| c == '.' || word_character(c)));
+    let end = span.end + usize::from(single && write.ends_with('.'));
+    span.start..end
 }
 
 /// Prefer the longest phrase, then the exact words over a possessive, then
@@ -608,6 +618,7 @@ pub fn preview(text: &str, heard: String, written: String) -> Result<Vec<String>
     let mut parts = Vec::new();
     let mut copied = 0;
     for_each_match(text, &[(heard, written)], |span, write| {
+        let span = with_full_stop(text, span, write);
         if &text[span.clone()] != write {
             parts.push(text[copied..span.start].to_owned());
             copied = span.end;
@@ -1130,5 +1141,24 @@ mod tests {
         assert!(preview("not here").is_err());
         assert!(preview("").is_err());
         assert!(super::preview("a", "a".into(), "a".into()).is_err());
+    }
+
+    #[test]
+    fn a_spelling_with_its_own_full_stop_does_not_get_a_second_one() {
+        let rules = [e("acme", "ACME Inc."), e("acme inc", "ACME Inc.")];
+        for (said, typed) in [
+            (
+                "I work at acme. We ship tomorrow.",
+                "I work at ACME Inc. We ship tomorrow.",
+            ),
+            ("I work at ACME Inc.", "I work at ACME Inc."),
+            ("Is it acme?", "Is it ACME Inc.?"),
+            ("Well, acme... maybe.", "Well, ACME Inc.... maybe."),
+        ] {
+            assert_eq!(apply(said, &rules), typed);
+        }
+        // History shows the same text before the rule is saved.
+        let parts = super::preview("Call acme.", "acme".into(), "ACME Inc.".into()).unwrap();
+        assert_eq!(parts.join("ACME Inc."), "Call ACME Inc.");
     }
 }
