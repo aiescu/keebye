@@ -475,7 +475,7 @@ fn displayed_phrases(raw: &str, displayed: String, ctx: &PipelineContext) -> Str
         return displayed;
     }
     let names = hints::apply(raw, &ctx.names, &ctx.languages);
-    let automatic = lexicon::apply(&names, &[], ctx.terminal.is_some());
+    let automatic = lexicon::apply(&names, &[], &ctx.languages, ctx.terminal.is_some());
     let polished = RuleBasedPolisher.polish(&automatic, &ctx.languages, ctx.enhancement_enabled);
     if polished != displayed {
         return displayed;
@@ -968,6 +968,7 @@ where
                 let dictionaried = lexicon::apply_with_initial(
                     &dictionaried,
                     &ctx.dictionary,
+                    &ctx.languages,
                     ctx.terminal.is_some(),
                     &mut initial,
                 );

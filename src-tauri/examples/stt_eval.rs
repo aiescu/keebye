@@ -557,7 +557,7 @@ mod eval {
             score.rtf.push(ms / 1000.0 / recorded);
             let refs: Vec<&str> = case.references.iter().map(String::as_str).collect();
             let (errors, words) = score.raw.add(&refs, &text, &case.terms);
-            let fixed = lexicon::apply(&text, &[], false);
+            let fixed = lexicon::apply(&text, &[], &languages, false);
             let cleaned = cleanup::cleanup(&fixed, &languages);
             score.lex.add(&refs, &fixed, &case.terms);
             score.clean.add(&refs, &cleaned, &case.terms);

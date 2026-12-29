@@ -14,7 +14,8 @@
 //!
 //! - the model's own capitalisation: a word capitalised in the middle of a
 //!   sentence, or a run of capitalised words, is how it marks a name it did
-//!   not know ("that Cloud Call did");
+//!   not know ("that Cloud Call did"). It says nothing where the sentence may
+//!   be German, which writes every noun that way;
 //! - the context: another agent or product name in the same dictation, or
 //!   the dictation going into a terminal.
 //!
@@ -22,6 +23,7 @@
 //! in the middle of prose is worse than a misheard one.
 
 use crate::dictionary::{self, Boundary};
+use crate::languages::Languages;
 use std::{collections::HashMap, sync::OnceLock};
 
 /// What an entry needs before it may rewrite.
@@ -29,6 +31,9 @@ use std::{collections::HashMap, sync::OnceLock};
 enum Guard {
     /// The heard form is never an ordinary phrase.
     Always,
+    /// "kodex": a code of conduct in German, Czech, Slovak and Swedish. There it
+    /// is [`Guard::Context`], elsewhere [`Guard::Always`].
+    Kodex,
     /// Capitalised by the model as a name, or said next to another product.
     Cue,
     /// Said next to another product (or in a terminal).
@@ -86,7 +91,7 @@ fn entries() -> Vec<Entry> {
         entry(&["chat", "gpt"], "ChatGPT", Always),
         entry(&["chat", "g", "p", "t"], "ChatGPT", Always),
         // Codex
-        entry(&["kodex"], "Codex", Always),
+        entry(&["kodex"], "Codex", Kodex),
         entry(&["codex"], "Codex", Cue),
         entry(&["code", "x"], "Codex", Cue),
         entry(&["code", "ex"], "Codex", Cue),
@@ -313,10 +318,16 @@ fn candidates(word: &str) -> &'static [Entry] {
 }
 
 /// Correct product and agent names. The user's own spellings always win.
-pub fn apply(text: &str, user_dictionary: &[(String, String)], tech_context: bool) -> String {
+pub fn apply(
+    text: &str,
+    user_dictionary: &[(String, String)],
+    languages: &Languages,
+    tech_context: bool,
+) -> String {
     apply_with_initial(
         text,
         user_dictionary,
+        languages,
         tech_context,
         &mut dictionary::Initial::default(),
     )
@@ -325,14 +336,15 @@ pub fn apply(text: &str, user_dictionary: &[(String, String)], tech_context: boo
 pub(crate) fn apply_with_initial(
     text: &str,
     user_dictionary: &[(String, String)],
+    languages: &Languages,
     tech_context: bool,
     initial: &mut dictionary::Initial,
 ) -> String {
     // Names fixed on their own evidence first; their presence is then
     // context for the rest. A terminal already supplies that context.
-    let first = rewrite(text, user_dictionary, tech_context, initial);
+    let first = rewrite(text, user_dictionary, languages, tech_context, initial);
     if !tech_context && has_context(&first) {
-        rewrite(&first, user_dictionary, true, initial)
+        rewrite(&first, user_dictionary, languages, true, initial)
     } else {
         first
     }
@@ -401,6 +413,7 @@ fn protect_personal(tokens: &mut [Token], user: &[(String, String)]) {
 fn rewrite(
     text: &str,
     user: &[(String, String)],
+    languages: &Languages,
     context: bool,
     initial: &mut dictionary::Initial,
 ) -> String {
@@ -429,10 +442,14 @@ fn rewrite(
                     continue;
                 };
                 let boundary = dictionary::boundary(&tokens[..i], &tokens[end..], |t| t.text);
+                let text = |tokens: &[Token]| tokens.iter().map(|t| t.text).collect::<String>();
+                let may_be = |codes: &[&str]| {
+                    languages.may_be(codes, &text(&tokens[..i]), &text(&tokens[end..]))
+                };
                 if !tokens[i..end].iter().any(|t| t.protected)
                     && boundary != Boundary::Identifier
-                    && !ordinary(&tokens, i, end, e)
-                    && allowed(&tokens, i, end, e, context, media)
+                    && !ordinary(&tokens, i, end, e, &may_be)
+                    && allowed(&tokens, i, end, e, context, media, &may_be)
                 {
                     out.push_str(if boundary == Boundary::Whole {
                         spelling(e.name)
@@ -482,7 +499,13 @@ fn match_at(tokens: &[Token], i: usize, e: &Entry) -> Option<usize> {
 }
 
 /// Whether the words mean what they say, even next to an agent's name.
-fn ordinary(tokens: &[Token], i: usize, end: usize, e: &Entry) -> bool {
+fn ordinary(
+    tokens: &[Token],
+    i: usize,
+    end: usize,
+    e: &Entry,
+    may_be: &dyn Fn(&[&str]) -> bool,
+) -> bool {
     let next_to = |gap: Option<&Token>, word: Option<&Token>| match (gap, word) {
         (Some(gap), Some(word)) if gap.text.trim().is_empty() => dictionary::key(word.text),
         _ => String::new(),
@@ -499,6 +522,8 @@ fn ordinary(tokens: &[Token], i: usize, end: usize, e: &Entry) -> bool {
         // "on each cloud desktop": a remote computer. "Open the cloud
         // desktop" can still be the app.
         ["cloud", "desktop"] => one && !tool && !named,
+        // "Welche Codecs brauchen wir?"
+        ["codecs"] if may_be(&["de"]) => true,
         // "Which codecs does it support?" and "what codecs do we need",
         // but not "what Codex did".
         ["codecs"] if before == "what" => matches!(after.as_str(), "do" | "are" | "were" | "have"),
@@ -519,10 +544,19 @@ fn ordinary(tokens: &[Token], i: usize, end: usize, e: &Entry) -> bool {
     }
 }
 
-fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, media: bool) -> bool {
+fn allowed(
+    tokens: &[Token],
+    i: usize,
+    end: usize,
+    e: &Entry,
+    context: bool,
+    media: bool,
+    may_be: &dyn Fn(&[&str]) -> bool,
+) -> bool {
     let capital = |t: &Token| t.text.chars().next().is_some_and(char::is_uppercase);
     let cued = || {
         capital(&tokens[i])
+            && !may_be(&["de"])
             && (!sentence_start(tokens, i)
                 || (e.heard.len() > 1 && tokens[i..end].iter().filter(|t| t.is_word).all(capital)))
     };
@@ -538,6 +572,7 @@ fn allowed(tokens: &[Token], i: usize, end: usize, e: &Entry, context: bool, med
     }
     match e.guard {
         Guard::Always => true,
+        Guard::Kodex => context || !may_be(&["de", "cs", "sk", "sv"]),
         Guard::Cue => context || cued(),
         Guard::Context => context,
         Guard::Near(cues) => {
@@ -614,6 +649,15 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn languages(codes: &[&str]) -> Languages {
+        Languages::new(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+    }
+
+    // Most tests here are about somebody who dictates in English.
+    fn apply(text: &str, user: &[(String, String)], tech_context: bool) -> String {
+        super::apply(text, user, &languages(&["en"]), tech_context)
+    }
 
     fn fix(text: &str) -> String {
         apply(text, &[], false)
@@ -1154,5 +1198,48 @@ mod tests {
         ] {
             assert_eq!(fix(text), text);
         }
+    }
+
+    #[test]
+    fn a_kodex_of_conduct_is_not_the_coding_agent() {
+        for (language, said) in [
+            (
+                "de",
+                "Der Deutsche Corporate Governance Kodex wurde geändert.",
+            ),
+            ("de", "Unser Kodex verbietet Geschenke."),
+            ("cs", "Etický kodex platí pro všechny."),
+            ("sk", "Etický kodex platí pre všetkých."),
+            ("sv", "Vår kodex är tydlig."),
+        ] {
+            for chosen in [&[language][..], &["en", language], &[]] {
+                let typed = super::apply(said, &[], &languages(chosen), false);
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
+        for chosen in [&["en"][..], &["en", "de"], &["ro"], &[]] {
+            let typed = super::apply("run kodex on it", &[], &languages(chosen), false);
+            assert_eq!(typed, "run Codex on it", "{chosen:?}");
+        }
+        // Next to another agent it is the agent.
+        let said = "Vergleiche Kodex mit Claude Code.";
+        let typed = super::apply(said, &[], &languages(&["de"]), false);
+        assert_eq!(typed, "Vergleiche Codex mit Claude Code.");
+    }
+
+    #[test]
+    fn a_german_noun_is_not_marked_as_a_name_by_its_capital() {
+        for said in [
+            "Welche Codecs brauchen wir?",
+            "Der Cloud Call war gut.",
+            "Bitte den Code X eingeben.",
+        ] {
+            for chosen in [&["de"][..], &["en", "de"], &[]] {
+                let typed = super::apply(said, &[], &languages(chosen), false);
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
+        let typed = super::apply("ask that Cloud Call", &[], &languages(&["en", "de"]), false);
+        assert_eq!(typed, "ask that Claude Code");
     }
 }
