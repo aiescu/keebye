@@ -124,13 +124,17 @@ export function passWords(plan: AccountPlan): PassWords {
 /**
  * How long it goes on without a connection. The last confirmation of Pro and
  * the sign-in run out on their own; what counts is the one that ends first.
+ * Without the sign-in nothing works. Keebye asks for a new one at its next
+ * start, so one that ran out while it was open lasts until then.
  */
-export function offlineWords(plan: AccountPlan): string {
+export function offlineWords(plan: AccountPlan, now: number): string {
   if (plan.plan === "signed_out") return "";
   const signIn = plan.signed_in_until_ms, pro = pays(plan) && plan.check !== "needed" ? plan.pro_until_ms : null;
-  if (pro === null) return signIn === null ? "" : `Dictation works offline until ${nearDay(signIn)}.`;
-  const until = Math.min(pro, signIn ?? pro);
-  return plan.check === "soon" ? `Connect to the internet before ${moment(until)} to keep Pro.` : `Pro works offline until ${nearDay(until)}.`;
+  if (signIn !== null && signIn <= now) return "Your sign-in has run out. Dictation works until you quit Keebye, then you need the internet to sign in.";
+  if (pro === null || pro <= now) return signIn === null ? "" : `Dictation works offline until ${nearDay(signIn)}.`;
+  const soon = plan.check === "soon";
+  if (signIn !== null && signIn <= pro) return soon ? `Connect to the internet before ${moment(signIn)} to stay signed in.` : `Dictation and Pro work offline until ${nearDay(signIn)}.`;
+  return soon ? `Connect to the internet before ${moment(pro)} to keep Pro.` : `Pro works offline until ${nearDay(pro)}.`;
 }
 
 const checkedOn = (ms: number, now: number) =>
@@ -203,7 +207,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
   const draw = () => {
     const plan = known;
     if (!auth || !plan) return;
-    const pass = byId("account-pass"), words = passWords(plan), offline = offlineWords(plan), now = Date.now();
+    const pass = byId("account-pass"), words = passWords(plan), now = Date.now(), offline = offlineWords(plan, now);
     const note = said?.at === "card" ? said.text ?? (plan.verified_at_ms ? checkedOn(plan.verified_at_ms, now) : "")
       : plan.status === "paused" ? "Keebye also checks by itself every ten minutes while you are online." : "";
     pass.removeAttribute("aria-busy");
@@ -228,7 +232,7 @@ export function createAccount(report: (message: string) => void, reload: () => v
     show("account-computer", auth.authenticated);
     show("offline-row", offline !== "");
     write(byId("account-offline"), offline);
-    byId("account-offline").dataset.tone = plan.check === "soon" ? "warn" : "";
+    byId("account-offline").dataset.tone = plan.check === "soon" || plan.signed_in_until_ms !== null && plan.signed_in_until_ms <= now ? "warn" : "";
     write(byId("account-checked"), said?.at === "row" && said.text || checkedWords(plan, now));
     show("pro-check", pays(plan) && plan.action !== "check_plan");
     write(byId("account-kept"), keptWords(plan, history, left));
