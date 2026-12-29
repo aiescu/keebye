@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { calm, jobRun, limitWords, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
+import { calm, flat, jobRun, limitWords, needing, report, sections, terminalRun, type News, type Run } from "../src/room-state";
 import type { Job } from "../src/tasks";
 import { clock, type Terminal } from "../src/terminal-state";
 
@@ -189,4 +189,13 @@ test("the limits of a run are said in plain words", () => {
   expect(limitWords(terminal({ limits: none }), NOW)).toBe("Keebye sends it 10 prompts at most.");
   expect(limitWords(terminal({ limits: { ...none, hours: 1, rounds: 1 } }), NOW)).toBe("Works for an hour at most. Keebye sends it one prompt at most.");
   expect(limitWords({ limits: { ...none, hours: 4, check: "npm test" }, endsAt: NOW }, NOW)).toBe(`Works until ${clock(NOW, NOW)}. Keebye sends it 10 prompts at most. When it has finished, Keebye runs npm test.`);
+});
+
+test("a line of the list has no signs of a format, but names of files and numbers of issues stay whole", () => {
+  for (const same of ["Fix user_id in __init__.py, see issue #12.", "#12 is open", "Rename _id and look at __dirname", "Read docs/first_steps.md and _config_dev.yml", "Is 3 > 2?", "Learn C# in a week"]) expect(flat(same)).toBe(same);
+  for (const [text, plain] of [
+    ["## Done\n\n> **Two** files, `user_id.ts` and *more*", "Done Two files, user_id.ts and more"], ["> ### Quote", "Quote"], ["#", ""],
+    ["It is _really_ slow, (_very_). __Look at it!__", "It is really slow, (very). Look at it!"], ["_The whole line, with a snake_case word._", "The whole line, with a snake_case word."],
+  ]) expect(flat(text)).toBe(plain);
+  expect(jobRun(job("running", { task: "Fix user_id in __init__.py, see issue #12." }), { now: NOW }).name).toBe("Fix user_id in __init__.py, see issue #12.");
 });

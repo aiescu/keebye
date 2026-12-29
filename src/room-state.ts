@@ -40,7 +40,9 @@ export interface News {
   since_ms: number;
 }
 
-export const flat = (text: string): string => text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
+/** Markdown as one line of plain words. `user_id`, `__init__.py` and `#12` are no marks. */
+export const flat = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}(?=\s|$)|>)[ \t]*)+/gm, "").replace(/[*`]+/g, "")
+  .replace(/(^|[\s("'])(_(?!_)|__(?!\w+__))(\S(?:.{0,300}?\S)?)\2(?=[.,;:!?)"']*(?:\s|$))/gm, "$1$3").replace(/\s+/g, " ").trim();
 const sentences = (text: string): string[] => flat(text).match(/[^.!?]+(?:[.!?]+(?=\s|$)|[.!?]+(?=\S)[^.!?]*)*[.!?]*/g)?.map(one => one.trim()) ?? [];
 export const firstSentence = (text: string): string => sentences(text)[0] ?? "";
 const first = firstSentence;
