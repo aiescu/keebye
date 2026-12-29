@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::turn::{End, Moment};
 use super::{plain, Action, Item, Log, Tone, Works};
 use crate::excerpt::{first_line, shorten};
-use crate::questions::{asks_in_chat, last_question};
+use crate::questions::{asks_in_chat, last_question, wants_questions};
 use crate::run_state::clock;
 use crate::task_limit::{explain, Limit, Next, Tries};
 
@@ -142,7 +142,13 @@ fn answered(log: &mut Log, who: Who) -> Standing {
         log.note(Tone::Info, &line, Some(Action::Retry));
         return Standing::new(State::Ready, "Finished without an answer");
     };
-    if asks_in_chat(&answer) {
+    // "Shorter, please" is still about the questions of the message before it.
+    let said = log.items().iter().rev().filter_map(|item| match item {
+        Item::You { text, .. } => Some(text),
+        _ => None,
+    });
+    let wanted = said.take(2).any(|text| wants_questions(text));
+    if asks_in_chat(&answer, wanted) {
         let question = last_question(&answer);
         let line = question.as_deref().unwrap_or("Has a question");
         return Standing::new(State::Needs, line);
@@ -246,7 +252,9 @@ mod tests {
 
     #[test]
     fn a_list_of_questions_that_somebody_asked_for_is_an_answer() {
-        let mut log = asked();
+        let mut log = Log::default();
+        log.you("What should I ask the landlord?", &now().iso);
+        log.you("Shorter, please", &now().iso);
         let answer = "Ask the landlord this before you sign:\n\n- Who pays for repairs?\n- How long is the notice?\n- Are pets allowed?\n\nTake the answers in writing.";
         log.answer(answer, &now().iso);
         let stands = after(&mut log, &End::Answered, None, WHO, &now());

@@ -37,17 +37,16 @@ pub fn asks_for_input(text: &str) -> bool {
         .any(|i| asks(&words, i))
 }
 
-/// The same for an answer in a chat, where the questions can be what somebody
-/// asked for: ten for an interview, or titles with an answer under each. The
-/// agent is told to ask one thing at a time, so two or more in a list or in
-/// titles ask nobody, unless it says that it wants the answers or one of them is
-/// about what it does. A last title with nothing but a list below it asks as
-/// well: that can be the choices.
-pub fn asks_in_chat(text: &str) -> bool {
+/// The same for an answer in a chat, which can have titles that ask, with an
+/// answer under each. If the person `wanted` questions, such as ten for an
+/// interview, two or more in a list ask nobody either, unless the agent says that
+/// it wants the answers or one of them is about what it does. A last title with
+/// nothing but a list below it asks as well: that can be the choices.
+pub fn asks_in_chat(text: &str, wanted: bool) -> bool {
     let own = own_words(text);
     let all = own.trim_end().lines().count();
     let mut listed = false;
-    // Each line, whether it is in a list, and whether it is in one or a title.
+    // Each line, whether it is in a list, and whether its questions may ask nobody.
     let lines: Vec<(&str, bool, bool)> = own
         .lines()
         .enumerate()
@@ -56,7 +55,7 @@ pub fn asks_in_chat(text: &str) -> bool {
             listed = marks_list(line) || listed && goes_on;
             // The last line can be the bold question to the person.
             let title = at + 1 < all && (line.starts_with('#') || line.starts_with("**"));
-            (line, listed, listed || title)
+            (line, listed, wanted && listed || title)
         })
         .collect();
     let marks = ['?', '？', '؟'];
@@ -87,6 +86,27 @@ pub fn asks_in_chat(text: &str) -> bool {
         false => (*line).to_owned(),
     });
     asks_for_input(&rest.collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether somebody who writes this may want questions for an answer.
+pub fn wants_questions(text: &str) -> bool {
+    const ABOUT: &[&str] = &[
+        "question",
+        "quiz",
+        "faq",
+        "interview",
+        "survey",
+        "checklist",
+        "întreb",
+        "intreb",
+        "interviu",
+        "chestionar",
+        "frage",
+        "umfrage",
+    ];
+    let text = text.to_lowercase();
+    let mut words = text.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| word == "ask" || ABOUT.iter().any(|about| word.starts_with(about)))
 }
 
 /// Whether the agent wants the answers to the questions under this line.
@@ -732,7 +752,7 @@ mod tests {
             titles.to_owned(),
             format!("**What do I need?**\n- the lease\n- a pen\n\n{titles}"),
         ] {
-            assert!(!asks_in_chat(&text), "{text}");
+            assert!(!asks_in_chat(&text, true), "{text}");
         }
         for text in [
             // The agent asks something itself, after its work or before it.
@@ -759,7 +779,8 @@ mod tests {
             "**Which color should it have?**\n- red\n- blue".to_owned(),
             "Red or blue?".to_owned(),
         ] {
-            assert!(asks_in_chat(&text), "{text}");
+            assert!(asks_in_chat(&text, true), "{text}");
+            assert!(asks_in_chat(&text, false), "{text}");
         }
     }
 
@@ -780,7 +801,29 @@ mod tests {
             format!("Am câteva întrebări:\n\n{list}"),
             format!("Ich habe ein paar Fragen:\n\n{list}"),
         ] {
-            assert!(asks_in_chat(&text), "{text}");
+            assert!(asks_in_chat(&text, true), "{text}");
+            assert!(asks_in_chat(&text, false), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_questions_that_nobody_wanted_waits_for_the_person() {
+        let text = "To plan this well, a bit more detail would help:\n\n- What is your budget?\n- When do you want to travel?";
+        assert!(asks_in_chat(text, false));
+        assert!(!asks_in_chat(text, true));
+        // Titles with an answer under each ask nobody.
+        let titles = "## Who pays for repairs?\nThe owner.\n\n## Are pets allowed?\nYes.";
+        assert!(!asks_in_chat(titles, false));
+        for wanted in [
+            "Give me ten questions for the interview",
+            "What should I ask the landlord?",
+            "Scrie-mi câteva întrebări pentru proprietar",
+            "Fragen für den Vermieter, bitte",
+        ] {
+            assert!(wants_questions(wanted), "{wanted}");
+        }
+        for other in ["Plan a trip to Rome", "Scrie o scrisoare", "Mask the task"] {
+            assert!(!wants_questions(other), "{other}");
         }
     }
 
