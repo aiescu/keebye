@@ -53,10 +53,17 @@ export function wireField(owner: FieldOwner): Field {
 
   const chosen = (): Project | undefined => owner.folders().find(one => one.id === folder.value);
 
-  /** As high as its text, up to the most that the style sheet allows. */
+  /**
+   * As high as its text, up to the most that the style sheet allows. The card
+   * keeps its height meanwhile. Safari would move the chat above it otherwise,
+   * and that looks as if somebody had gone back to read.
+   */
   function grow(): void {
+    const card = input.parentElement!;
+    card.style.minHeight = card.offsetHeight + "px";
     input.style.height = "auto";
     input.style.height = input.scrollHeight ? input.scrollHeight + "px" : "";
+    card.style.minHeight = "";
   }
 
   function edited(): void {

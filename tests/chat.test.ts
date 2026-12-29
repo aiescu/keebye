@@ -959,6 +959,20 @@ test("whoever goes back a line or two stays there while the answer grows, and fo
   expect(scroll.scrollTop).toBe(sizes.height);
 });
 
+test("the chat stays at its end while somebody writes a message of several lines", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes), card = $(".kee-field");
+  scrollTo(scroll, 600);
+  // Safari moves the chat as soon as the card leaves it more room, even if that is only to measure the text.
+  Object.defineProperty(card, "offsetHeight", { value: 96 });
+  Object.defineProperty(field(), "scrollHeight", { get: () => { if (card.style.minHeight !== "96px") scroll.scrollTop = 576; return 72; } });
+  await type("#kee-input", "And then\nlook at the tests");
+  expect([field().style.height, card.style.minHeight]).toEqual(["72px", ""]);
+  sizes.height += 20;
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "It is the picture", done: false }]);
+  await settle();
+  expect([scroll.scrollTop, $("#chat-newest").hidden]).toEqual([sizes.height, true]);
+});
+
 test("the steps of the last answer stay in view when somebody opens them", async () => {
   const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
   app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Read home.css", detail: null, state: "done" }, { seq: 3, kind: "agent", text: "It is the picture.", done: true }], { state: "ready" });
