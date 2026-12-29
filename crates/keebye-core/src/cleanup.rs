@@ -131,9 +131,33 @@ fn two_words(words: &[&str], word: &str, ahead: &[&str], languages: &Languages) 
     let Some((last, before)) = words.split_last() else {
         return false;
     };
+    // What has a letter for its name in Romanian.
+    const LETTERED: &[&str] = &[
+        "varianta",
+        "litera",
+        "punctul",
+        "clasa",
+        "grupa",
+        "echipa",
+        "partea",
+        "planul",
+        "anexa",
+        "opțiunea",
+        "secțiunea",
+        "scara",
+        "blocul",
+        "corpul",
+        "sala",
+        "vitamina",
+    ];
     let codes: &[&str] = match (last.trim_end_matches(','), word) {
         // "Kommer I i morgen?" is "you" and "in", "Rozdział I i II" is "one and two".
         ("I", "i") | ("i", "I") => &["da", "sv", "pl", "hr", "cs", "sk"],
+        // "Varianta a a fost aleasă" is "variant a was chosen". Without such a word
+        // before it, "el a a spus" is a stutter.
+        ("a", "a") if before.last().is_some_and(|w| one_of(w, LETTERED)) => {
+            &["ro", "fr", "cs", "sk", "pl", "sl", "hr"]
+        }
         // "Huset vi bor i i dag", "tout ce qu'il y a a changé".
         ("i", "i") => &["da", "sv"],
         // "Varianta a a varianta b" is "variant a and variant b".
@@ -884,6 +908,25 @@ mod tests {
                     assert_eq!(&typed, said, "{chosen:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_romanian_letter_stays_and_a_stutter_goes() {
+        for chosen in [&["ro"][..], &["en", "ro"], &[]] {
+            for said in [
+                "Varianta a a fost aleasă.",
+                "Cred că scara a a rămas fără lumină.",
+                "Clasa a a câștigat meciul.",
+            ] {
+                assert_eq!(super::cleanup(said, &languages(chosen)), said, "{chosen:?}");
+            }
+        }
+        for chosen in [&["ro"][..], &["en", "ro"]] {
+            let typed = super::cleanup("El a a spus că vine.", &languages(chosen));
+            assert_eq!(typed, "El a spus că vine.", "{chosen:?}");
+            let typed = super::cleanup("Create a a new branch today.", &languages(chosen));
+            assert_eq!(typed, "Create a new branch today.", "{chosen:?}");
         }
     }
 
