@@ -106,8 +106,10 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   function drawThread(): void {
-    const chat = loaded.get(current!);
+    const chat = loaded.get(current!), marks = getSelection(), marked = !!marks && !marks.isCollapsed && marks.getRangeAt(0).intersectsNode(el("chat-thread"));
     thread.draw(chat ? { ...chat, ...row()! } : null, called());
+    // What somebody marks to copy must not go away under the pointer.
+    if (marked && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop > 1) follows = false;
     follow();
   }
 
@@ -132,6 +134,9 @@ export function wireKee(owner: KeeOwner): Kee {
     stood = scroll.scrollTop;
   }
   scroll.addEventListener("scroll", look, { passive: true });
+  // Steps open below the line that was pressed, and there they are read.
+  scroll.addEventListener("click", event => { if ((event.target as Element).closest("summary")) follows = false; });
+  scroll.addEventListener("toggle", look, true);
   new ResizeObserver(follow).observe(scroll);
   newest.onclick = () => {
     follows = true;

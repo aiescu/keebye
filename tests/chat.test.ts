@@ -911,6 +911,39 @@ test("whoever goes back a line or two stays there while the answer grows, and fo
   expect(scroll.scrollTop).toBe(sizes.height);
 });
 
+test("the steps of the last answer stay in view when somebody opens them", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
+  app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Read home.css", detail: null, state: "done" }, { seq: 3, kind: "agent", text: "It is the picture.", done: true }], { state: "ready" });
+  await settle(3000);
+  scrollTo(scroll, 600);
+  // The steps come under the line that was pressed, so the page gets longer below it.
+  $(".work summary").click();
+  sizes.height = 1700;
+  $(".work").dispatchEvent(new Event("toggle"));
+  await settle(3000);
+  expect($<HTMLDetailsElement>(".work").open).toBe(true);
+  expect(scroll.scrollTop).toBe(600);
+  expect($("#chat-newest").hidden).toBe(false);
+  // Closed again, the end is where it was.
+  $(".work summary").click();
+  sizes.height = 1000;
+  $(".work").dispatchEvent(new Event("toggle"));
+  expect($("#chat-newest").hidden).toBe(true);
+});
+
+test("words that somebody marks stay in view while the answer grows", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
+  const grow = (text: string) => { sizes.height += 20; app.kee.does(chat.id, [{ seq: 2, kind: "agent", text, done: false }]); return settle(); };
+  await grow("One.");
+  scrollTo(scroll, 620);
+  getSelection()!.selectAllChildren($(".answer p"));
+  await grow("One.\n\nTwo.");
+  expect([scroll.scrollTop, String(getSelection()), $("#chat-newest").hidden]).toEqual([620, "One.", false]);
+  // Newest leads to the end again, also with the words still marked.
+  await click("#chat-newest");
+  expect(scroll.scrollTop).toBe(sizes.height);
+});
+
 test("at the limit the chat goes on after the reset only when somebody says so, or with the other agent at once", async () => {
   const chat = await working();
   app.kee.limit(chat.id);
