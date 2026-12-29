@@ -58,13 +58,26 @@ use keebye_core::hotkey::{Cmd, HotkeyMachine, Note, Trigger};
 
 use super::{HotKey, TapError};
 
-/// Query hardware state when arming, so a held key cannot start via repeats.
+/// `kCGEventSourceStateHIDSystemState`: the keyboards themselves, without
+/// what programs post.
+const HARDWARE: i32 = 1;
+
+/// Query hardware state when arming, so a held key cannot start via repeats,
+/// and after the tap was off, when a release can have been missed.
 fn physical_key_down(keycode: u16) -> bool {
     extern "C" {
         fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
     }
-    // kCGEventSourceStateHIDSystemState = 1.
-    unsafe { CGEventSourceKeyState(1, keycode) }
+    unsafe { CGEventSourceKeyState(HARDWARE, keycode) }
+}
+
+/// How long ago the keyboard last sent an event of this type.
+fn since_last(etype: CGEventType) -> Duration {
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state_id: i32, etype: u32) -> f64;
+    }
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, etype as u32) };
+    Duration::try_from_secs_f64(seconds).unwrap_or_default()
 }
 
 /// Virtual keycode for the Escape key (kVK_Escape).
@@ -275,6 +288,26 @@ impl Shared {
             (self.on_note)(note);
         }
         self.emit(cmd, HeldModifiers::default());
+    }
+
+    /// The tap was off for a while. With the key still down, or up all along,
+    /// a recording goes on. A key that came up unseen, about `ago`, ends its
+    /// press now, or the recording would run on to its limit. What was said
+    /// until then is kept.
+    fn catch_up(&self, down: bool, ago: Duration) {
+        if down {
+            return;
+        }
+        let now = self.now_ms();
+        let at = now.saturating_sub(ago.as_millis() as u64);
+        if let Some(custom) = &self.custom {
+            custom
+                .borrow_mut()
+                .missed_up(at, now, |cmd| (self.on_cmd)(cmd, HeldModifiers::default()));
+        } else {
+            let cmd = self.machine.borrow_mut().missed_up(at, now);
+            self.emit(cmd, HeldModifiers::default());
+        }
     }
 
     fn emit(&self, cmd: Cmd, held: HeldModifiers) {
@@ -648,17 +681,18 @@ fn handle_event(
         // The system disables taps that stall or (for active taps) on user
         // input events it deems protected. Never let the tap die silently.
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
-            // A disabled tap can miss the release. Never leave a partial
-            // recording running until the automatic insertion deadline.
-            shared.cancel();
             if let Some(tap) = tap_cell.borrow().as_ref() {
                 tap.enable();
             }
             // Look after the tap is back, so no release falls in between.
-            if let (HotKey::Custom(chord), Some(custom)) = (key, &shared.custom) {
-                let down = physical_key_down(chord.code.mac_keycode());
-                custom.borrow_mut().resync(down);
-            }
+            let released = match key {
+                HotKey::Custom(_) => CGEventType::KeyUp,
+                _ => CGEventType::FlagsChanged,
+            };
+            shared.catch_up(
+                physical_key_down(key.keycode() as u16),
+                since_last(released),
+            );
             CallbackResult::Keep
         }
         CGEventType::FlagsChanged => {
@@ -783,6 +817,80 @@ mod tests {
                     assert!(rx.try_recv().is_err());
                 }
             }
+        }
+    }
+
+    // A busy Mac switches the tap off when an answer takes too long. Nobody holds
+    // the key of a recording that goes on by itself, so no release can be missed.
+    #[test]
+    fn a_hands_free_recording_goes_on_when_the_system_paused_the_tap() {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            for paused in [
+                CGEventType::TapDisabledByTimeout,
+                CGEventType::TapDisabledByUserInput,
+            ] {
+                let (mut shared, admission, rx) = harness();
+                shared.trigger = Box::new(move || trigger);
+                let shared = Rc::new(shared);
+                let cell = Rc::new(RefCell::new(None));
+                admission.release();
+                shared.gesture(true, 0, HeldModifiers::default());
+                shared.gesture(false, 100, HeldModifiers::default());
+                assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+                let event = CGEvent::new_keyboard_event(source.clone(), 0, true).unwrap();
+                handle_event(&shared, &cell, HotKey::RightCmd, paused, &event);
+                assert!(rx.try_recv().is_err(), "the words so far were thrown away");
+                shared.gesture(true, 60_000, HeldModifiers::default());
+                shared.gesture(false, 60_100, HeldModifiers::default());
+                assert_eq!(rx.try_recv(), Ok(Cmd::StopAndInsert));
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_recording_goes_on_after_a_pause_or_is_inserted_never_dropped() {
+        use keebye_core::custom_hotkey::{Chord, KeyCode};
+        let chord = Chord {
+            code: KeyCode::parse("KeyK").unwrap(),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        };
+        for custom in [false, true] {
+            let (mut tap, admission, rx) = harness();
+            tap.anchor -= Duration::from_secs(60);
+            admission.release();
+            let pressed = tap.now_ms() - 30_000;
+            if custom {
+                let mut machine = ChordMachine::new(chord, false);
+                let press = KeyEvent {
+                    down: true,
+                    repeat: false,
+                    modifiers: chord.modifiers,
+                    alt_graph: false,
+                    now_ms: pressed,
+                };
+                assert!(machine.key_event(
+                    press,
+                    |_| true,
+                    |cmd| (tap.on_cmd)(cmd, HeldModifiers::default())
+                ));
+                tap.custom = Some(RefCell::new(machine));
+            } else {
+                tap.gesture(true, pressed, HeldModifiers::default());
+            }
+            assert_eq!(rx.try_recv(), Ok(Cmd::StartRecording));
+            tap.catch_up(true, Duration::from_secs(30));
+            assert!(rx.try_recv().is_err(), "the key is still down");
+            tap.catch_up(false, Duration::from_millis(800));
+            assert_eq!(rx.try_recv(), Ok(Cmd::StopAndInsert));
+            tap.catch_up(false, Duration::from_millis(900));
+            assert!(rx.try_recv().is_err());
         }
     }
 

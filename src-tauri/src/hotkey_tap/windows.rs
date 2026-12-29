@@ -364,7 +364,7 @@ impl HookState {
         self.watch = HookWatch::default();
         self.held = Held::Up;
         if let Some(custom) = &mut self.custom {
-            custom.resync(false);
+            custom.resync();
         }
         std::mem::replace(&mut self.hook, hook)
     }
