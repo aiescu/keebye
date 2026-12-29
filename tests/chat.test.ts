@@ -1163,6 +1163,36 @@ test("where the list is only marks, a button opens all of it with the keyboard o
   expect(document.activeElement).toBe($(".run"));
 });
 
+test("the list over a small page is gone as soon as somebody goes on without it", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "One" });
+  app.add();
+  await start([600, 560]);
+  const open = () => $("#runs").hasAttribute("data-open");
+  await click("#list-open");
+  expect(open()).toBe(true);
+  await press("n", { metaKey: true, code: "KeyN" });
+  expect([view(), document.activeElement, open()]).toEqual(["start", field(), false]);
+  await click("#list-open");
+  await press("1", { metaKey: true, code: "Digit1" });
+  expect([view(), document.activeElement, open()]).toEqual(["panes", made[0].area, false]);
+  await click("#list-open");
+  // Tab leads out of it, but its own button closes it only when it is pressed.
+  $("#list-open").focus();
+  expect(open()).toBe(true);
+  $(".run").focus();
+  $("#new-open").focus();
+  expect(open()).toBe(false);
+  // A press with the mouse on a row takes the keyboard off the list first, in Safari's engine.
+  await click("#list-open");
+  (document.activeElement as HTMLElement).blur();
+  await click(".run[data-run^=terminal]");
+  expect([view(), open()]).toEqual(["panes", false]);
+  // Another window in front is not another place on the page.
+  await click("#list-open");
+  $(".run").dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+  expect(open()).toBe(true);
+});
+
 test("the window opens again on what was in front", async () => {
   app.add();
   app.kee.add([{ kind: "you", text: "Hello" }], { title: "Hello" });
