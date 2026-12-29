@@ -93,8 +93,14 @@ impl Tree {
             // Claude Code does this at Ctrl+Z. No shell is there to bring it
             // back, so it goes on at once. The lock keeps this away from a
             // program that `stop` has just frozen to end it.
-            let _still_there = self.gone();
-            signal(self.pid, libc::SIGCONT);
+            let still_there = self.gone();
+            let woken = signal(self.pid, libc::SIGCONT);
+            drop(still_there);
+            // By now it may be a program of another user, which a Mac does not
+            // let Keebye wake. Asking again at once would keep a core busy.
+            if !woken {
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
         // On a Mac the pid is free for another program once this returns, so
         // nobody may be about to signal it.
