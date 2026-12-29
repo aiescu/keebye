@@ -74,6 +74,10 @@ test("the work is told in one line: how long, and how many steps", () => {
   // An answer without any work needs no such line, and without an answer nobody knows how long it took.
   expect(one(12)).toBe("");
   expect(worked(turns([you(1), step(2), step(3), note(4)], false)[0])).toBe("2 steps");
+  // It stood still in between, and nothing says for how long.
+  expect(one(5 * 3600, step(2), note(3), step(4))).toBe("2 steps");
+  expect(one(5 * 3600, note(3))).toBe("On the way");
+  expect(worked(turns([you(1), step(2), says(3, "Done", 40), note(4)], false)[0])).toBe("Worked for 40 seconds, 1 step");
   // As long as it goes on, the time is not known either.
   expect(worked(turns([you(1), step(2), says(3, "It", 40, false)], true)[0])).toBe("1 step");
   expect(worked(turns([you(1), says(2, "First."), says(3, "It", 40, false)], true)[0])).toBe("On the way");

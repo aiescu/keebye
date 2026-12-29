@@ -62,10 +62,14 @@ function lasted(ms: number): string {
   return count(Math.floor(minutes / 60), "hour") + (rest > 4 ? " " + count(rest, "minute") : "");
 }
 
+/** It stopped and went on later. Nothing says how long it stood still, so the question does not tell when the work began. */
+export const interrupted = ({ work }: Turn): boolean => work.some(one => one.kind === "note");
+
 /** "Worked for 40 seconds, 6 steps", or "" when there is nothing to fold up. */
-export function worked({ you, work, answer, over }: Turn): string {
+export function worked(turn: Turn): string {
+  const { you, work, answer, over } = turn;
   if (!work.length) return "";
-  const steps = work.filter(one => one.kind === "step").length, took = over && you && answer ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
+  const steps = work.filter(one => one.kind === "step").length, took = over && you && answer && !interrupted(turn) ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
   return [took >= 0 ? "Worked for " + lasted(took) : "", steps ? count(steps, "step") : ""].filter(Boolean).join(", ") || "On the way";
 }
 

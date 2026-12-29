@@ -5,7 +5,7 @@
 import { preventHeldActivation } from "./activation";
 import type { Chat, ChatRow, Note, Step, Works } from "./chat-calls";
 import { drawMarkdown, type Reader } from "./chat-markdown";
-import { stands, turns, worked, type Turn } from "./chat-state";
+import { interrupted, stands, turns, worked, type Turn } from "./chat-state";
 import { figure, setFigure } from "./figures";
 import { hover, iconButton, make, symbol, textButton, write } from "./terminal-dom";
 import { AGENTS } from "./terminal-state";
@@ -47,7 +47,9 @@ function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create:
 }
 
 export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
-  let shown: string | null = null, since = NaN;
+  let shown: string | null = null;
+  /** When the work began, and when this page saw it begin again. NaN: nobody knows. */
+  let since = NaN, again = NaN, rests = false;
   /** What each turn was drawn from. An item that has not changed is the same object. */
   const drawn = new WeakMap<HTMLElement, unknown[]>();
 
@@ -148,11 +150,13 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
 
   return {
     draw(chat, name) {
-      if (shown !== (chat?.id ?? null)) box.replaceChildren();
+      if (shown !== (chat?.id ?? null)) { box.replaceChildren(); again = NaN; rests = false; }
       shown = chat?.id ?? null;
       if (!chat) return;
-      const all = turns(chat.items, chat.state === "working"), last = all[all.length - 1];
-      since = last && !last.over && last.you ? Date.parse(last.you.at) : NaN;
+      const works = chat.state === "working", all = turns(chat.items, works), last = all[all.length - 1];
+      if (works && rests) again = Date.now();
+      rests = !works;
+      since = !works || !last?.you ? NaN : interrupted(last) ? again : Date.parse(last.you.at);
       keep(box, all, turn => String((turn.you ?? turn.answer ?? turn.work[0] ?? turn.now[0] ?? turn.notes[0]).seq), makeTurn, (root, turn) => fillTurn(root, turn, chat, name, turn === last));
     },
     tick(now) {
