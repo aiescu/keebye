@@ -33,7 +33,7 @@ const GLYPHS: Record<Step["icon"], string> = { read: "menu-book", edit: "edit", 
 export const other = (works: Works): Works => works === "claude" ? "codex" : "claude";
 
 /** Child nodes with a key each. The ones that are still wanted stay the same nodes. */
-function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create: (one: T) => HTMLElement, fill: (node: HTMLElement, one: T) => void): void {
+export function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create: (one: T) => HTMLElement, fill: (node: HTMLElement, one: T) => void): void {
   const known = new Map(([...box.children] as HTMLElement[]).map(node => [node.dataset.key!, node]));
   wanted.forEach((one, i) => {
     const id = key(one);

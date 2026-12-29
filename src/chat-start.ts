@@ -4,6 +4,7 @@
 import { preventHeldActivation } from "./activation";
 import { chatCalls, type AgentSetup, type Works } from "./chat-calls";
 import { REPORT } from "./chat-state";
+import { keep } from "./chat-thread";
 import { figure, setFigure } from "./figures";
 import type { Line } from "./room-state";
 import { calls, type Project } from "./terminal-calls";
@@ -91,15 +92,18 @@ export function wireStart(owner: StartOwner): Start {
     const lines = owner.report(), now = JSON.stringify(lines);
     if (now === shown) return;
     shown = now;
-    answer.replaceChildren(...lines.map(({ state, who, says, key }) => {
-      const line = key ? textButton("", "report-line") : make("p", "report-line"), words = make("span");
-      if (who) words.append(make("strong", "", who), " ");
-      words.append(says);
-      line.dataset.state = state;
-      line.append(words);
+    const held = document.activeElement as HTMLElement | null, had = answer.contains(held);
+    keep(answer, lines, ({ key }) => key ?? "", ({ key }) => {
+      const line = key ? textButton("", "report-line") : make("p", "report-line");
       if (key) { hover(line, "Go there"); line.onclick = () => owner.openRun(key); }
+      line.append(make("span"));
       return line;
-    }));
+    }, (line, { state, who, says }) => {
+      line.dataset.state = state;
+      line.firstElementChild!.replaceChildren(...(who ? [make("strong", "", who), " "] : []), says);
+    });
+    // The line may have gone, or moved, which takes the keyboard off it as well.
+    if (had && document.activeElement !== held) (held!.isConnected ? held! : ask).focus();
   }
 
   function close(): void {

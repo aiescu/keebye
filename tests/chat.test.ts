@@ -272,6 +272,26 @@ test("What needs me? is answered at once by the page, from what goes on, and no 
   expect($("#chat-title").textContent).toBe("The summer menu");
 });
 
+test("a line of What needs me? keeps the keyboard while other things go on, and gives it back when it goes", async () => {
+  const one = app.kee.add([{ kind: "you", text: "One" }], { title: "One", state: "working", line: "Reading" });
+  const two = app.kee.add([{ kind: "you", text: "Two" }], { title: "Two", state: "working", line: "Reading" });
+  await start();
+  await say("What needs me?");
+  const line = all("#kee-report button").find(button => button.textContent!.startsWith("Two"))!;
+  line.focus();
+  app.kee.does(one.id, [], { state: "needs", line: "Which page?" });
+  await settle();
+  expect(all("#kee-report .report-line").map(one => one.textContent)).toEqual(["One needs you: Which page?", "Two is still working: Reading"]);
+  expect(document.activeElement).toBe(line);
+  app.kee.does(two.id, [], { state: "needs", line: "Which color?" });
+  await settle();
+  expect(document.activeElement).toBe(line);
+  expect(line.textContent).toBe("Two needs you: Which color?");
+  app.kee.does(two.id, [], { state: "resting", line: "" });
+  await settle();
+  expect(document.activeElement).toBe(named("What needs me?"));
+});
+
 test("an example about earlier changes needs a folder that keeps them", async () => {
   app.kee.folders = [{ id: "/Users/ada/recipes", name: "recipes", detail: "/Users/ada/recipes", git: false }];
   await start();
