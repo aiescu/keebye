@@ -425,9 +425,12 @@ fn drops_content(said: &[String], kept: &[String], gained: &[usize], output: &st
         return true;
     }
     lost.retain(|i| !back.contains(i));
-    // The prompt asks for fillers to be removed. An "um" that is still here is a
-    // word: "um 14 Uhr", "um carro".
-    if lost.iter().any(|&i| said[i] == "um") {
+    // The prompt asks for fillers to be removed. An "um" or "uh" that is still here
+    // is none: "um 14 Uhr", "um carro", "uh huh".
+    if lost
+        .iter()
+        .any(|&i| matches!(said[i].as_str(), "um" | "uh"))
+    {
         return true;
     }
     // A model that stops early loses the end. The last word may be a fixed one,
@@ -1651,6 +1654,11 @@ mod tests {
             ),
             ("nl", "ik denk er morgen aan", "Ik denk morgen aan."),
             ("da", "kommer I i morgen", "Kommer I morgen?"),
+            (
+                "en",
+                "uh huh i can send them the report today",
+                "Huh, I can send them the report today.",
+            ),
             (
                 "de",
                 "wir ziehen um um geld zu sparen",

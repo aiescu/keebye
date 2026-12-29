@@ -55,7 +55,10 @@ pub fn strip_fillers(text: &str, languages: &Languages) -> String {
         } else {
             word.strip_suffix(',').unwrap_or(word)
         };
-        let hesitation = is_hesitation(bare) && !um_is_a_word(&raw, i, languages);
+        // "Uh huh" is a yes and "uh oh" a warning.
+        let answer = word.eq_ignore_ascii_case("uh")
+            && next.is_some_and(|w| one_of(without_end_mark(w), &["huh", "oh"]));
+        let hesitation = is_hesitation(bare) && !answer && !um_is_a_word(&raw, i, languages);
         // "We should you know move it" is a hesitation. A blanket
         // removal would also delete the verb in "do you know why?".
         let aside = word.eq_ignore_ascii_case("you")
@@ -788,6 +791,20 @@ mod tests {
     #[test]
     fn empty_whitespace_input() {
         assert_eq!(cleanup("   "), "");
+    }
+
+    #[test]
+    fn uh_huh_and_uh_oh_keep_their_meaning() {
+        for said in [
+            "Uh huh, sure.",
+            "Uh oh, that's bad.",
+            "She said uh huh.",
+            "Uh huh.",
+        ] {
+            assert_eq!(cleanup(said), said);
+        }
+        assert_eq!(cleanup("Uh, oh, I see."), "Oh, I see.");
+        assert_eq!(cleanup("uh open the file"), "Open the file.");
     }
 
     /// Everyday sentences with words that are a hesitation elsewhere.
