@@ -946,16 +946,22 @@ function wireDictionary(): void {
 
 // --- Per-app enhancement --------------------------------------------------
 
+/** The controls of one app in the list of cleanup choices. */
+const appRow = (bundle?: string) => [...document.querySelectorAll<HTMLElement>("#perapp-list li")].find(row => row.dataset.app === bundle);
+
 function renderPerApp(): void {
   (document.getElementById("enh-default") as HTMLInputElement).checked =
     pending.enhancement_default;
   const list = document.getElementById("perapp-list") as HTMLElement;
   const empty = document.getElementById("perapp-empty") as HTMLElement;
+  // Every save draws the list anew. The keyboard goes back to the same control of the same app.
+  const held = list.querySelector<HTMLElement>(":focus"), app = held?.closest("li")?.dataset.app;
   list.replaceChildren();
   const entries = Object.entries(pending.per_app_enhancement);
   empty.hidden = entries.length > 0;
   for (const [bundle, enabled] of entries) {
     const li = document.createElement("li");
+    li.dataset.app = bundle;
     const label = document.createElement("label");
     label.className = "toggle";
     const cb = document.createElement("input");
@@ -984,6 +990,7 @@ function renderPerApp(): void {
     li.append(label, rm);
     list.append(li);
   }
+  if (held) appRow(app)?.querySelector<HTMLElement>(held.localName)?.focus({ preventScroll: true });
 }
 
 function wirePerApp(): void {

@@ -1795,6 +1795,20 @@ test("without Pro, Show words as you speak follows the Parakeet that dictates in
   expect(el("#live-preview").disabled).toBe(false);
 });
 
+test("changing the cleanup of one app keeps the keyboard on its check box", async () => {
+  backend.per_app_enhancement = { "com.apple.mail": true, "com.tinyspeck.slackmacgap": true };
+  change("#history-enabled", false); await settle();
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>("#perapp-list input")];
+  boxes()[1].focus(); boxes()[1].click(); await settle();
+  expect(backend.per_app_enhancement["com.tinyspeck.slackmacgap"]).toBe(false);
+  expect(document.activeElement).toBe(boxes()[1]);
+  // Another save that ends while the keyboard is on Remove.
+  const remove = () => document.querySelectorAll<HTMLElement>("#perapp-list [data-remove]")[0];
+  remove().focus();
+  change("#history-enabled", true); await settle();
+  expect(document.activeElement).toBe(remove());
+});
+
 test("pointing at a language or an app in Settings says what a click does", async () => {
   Object.assign(backend, { languages: ["en"], per_app_enhancement: { "com.tinyspeck.slackmacgap": true } });
   change("#history-enabled", false); await settle();
