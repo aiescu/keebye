@@ -102,12 +102,12 @@ test("the sheet opens several with a prompt and autonomous mode, and remembers t
   expect($<HTMLTextAreaElement>("#new-prompt").value).toBe("");
 });
 
-test("an agent that is not installed says so and cannot be chosen", async () => {
+test("an agent that Keebye cannot find says so and cannot be chosen", async () => {
   app.agents.claude = false;
   await start();
   await cmd("t");
   expect($<HTMLInputElement>('#new-dialog input[value="claude"]').disabled).toBe(true);
-  expect($("#new-agents small").textContent).toBe("Not installed");
+  expect($("#new-agents small").textContent).toBe("Not found");
   expect($<HTMLInputElement>('#new-dialog input[value="codex"]').checked).toBe(true);
 });
 

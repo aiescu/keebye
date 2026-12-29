@@ -10,7 +10,9 @@ Kee needs Claude Code or Codex, installed and signed in.
 
 - With one of them there is nothing to set up.
 - With both, Keebye asks once which one Kee should work with.
-- With neither, the page has a link to each. Install one, sign in there once, and choose **Check again**.
+- When Keebye finds neither, the page has a link to each. Install one, sign in there once, and choose **Check again**.
+
+Keebye looks where Homebrew, npm and the makers' own installers put programs, and in the folders of nvm, fnm, mise, asdf, Volta, pnpm and Bun. On Windows it goes by your `PATH`. It does not read the startup files of your shell. If it cannot find an agent that works in your terminal, install that agent again the way its maker shows.
 
 An older Claude Code or Codex may not know everything that Keebye asks it for. The options of a chat were compared with the help of Claude Code 2.1.357 and Codex 0.179.0. Older versions were not tried, so if yours is older and a chat does not start, update it first.
 

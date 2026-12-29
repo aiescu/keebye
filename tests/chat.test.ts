@@ -393,7 +393,7 @@ test("Check again shows that it looks, and says when nothing has changed", async
     expect([again.disabled, still.textContent]).toEqual([true, ""]);
     answer();
     await settle(50);
-    expect([again.disabled, still.textContent, document.activeElement]).toEqual([false, "Still no Claude Code or Codex on this computer.", again]);
+    expect([again.disabled, still.textContent, document.activeElement]).toEqual([false, "Keebye still cannot find Claude Code or Codex.", again]);
   }
   expect(heard.filter(Boolean)).toHaveLength(2);
   app.kee.setup.found = ["codex"];

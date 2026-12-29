@@ -1,6 +1,6 @@
 //! Resolve installed CLIs without running a shell, parsing shell startup
 //! output, or executing a file from the foreground project.
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(target_os = "macos")]
@@ -176,13 +176,22 @@ fn developer_tools() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Finder starts apps with a minimal PATH. Include known CLI locations and
-/// the desktop app's packaged CLI. A fresh lookup also sees new installations.
+/// A fresh lookup also sees new installations.
 pub(super) fn installed() -> Installed {
-    let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|dir| dir.is_absolute())
-        .collect();
-    if let Some(home) = dirs::home_dir() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let paths = folders(&path, dirs::home_dir().as_deref());
+    Installed {
+        claude: locate("claude", &paths),
+        codex: locate("codex", &paths),
+        path: std::env::join_paths(paths).ok(),
+    }
+}
+
+/// Finder starts apps with a minimal PATH. Include known CLI locations and
+/// the desktop app's packaged CLI.
+fn folders(path: &OsStr, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::env::split_paths(path).collect();
+    if let Some(home) = home {
         for sub in [
             ".local/bin",
             ".claude/local",
@@ -208,12 +217,77 @@ pub(super) fn installed() -> Installed {
     if let Some(roaming) = dirs::data_dir() {
         paths.push(roaming.join("npm"));
     }
-    paths.retain(|p| p.is_absolute());
-    Installed {
-        claude: locate("claude", &paths),
-        codex: locate("codex", &paths),
-        path: std::env::join_paths(paths).ok(),
+    // Last, so that an old copy in one of them never replaces what was found
+    // elsewhere.
+    if let Some(home) = home {
+        paths.extend(version_managers(home));
     }
+    paths.retain(|p| p.is_absolute());
+    paths
+}
+
+/// Where programs from npm are when a version manager keeps Node, or pnpm or
+/// Bun installed them. Only the startup files of a shell name these folders, so
+/// a Keebye from the Finder has to know them itself.
+#[cfg(not(windows))]
+fn version_managers(home: &Path) -> Vec<PathBuf> {
+    let mut paths = versions(&home.join(".nvm/versions/node"), "bin");
+    // Its folder has moved over the years, and stays where it was.
+    for fnm in [
+        "Library/Application Support/fnm",
+        ".local/share/fnm",
+        ".fnm",
+    ] {
+        let fnm = home.join(fnm);
+        paths.push(fnm.join("aliases/default/bin"));
+        paths.extend(versions(&fnm.join("node-versions"), "installation/bin"));
+    }
+    let others = [
+        ".local/share/mise/shims",
+        ".asdf/shims",
+        "Library/pnpm",
+        ".bun/bin",
+    ];
+    paths.extend(others.map(|sub| home.join(sub)));
+    paths.retain(|dir| dir.is_dir());
+    paths
+}
+
+/// nvm, Volta, pnpm and Bun put their folder into the PATH of the account, which
+/// every program gets. fnm leaves that to the shell.
+#[cfg(windows)]
+fn version_managers(_: &Path) -> Vec<PathBuf> {
+    let Some(fnm) = dirs::data_dir().map(|roaming| roaming.join("fnm")) else {
+        return Vec::new();
+    };
+    let mut paths = vec![fnm.join("aliases/default")];
+    paths.extend(versions(&fnm.join("node-versions"), "installation"));
+    paths.retain(|dir| dir.is_dir());
+    paths
+}
+
+/// The folder `sub` of every version in `dir`, the newest first: v22 before v9.
+fn versions(dir: &Path, sub: &str) -> Vec<PathBuf> {
+    let number = |name: &OsStr| -> Option<Vec<u32>> {
+        let parts = name.to_str()?.strip_prefix('v')?.split('.');
+        parts.map(|part| part.parse().ok()).collect()
+    };
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut found: Vec<_> = entries
+        .filter_map(|entry| Some((number(&entry.file_name())?, entry.path().join(sub))))
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+/// The PATH for `program`: its own folder, then `path`. A program from npm
+/// starts "node", and the one next to it is the one that it was installed for.
+pub(crate) fn path_for(program: &Path, path: Option<&OsStr>) -> Option<OsString> {
+    let path = path?;
+    let own = program.parent().map(Path::to_owned);
+    let others = std::env::split_paths(path).filter(|dir| Some(dir) != own.as_ref());
+    let all = std::env::join_paths(own.iter().cloned().chain(others));
+    all.ok().or_else(|| Some(path.to_owned()))
 }
 
 #[cfg(test)]
@@ -302,6 +376,57 @@ mod tests {
         // Building Keebye takes the tools, so the real look finds them here.
         assert!(developer_tools());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Finder starts Keebye with a short PATH. The terminal of the person finds
+    /// an agent from npm through a version manager for Node.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_agent_from_npm_is_found_whatever_brought_its_node() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("keebye-home-{}", uuid::Uuid::new_v4()));
+        let found = || {
+            let mut paths = folders("/usr/bin:/bin".as_ref(), Some(&home));
+            // This computer can have agents of its own.
+            paths.retain(|dir| dir.starts_with(&home));
+            locate("codex", &paths).map(|found| found.program)
+        };
+        assert_eq!(found(), None);
+        // Each of them comes before those above it.
+        for folder in [
+            ".bun/bin",
+            "Library/pnpm",
+            ".asdf/shims",
+            ".local/share/mise/shims",
+            ".fnm/node-versions/v24.13.1/installation/bin",
+            ".local/share/fnm/node-versions/v24.13.1/installation/bin",
+            ".local/share/fnm/aliases/default/bin",
+            "Library/Application Support/fnm/node-versions/v24.13.1/installation/bin",
+            ".nvm/versions/node/v9.11.2/bin",
+            ".nvm/versions/node/v22.2.0/bin",
+            ".nvm/versions/node/v22.11.0/bin",
+            ".volta/bin",
+            ".local/bin",
+        ] {
+            let codex = home.join(folder).join("codex");
+            std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+            std::fs::write(&codex, "fixture only").unwrap();
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(found(), Some(codex));
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_program_starts_with_its_own_folder_in_front() {
+        let dir = |name: &str| std::env::temp_dir().join(name);
+        let path = |names: &[&str]| std::env::join_paths(names.iter().map(|n| dir(n))).unwrap();
+        let given = path(&["a", "b", "c"]);
+        let first = |name: &str| path_for(&dir(name).join("npm"), Some(&given));
+        assert_eq!(first("b"), Some(path(&["b", "a", "c"])));
+        assert_eq!(first("a"), Some(given.clone()));
+        assert_eq!(first("d"), Some(path(&["d", "a", "b", "c"])));
+        assert_eq!(path_for(&dir("b"), None), None);
     }
 
     #[test]

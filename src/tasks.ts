@@ -278,7 +278,7 @@ export function createTasks(apply: Apply, room: Room) {
       if (generation !== statusGeneration) return;
       availability = status?.available
         ? { kind: "ok" }
-        : { kind: "down", message: "Install Claude Code or Codex on this computer to give a task away." };
+        : { kind: "down", message: "Keebye cannot find Claude Code or Codex. Install one of them to give a task away." };
     } catch (e) {
       if (generation !== statusGeneration) return;
       availability = { kind: "down", message: `Tasks are not ready: ${taskError(e)}` };

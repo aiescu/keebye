@@ -118,6 +118,11 @@ fn prepare(check: &str, folder: &Path, path: Option<&OsStr>) -> Result<Command, 
             words.program
         )
     })?;
+    // Nothing in the project gets into the PATH.
+    let path = match program.starts_with(folder) {
+        true => path.map(OsStr::to_owned),
+        false => crate::local_agents::path_for(&program, path),
+    };
     let mut command = Command::new(program);
     command.args(&words.args).current_dir(folder);
     if let Some(path) = path {
@@ -327,6 +332,29 @@ mod tests {
             panic!("ran");
         };
         assert!(why.starts_with("Keebye cannot find no-such-program-here."));
+    }
+
+    /// "npm" is a script that starts "node", and each Node has its own npm.
+    #[test]
+    fn a_program_of_a_check_finds_what_stands_next_to_it() {
+        let (dir, tools) = (project("beside"), project("beside-tools"));
+        let (old, new) = (tools.join("old"), tools.join("new"));
+        for bin in [&old, &new] {
+            std::fs::create_dir(bin).unwrap();
+        }
+        script(&old, "node", "exit 1");
+        script(&new, "node", "exit 0");
+        script(&new, "npm", "exec node");
+        let path = std::env::join_paths([&old, &new, Path::new("/bin")]).unwrap();
+        let ends = |check: &str| {
+            let command = prepare(check, &dir, Some(&path)).unwrap();
+            carry_out(command, SOON, |_| {})
+        };
+        assert_eq!(ends("npm test"), Outcome::Passed);
+        // A script of the project does not bring its folder along.
+        script(&dir, "node", "exit 0");
+        script(&dir, "check.sh", "exec node");
+        assert!(matches!(ends("./check.sh"), Outcome::Failed { .. }));
     }
 
     #[test]

@@ -156,7 +156,7 @@ export function wireStart(owner: StartOwner): Start {
       // What stood in the way is gone, and this button with it.
       if (solve.hidden || !again.isConnected) return void (free && owner.focus());
       if (free) again.focus();
-      write(still, hurdle === "none" ? "Still no Claude Code or Codex on this computer." : pro ? "This account still has no Pro." : "Nothing has changed yet.");
+      write(still, hurdle === "none" ? "Keebye still cannot find Claude Code or Codex." : pro ? "This account still has no Pro." : "Nothing has changed yet.");
     };
     if (hurdle === "none") solve.replaceChildren(...GET.map(([name, url]) => button(name, "kee-key", "Opens the page of its maker in your browser", () => owner.openLink(url))), again, still);
     else if (pro) solve.replaceChildren(button("See plans", "kee-key", "Opens the plans in your browser", () => void calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))), again, still);
@@ -180,7 +180,7 @@ export function wireStart(owner: StartOwner): Start {
       const [title, text] = {
         start: ["What should get done?", unkept ?? ""],
         choose: [`Which one should ${name} work with?`, "Both are on this computer, each with your own sign-in. You can change it at any time."],
-        none: [`${name} works with Claude Code or Codex`, "Neither is on this computer yet. Get one of them, sign in there once, and come back."],
+        none: [`${name} works with Claude Code or Codex`, "Keebye cannot find either on this computer. Get one of them, sign in there once, and come back. If you use one already, install it again the way its maker shows."],
         blocked: pro ? ["The Factory is part of Pro", `${name} works for you here, and so do your own terminals, up to nine side by side. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`]
           : ["The Factory is not ready yet", blocked?.text ?? ""],
       }[hurdle];

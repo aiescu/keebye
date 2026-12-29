@@ -258,7 +258,7 @@ impl Ticket {
         })?;
         let Some(program) = around.program(job.works) else {
             let agent = job.works.label();
-            let why = format!("{agent} is not on this computer any more. Install it again.");
+            let why = format!("Keebye cannot find {agent} any more. Install it again.");
             return quietly(End::NotStarted(why));
         };
         let ready = prepare(&Order {
