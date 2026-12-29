@@ -3,7 +3,7 @@
 // already stays while the chat grows, so nothing jumps and no selection is lost.
 
 import { preventHeldActivation } from "./activation";
-import type { Answer, Chat, ChatRow, Note, Step, Works } from "./chat-calls";
+import type { Chat, ChatRow, Note, Step, Works } from "./chat-calls";
 import { drawMarkdown, type Reader } from "./chat-markdown";
 import { stands, turns, worked, type Turn } from "./chat-state";
 import { figure, setFigure } from "./figures";
@@ -69,9 +69,13 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
     if (state === "running") node.append(make("span", "took"));
   }
 
-  const drawSteps = (list: HTMLElement, steps: (Step | Answer)[]) => keep(list, steps, one => one.kind + one.seq,
+  const drawSteps = (list: HTMLElement, steps: Turn["work"]) => keep(list, steps, one => one.kind + one.seq,
     one => make("div", one.kind === "step" ? "step" : "aside"),
-    (node, one) => { if (one.kind === "step") drawStep(node, one); else drawMarkdown(node, one.text, owner); });
+    (node, one) => {
+      if (one.kind === "step") drawStep(node, one);
+      else if (one.kind === "agent") drawMarkdown(node, one.text, owner);
+      else { node.dir = "auto"; write(node, one.text); }
+    });
 
   /** What the button of a note says, and what it does. While the chat waits for its limit, that can be taken back. */
   function noteButton(action: Action, { works, keepGoing, retryAt }: ChatRow): [label: string, hover: string] {

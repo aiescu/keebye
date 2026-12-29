@@ -976,6 +976,20 @@ test("the wait for a limit is read aloud when it is turned on and off, and the k
   expect(await press("Enter", { repeat: true })).toBe(true);
 });
 
+test("a problem that has been solved does not stand under the answer that came after it", async () => {
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "Claude Code is signed out on this computer.", action: "signIn" }, { kind: "note", tone: "info", text: "When you have signed in, try again.", action: "retry" }], { state: "needs" });
+  await settle();
+  expect(all(".notes .note")).toHaveLength(2);
+  await click(named("Try again"));
+  expect(all(".notes .note")).toEqual([]);
+  app.kee.does(chat.id, [{ kind: "agent", text: "It is the picture.", done: true }], { state: "ready" });
+  await settle();
+  expect([$(".answer").textContent, all(".notes .note").length]).toEqual(["It is the picture.", 0]);
+  // Whoever wants to know what happened finds it with the work.
+  expect(all(".work .aside").map(one => one.textContent)).toEqual(["Claude Code is signed out on this computer.", "When you have signed in, try again."]);
+});
+
 test("a button that has done its work gives the keyboard to the field", async () => {
   const chat = await working();
   app.kee.limit(chat.id);
