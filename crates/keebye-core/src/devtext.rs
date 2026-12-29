@@ -1205,7 +1205,8 @@ fn starts_argument(command: &[String], first: bool) -> bool {
 }
 
 /// Whether what was said after an option and a dot goes on with its name, as in
-/// "dash dash server dot port equals 8080", and is not a file (".env").
+/// "dash dash server dot port equals 8080", and is not a file (".env"). The same
+/// for the name of a variable: "NODE underscore ENV equals production".
 fn names_setting(rest: &[String]) -> bool {
     rest.chunks(2)
         .find_map(|part| match part {
@@ -1270,7 +1271,8 @@ fn curly_bracket(rest: &[String]) -> usize {
 /// `git push --force-with-lease`; "cd tilde slash keebye and and npm run
 /// build" becomes `cd ~/keebye && npm run build`. The first word is lowercased
 /// and sentence punctuation is dropped, since both are the speech model's
-/// habit, not the speaker's intent. Say "capital" before a word to keep it
+/// habit, not the speaker's intent. A variable that is set there keeps its
+/// capitals: "PORT equals 3000 npm start". Say "capital" before a word to keep it
 /// uppercase, and "quote" before and "end quote" after words to put in quotation
 /// marks.
 pub fn spoken_shell(text: &str) -> String {
@@ -1592,7 +1594,11 @@ pub fn spoken_shell(text: &str) -> String {
                 if closed || !pause {
                     command = out.len() + usize::from(w == "sudo");
                 }
-                if words[i].contains('/') {
+                // One capital can be the start of a sentence, two are a name.
+                let name = words[i].split('=').next().unwrap_or("");
+                let capitals = name.chars().filter(|c| c.is_uppercase()).count() > 1
+                    && !name.contains(char::is_lowercase);
+                if words[i].contains('/') || capitals && names_setting(&lower[i..]) {
                     words[i].clone()
                 } else {
                     heard_command(&w, next.as_deref())
@@ -3039,6 +3045,31 @@ mod tests {
             spoken_shell("export port equals three thousand"),
             "export port=three thousand"
         );
+    }
+
+    #[test]
+    fn a_variable_set_before_a_command_keeps_its_capitals() {
+        for (said, typed) in [
+            (
+                "NODE underscore ENV equals production npm run build.",
+                "NODE_ENV=production npm run build",
+            ),
+            (
+                "RUST_LOG equals debug cargo run.",
+                "RUST_LOG=debug cargo run",
+            ),
+            ("PORT equals 3000 npm start", "PORT=3000 npm start"),
+            ("NODE_ENV=test npm test", "NODE_ENV=test npm test"),
+            (
+                "make build and and CC equals clang make",
+                "make build && CC=clang make",
+            ),
+            // The capital of a sentence or a shouted command is no variable.
+            ("Port equals 3000 npm start", "port=3000 npm start"),
+            ("NPM run build", "npm run build"),
+        ] {
+            assert_eq!(spoken_shell(said), typed);
+        }
     }
 
     #[test]
