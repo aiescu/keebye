@@ -71,6 +71,17 @@ fn physical_key_down(keycode: u16) -> bool {
     unsafe { CGEventSourceKeyState(HARDWARE, keycode) }
 }
 
+/// Whether the hotkey is held now. For Fn, Command and Option their flag counts
+/// as well: a recording that runs on is better than one that ends in the middle
+/// of a sentence because macOS does not list them among the keys.
+fn held_now(key: HotKey) -> bool {
+    extern "C" {
+        fn CGEventSourceFlagsState(state_id: i32) -> u64;
+    }
+    let flags = unsafe { CGEventSourceFlagsState(HARDWARE) };
+    physical_key_down(key.keycode() as u16) || preset_pressed(key, flags)
+}
+
 /// How long ago the keyboard last sent an event of this type.
 fn since_last(etype: CGEventType) -> Duration {
     extern "C" {
@@ -136,7 +147,8 @@ fn is_key_down(key: HotKey, flags_raw: u64) -> bool {
     }
 }
 
-/// Only used for a flagsChanged event whose *keycode* matched the preset.
+/// For a flagsChanged event whose *keycode* matched the preset, and in doubt
+/// for `held_now`.
 /// Some keyboards send the family flag without either device-specific bit.
 /// The changed key's virtual keycode still identifies the actual side. When
 /// a sibling bit is present, trust the device bits even on a release.
@@ -689,10 +701,7 @@ fn handle_event(
                 HotKey::Custom(_) => CGEventType::KeyUp,
                 _ => CGEventType::FlagsChanged,
             };
-            shared.catch_up(
-                physical_key_down(key.keycode() as u16),
-                since_last(released),
-            );
+            shared.catch_up(held_now(key), since_last(released));
             CallbackResult::Keep
         }
         CGEventType::FlagsChanged => {
