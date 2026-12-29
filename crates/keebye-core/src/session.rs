@@ -474,7 +474,7 @@ fn displayed_phrases(raw: &str, displayed: String, ctx: &PipelineContext) -> Str
     {
         return displayed;
     }
-    let names = hints::apply(raw, &ctx.names);
+    let names = hints::apply(raw, &ctx.names, &ctx.languages);
     let automatic = lexicon::apply(&names, &[], ctx.terminal.is_some());
     let polished = RuleBasedPolisher.polish(&automatic, &ctx.languages, ctx.enhancement_enabled);
     if polished != displayed {
@@ -956,8 +956,13 @@ where
             Some(literal) => literal.to_string(),
             None => {
                 let mut initial = crate::dictionary::Initial::default();
-                let dictionaried =
-                    hints::apply_with_dictionary(&raw, &ctx.names, &ctx.dictionary, &mut initial);
+                let dictionaried = hints::apply_with_dictionary(
+                    &raw,
+                    &ctx.names,
+                    &ctx.dictionary,
+                    &ctx.languages,
+                    &mut initial,
+                );
                 // Product and agent names the model has never seen; after
                 // the user's own entries, which win.
                 let dictionaried = lexicon::apply_with_initial(

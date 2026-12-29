@@ -62,6 +62,15 @@ impl Languages {
         let northern = possible.any(|c| NORTHERN.contains(c));
         !self.chosen("en") || !clearly_english(northern, before, after)
     }
+
+    /// The same for any language but English.
+    pub(crate) fn may_not_be_english(&self, before: &str, after: &str) -> bool {
+        if !self.unknown() && self.0.iter().all(|c| c == "en") {
+            return false;
+        }
+        let northern = NORTHERN.iter().any(|c| self.chosen(c));
+        !self.chosen("en") || !clearly_english(northern, before, after)
+    }
 }
 
 /// One English word after the place in question proves nothing, unless it is

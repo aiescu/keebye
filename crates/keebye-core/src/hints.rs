@@ -32,8 +32,10 @@
 //!   from ten, none below six, and the first letter must agree. The word
 //!   must also be capitalised in the middle of a sentence, which is how the
 //!   model marks a word it took for a name; "liner" and "Litter is..." stay
-//!   as they are next to a project called `linter`. A plural or other
-//!   inflection of a name is not a misspelling of it.
+//!   as they are next to a project called `linter`. German writes every noun
+//!   that way, so a sentence that may be German has no such mark: "der
+//!   Termin" is not the project `termine`. A plural or other inflection of a
+//!   name is not a misspelling of it, nor is the singular of a plural name.
 //! - A word of the branch is weaker evidence than a project's name: a
 //!   branch is called after what is being worked on, in ordinary words. So a
 //!   branch word ([`Hint::branch`]) is never matched by closeness, only by
@@ -47,6 +49,7 @@
 //! exactly as the model wrote it.
 
 use crate::dictionary::{self, Boundary};
+use crate::languages::Languages;
 
 /// Most names one transcript is checked against.
 pub const MAX_NAMES: usize = 24;
@@ -242,12 +245,28 @@ fn budget(len: usize) -> usize {
     }
 }
 
-/// Whether `spoken` is `name` with an ending on it ("zephyrs" for
-/// `zephyr`): the name was said, in a form the name itself does not have.
-fn inflected(spoken: &str, name: &str) -> bool {
-    spoken
-        .strip_prefix(name)
-        .is_some_and(|ending| INFLECTIONS.contains(&ending))
+/// Whether `spoken` and `name` are two forms of one word: "zephyrs" for
+/// `zephyr`, "customer" for `customers`. A name with a capital inside is no
+/// ordinary word, so "elevenlab" is a misspelling of `ElevenLabs`.
+fn inflected(spoken: &str, name: &Name<'_>) -> bool {
+    let stem = |word: &str, ending: &str| word.strip_suffix(ending).map(str::to_string);
+    let stems = |word: &str| {
+        let endings = INFLECTIONS.iter().chain(&[""]);
+        endings.filter_map(|e| stem(word, e)).collect::<Vec<_>>()
+    };
+    let brand = name.text.chars().skip(1).any(char::is_uppercase);
+    let of_name = stems(&name.key);
+    stems(spoken).iter().any(|s| of_name.contains(s)) && !(brand && name.key.starts_with(spoken))
+}
+
+/// Whether `spoken` may be `name` with the ending of another language, as in
+/// the Polish "Pavleura" or the Czech "v Praze": after the same beginning it
+/// has one to three letters more, or in place of the last one.
+fn declined(spoken: &str, name: &str) -> bool {
+    let same = spoken.chars().zip(name.chars());
+    let stem = same.take_while(|(a, b)| a == b).count();
+    let rest = |word: &str| word.chars().count() - stem;
+    (1..=3).contains(&rest(spoken)) && rest(name) <= 1
 }
 
 struct Name<'a> {
@@ -342,6 +361,7 @@ fn judge<'a>(
     at: usize,
     words: &[&str],
     names: &'a [Name<'a>],
+    languages: &Languages,
 ) -> Option<Verdict<'a>> {
     let keys: Vec<String> = words.iter().map(|w| key(w)).collect();
     let spoken = keys.concat();
@@ -375,15 +395,22 @@ fn judge<'a>(
     let name = close(&spoken, names)?;
     let capitalised = words[0].chars().next().is_some_and(char::is_uppercase);
     let marked_as_name = capitalised && !opens_sentence(tokens, at);
-    (marked_as_name && !all_common && !inflected(&spoken, &name.key))
-        .then_some(Verdict::Rewrite(name.text))
+    if !marked_as_name || all_common || inflected(&spoken, name) {
+        return None;
+    }
+    let text = |tokens: &[Token<'_>]| tokens.iter().map(|t| t.text).collect::<String>();
+    let (before, after) = (text(&tokens[..at]), text(&tokens[at + 1..]));
+    let ordinary = languages.may_be(&["de"], &before, &after)
+        || declined(&spoken, &name.key) && languages.may_not_be_english(&before, &after);
+    (!ordinary).then_some(Verdict::Rewrite(name.text))
 }
 
 /// Rewrite runs of one to three words in `text` to the name in `names` they
 /// spell or nearly spell (see the module docs for what counts). Text is
 /// returned unchanged when `names` is empty or holds nothing usable.
-pub fn apply(text: &str, names: &[Hint]) -> String {
-    apply_with_dictionary(text, names, &[], &mut dictionary::Initial::default())
+pub fn apply(text: &str, names: &[Hint], languages: &Languages) -> String {
+    let initial = &mut dictionary::Initial::default();
+    apply_with_dictionary(text, names, &[], languages, initial)
 }
 
 /// Personal replacements take priority over project names on the same
@@ -392,6 +419,7 @@ pub(crate) fn apply_with_dictionary(
     text: &str,
     names: &[Hint],
     user: &[(String, String)],
+    languages: &Languages,
     initial: &mut dictionary::Initial,
 ) -> String {
     let names: Vec<Name<'_>> = names
@@ -425,7 +453,7 @@ pub(crate) fn apply_with_dictionary(
                 let Some((words, end)) = run(&tokens, at, count) else {
                     continue;
                 };
-                match judge(&tokens, at, &words, &names) {
+                match judge(&tokens, at, &words, &names, languages) {
                     Some(Verdict::Rewrite(name)) => {
                         let boundary =
                             dictionary::boundary(&tokens[..at], &tokens[end..], |t| t.text);
@@ -471,6 +499,15 @@ pub(crate) fn apply_with_dictionary(
 mod tests {
     use super::*;
 
+    fn languages(codes: &[&str]) -> Languages {
+        Languages::new(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+    }
+
+    // Most tests here are about somebody who dictates in English.
+    fn apply(text: &str, names: &[Hint]) -> String {
+        super::apply(text, names, &languages(&["en"]))
+    }
+
     #[test]
     fn project_names_avoid_url_queries_and_code() {
         let text = "Try geekbye, https://example.org?q=geekbye, www.geekbye.dev and `cd geekbye`.";
@@ -492,6 +529,7 @@ mod tests {
                 text,
                 &[Hint::project("GeekBye")],
                 &user,
+                &Languages::default(),
                 &mut dictionary::Initial::default()
             ),
             text.replacen("geekbye", "MyRepo", 1)
@@ -790,6 +828,69 @@ mod tests {
             "all the Zephyrs agree"
         );
         assert_eq!(fix("we Dockerized it", &["dockerize"]), "we Dockerized it");
+    }
+
+    #[test]
+    fn a_german_noun_does_not_become_the_project_it_resembles() {
+        for (project, said) in [
+            ("projekte", "Bitte öffne das Projekt und lies die Dateien."),
+            ("termine", "Der Termin ist morgen."),
+            ("rechnungen", "Die Rechnung fehlt noch."),
+            ("bestellung", "Zeig mir alle Bestellungen von heute."),
+            ("inventar", "Die Inventur ist fertig."),
+            ("planer", "Morgen kommt der Planet ins Bild."),
+        ] {
+            for chosen in [&["de"][..], &["en", "de"], &[]] {
+                let typed = super::apply(said, &hints(&[project]), &languages(chosen));
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
+        // Said in full it still is the project, and English has the mark.
+        for (said, typed) in [
+            ("Öffne bitte geek bye.", "Öffne bitte geek-bye."),
+            (
+                "I pushed the Keeby repo today.",
+                "I pushed the keebye repo today.",
+            ),
+        ] {
+            for chosen in [&["en", "de"][..], &[]] {
+                let names = hints(&["geek-bye", "keebye"]);
+                assert_eq!(super::apply(said, &names, &languages(chosen)), typed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_next_to_its_plural_folder_keeps_its_number() {
+        for (project, said) in [
+            ("customers", "Open the Customer page."),
+            ("accounts", "Rename the Account class."),
+            ("reports", "Start the Reporting job."),
+        ] {
+            assert_eq!(fix(said, &[project]), said);
+        }
+    }
+
+    #[test]
+    fn a_name_keeps_the_ending_of_another_language() {
+        for (language, said) in [
+            ("pl", "Otwórz projekt Pavleura i sprawdź logi."),
+            ("cs", "Chyba je v Pavleuru od včera."),
+            ("fi", "Avaa Pavleurin asetukset."),
+            ("hu", "Nyisd meg a Pavleurt most."),
+        ] {
+            for chosen in [&[language][..], &["en", language], &[]] {
+                let typed = super::apply(said, &hints(&["pavleur"]), &languages(chosen));
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
+        // A letter that is wrong inside the name is still a mistake.
+        let typed = super::apply(
+            "deschide Păvleur acum",
+            &hints(&["pavleur"]),
+            &languages(&["ro"]),
+        );
+        assert_eq!(typed, "deschide pavleur acum");
     }
 
     #[test]

@@ -900,7 +900,13 @@ mod tests {
         ] {
             let mut initial = Initial::default();
             let rules = [e(heard, write)];
-            let named = crate::hints::apply_with_dictionary(spoken, &project, &rules, &mut initial);
+            let named = crate::hints::apply_with_dictionary(
+                spoken,
+                &project,
+                &rules,
+                &Default::default(),
+                &mut initial,
+            );
             let mut text = crate::cleanup::cleanup(&named, &Default::default());
             initial.restore(&mut text);
             assert_eq!(text, expected);
