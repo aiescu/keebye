@@ -64,6 +64,22 @@ test("folded, the number stands in the corner of the Factory's field and leaves 
   expect(size).toBeGreaterThanOrEqual(10);
 });
 
+test("the mark for an update is a dot at the end of the row of Settings, and beside its icon once folded", () => {
+  const tall = px(".tabs button, .refer-open", "height"), icon = px(".tabs button .glyph, .refer-open .glyph", "width");
+  for (const rule of [".nav-mark", `${FOLDED} .nav-mark`]) {
+    expect([px(rule, "min-width"), px(rule, "height"), value(rule, "padding")], rule).toEqual([7, 7, "0"]);
+  }
+  // Its middle is on the line where the middle of a number would be.
+  const middle = (rule: string, side: string) => px(rule, side) + px(rule, "height") / 2;
+  expect(middle(".nav-mark", "top")).toBe(tall / 2);
+  expect(middle(".nav-mark", "right")).toBe(middle(".nav-badge", "right"));
+  const row = px(`${FOLDED} .sidebar`, "width") - 2 * px(".sidebar-body", "padding", 1);
+  const end = px(".tabs button, .refer-open", "padding", 1) + icon;
+  expect(row - px(`${FOLDED} .nav-mark`, "right") - 7).toBeGreaterThanOrEqual(end);
+  // Amber is for what needs the person.
+  expect(value(".nav-mark", "background")).toBe("var(--accent)");
+});
+
 test("the edge of the sidebar, the page and all that goes with them move on one clock", () => {
   // The page takes what the sidebar leaves, so its text runs along with the edge.
   expect(value(".page", "grid-template-columns")).toBe("auto minmax(0, 1fr)");

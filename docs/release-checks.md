@@ -106,11 +106,11 @@ Do not open the upgraded data with 0.2.0 again. To go back in a test, delete the
 
 ## Publishing
 
-Version 0.2.0 looks at the update feed each time it starts, installs what it finds without asking and restarts. It also runs on macOS 11 to 13.3, where newer versions do not open. The feed cannot tell these Macs apart. So decide before you publish what these Macs should get, and write the decision down with the release. One way is to give newer versions a feed of their own and leave the old one as it is.
+Version 0.2.0 looks at the update feed each time it starts, installs what it finds without asking and restarts. Newer versions look when they start and then once a day, show what they find in the Keebye menu and on **Settings**, and leave the installing to the person. Version 0.2.0 also runs on macOS 11 to 13.3, where newer versions do not open. The feed cannot tell these Macs apart. So decide before you publish what these Macs should get, and write the decision down with the release. One way is to give newer versions a feed of their own and leave the old one as it is.
 
 1. Publish the notes first ([those for 0.3.0](release-notes-0.3.0.md)). They and the text in `latest.json` say which systems the release needs. For example: "Needs a Mac with Apple silicon and macOS 13.4 or later, or 64-bit Windows 10 or 11. On an older macOS, stay on 0.2.0."
 2. Create the release `v0.3.0` in `aiescu/keebye-releases` with all files, and mark it as a **pre-release**. Installed apps read `latest.json` from the release that GitHub calls the latest, and a pre-release never is. So nothing reaches them yet. A normal release would start the update everywhere at once.
 3. Download each file again from that release and compare the hashes. Open `releases/latest` in the browser: it still shows the previous version.
-4. When every line of the table is filled in, take the mark away and make the release the latest. From this moment installed apps update themselves. The website comes after this step, because its deployment refuses a pre-release.
+4. When every line of the table is filled in, take the mark away and make the release the latest. From this moment 0.2.0 updates itself at its next start, and newer versions show the update the next time they look. The website comes after this step, because its deployment refuses a pre-release.
 
 If something is wrong after that, make the previous release the latest again and take the download links down. Then publish a corrected build with a higher version. Never replace a published file under the same version.

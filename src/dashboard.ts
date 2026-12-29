@@ -114,6 +114,21 @@ function renderFactory(): void {
   setHover("open-factory", document.body.dataset.collapsed === "true" ? `Factory. ${text}` : text);
 }
 
+/** The version that waits to be installed, or "". */
+let update = "";
+/** Settings carries a mark while an update waits. The row that installs it is the last one there, so the hover text says where. */
+function renderUpdate(): void {
+  const mark = byId("update-mark"), text = update && `Version ${update} is available`;
+  mark.hidden = !text;
+  if (text) mark.setAttribute("aria-label", text); else mark.removeAttribute("aria-label");
+  const says = text ? `${text} under App updates` : "Shortcut, permissions, speech engine, history and updates";
+  setHover("tab-settings", document.body.dataset.collapsed === "true" ? `Settings. ${says}` : says);
+}
+export function showUpdate(version: string): void {
+  update = version;
+  renderUpdate();
+}
+
 async function refreshJobs(): Promise<void> {
   const generation = ++jobsGeneration;
   // Signed out, or without an answer, nothing is known to wait.
@@ -614,6 +629,7 @@ export function wireDashboard(reportError: (message: string) => void, onView?: (
     // Without the names beside the icons the text says which page it is.
     for (const [button, name, text] of railTexts) button.dataset.hover = compact ? `${name}. ${text}` : text;
     renderFactory();
+    renderUpdate();
   };
   const settle = () => {
     renderCollapse();

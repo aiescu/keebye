@@ -813,6 +813,55 @@ test("updates only install after explicit click and recover from rejection", asy
   expect(el('#update-state').textContent).toContain('busy');
   expect(el('#update-check').disabled).toBe(false);
 });
+test("a look for updates without internet says so and not that an update failed", () => {
+  (events['update-status'] as Function)({payload: {status:'look_failed', version:null, body:null, error:'error sending request'}});
+  expect(el('#update-state').textContent).toBe('Keebye could not look for updates. It tries again later.');
+  expect([el('#update-install').hidden, el('#update-download').hidden, el('#update-check').disabled]).toEqual([true, true, false]);
+});
+test("Settings carries a mark in the sidebar for as long as an update waits", async () => {
+  const show = (status: string, version: string | null) => (events['update-status'] as Function)({payload: {status, version, body:null, error:null}});
+  const tab = el('#tab-settings'), mark = el('#update-mark'), usual = tab.dataset.hover;
+  for (const status of ['idle', 'checking', 'up_to_date', 'look_failed', 'by_hand']) {
+    show(status, null);
+    expect(mark.hidden, status).toBe(true);
+  }
+  // It stays through a look that the person asks for, the download, and an install that failed.
+  for (const status of ['available', 'checking', 'installing', 'error']) {
+    show(status, '0.3.1');
+    expect(mark.hidden, status).toBe(false);
+  }
+  // VoiceOver reads it with the name of the page, and nothing is written on the mark.
+  expect([tab.getAttribute('aria-label'), tab.getAttribute('aria-describedby'), mark.getAttribute('aria-label'), mark.textContent]).toEqual(['Settings', 'update-mark', 'Version 0.3.1 is available', '']);
+  expect(tab.dataset.hover).toBe('Version 0.3.1 is available under App updates');
+  el('#sidebar-toggle').click();
+  expect(tab.dataset.hover).toBe('Settings. Version 0.3.1 is available under App updates');
+  show('installed', '0.3.1');
+  expect([mark.hidden, tab.dataset.hover]).toEqual([true, `Settings. ${usual}`]);
+  expect(mark.hasAttribute('aria-label')).toBe(false);
+  el('#sidebar-toggle').click();
+  expect(tab.dataset.hover).toBe(usual);
+  // Home says nothing about it.
+  show('available', '0.3.1');
+  expect(el('#panel-home').textContent).not.toMatch(/0\.3\.1|update/i);
+});
+test("the update in the menu leads to the button that installs it", async () => {
+  const answer = ipc.invoke.getMockImplementation()!;
+  let asked = false;
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (command !== 'update_asked') return answer(command, args);
+    const now = asked; asked = false; return now;
+  });
+  (events['update-status'] as Function)({payload: {status:'available', version:'0.3.1', body:null, error:null}});
+  events['update-open'](); await settle();
+  expect(el('#panel-home').hidden).toBe(false);
+  asked = true; events['update-open'](); await settle();
+  expect([el('#panel-home').hidden, el('#panel-settings').hidden, document.activeElement?.id]).toEqual([true, false, 'update-install']);
+  // While it is being installed there is no button, only the line about it.
+  el('#tab-home').click();
+  (events['update-status'] as Function)({payload: {status:'installing', version:'0.3.1', body:null, error:null}});
+  asked = true; events['update-open'](); await settle();
+  expect([el('#panel-settings').hidden, document.activeElement?.id]).toEqual([false, 'update-state']);
+});
 test("Windows says before and during an update that Keebye closes", () => {
   const show = (status: string) => {
     (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error:null}});

@@ -7,7 +7,7 @@ import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { checkPermissions } from "./permissions";
-import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount } from "./dashboard";
+import { openPage, showUpdate, wireDashboard, renderHomeSettings, renderHomeAccount } from "./dashboard";
 import { isPro, mayRunTasks } from "./pro";
 import { wireDictationCheck } from "./dictation-check";
 import { historyProblem } from "./history-problem";
@@ -355,7 +355,7 @@ function wireUpdates(): void {
   const render = (value: UpdateState) => {
     if (value.status === "error") console.error("Keebye update failed", value.error);
     const windows = isWindows();
-    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
+    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", look_failed: "Keebye could not look for updates. It tries again later.", error: "Could not update Keebye. Check again to retry." };
     status.textContent = labels[value.status] ?? "Update status unavailable.";
     document.getElementById("update-notes")!.textContent = value.body ?? "";
     const preview = value.status === "preview";
@@ -363,6 +363,7 @@ function wireUpdates(): void {
     check.disabled = preview || value.status === "checking" || value.status === "installing";
     install.hidden = value.status !== "available"; install.disabled = preview;
     site.hidden = value.status !== "by_hand";
+    showUpdate(value.status === "installed" ? "" : value.version ?? "");
   };
   const run = async (command: string) => {
     const request = ++generation; check.disabled = true; install.disabled = true;
@@ -374,7 +375,11 @@ function wireUpdates(): void {
   site.addEventListener("click", () => {
     void invoke("auth_open_site", { path: "/#download" }).catch(e => flash(`Could not open the download page: ${uiError(e)}`, true));
   });
-  void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; });
+  // The entry in the Keebye menu leads here. A window that opens only for it has missed the event, so it asks.
+  const arrive = async () => { if (await invoke<boolean>("update_asked").catch(() => false)) openPage("settings", install.hidden ? "update-state" : "update-install"); };
+  void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; })
+    .then(arrive);
+  void listen("update-open", () => void arrive()).catch(() => { /* The window still opens, where it was. */ });
 }
 
 // Installed weights and a usable in-memory model are separate states.
