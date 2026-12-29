@@ -143,7 +143,11 @@ fn two_words(words: &[&str], word: &str, ahead: &[&str], languages: &Languages) 
         "planul",
         "anexa",
         "opțiunea",
+        "opţiunea",
         "secțiunea",
+        "secţiunea",
+        "etapa",
+        "ruta",
         "scara",
         "blocul",
         "corpul",
@@ -918,6 +922,9 @@ mod tests {
                 "Varianta a a fost aleasă.",
                 "Cred că scara a a rămas fără lumină.",
                 "Clasa a a câștigat meciul.",
+                // Some programs still write the old letter, with a cedilla.
+                "Opţiunea a a fost aleasă.",
+                "Etapa a a început.",
             ] {
                 assert_eq!(super::cleanup(said, &languages(chosen)), said, "{chosen:?}");
             }
