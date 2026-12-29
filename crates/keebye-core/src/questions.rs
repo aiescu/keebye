@@ -37,6 +37,62 @@ pub fn asks_for_input(text: &str) -> bool {
         .any(|i| asks(&words, i))
 }
 
+/// The same for an answer in a chat, where the questions can be what somebody
+/// asked for: ten for an interview, or titles with an answer under each. The
+/// agent is told to ask one thing at a time, so two or more in a list or in
+/// titles ask nobody, unless the line above them says that the agent does.
+pub fn asks_in_chat(text: &str) -> bool {
+    let own = own_words(text);
+    let all = own.trim_end().lines().count();
+    let mut listed = false;
+    // Each line, whether it is in a list, and whether it is in one or a title.
+    let lines: Vec<(&str, bool, bool)> = own
+        .lines()
+        .enumerate()
+        .map(|(at, line)| {
+            let goes_on = line.trim().is_empty() || line.starts_with(char::is_whitespace);
+            listed = marks_list(line) || listed && goes_on;
+            // The last line can be the bold question to the person.
+            let title = at + 1 < all && (line.starts_with('#') || line.starts_with("**"));
+            (line, listed, listed || title)
+        })
+        .collect();
+    let marks = ['?', '？', '؟'];
+    let mut among = (0..lines.len()).filter(|&at| lines[at].2 && lines[at].0.contains(marks));
+    let (Some(first), Some(_)) = (among.next(), among.next()) else {
+        return asks_for_input(text);
+    };
+    let mut above = lines[..first].iter().rev();
+    let above = above.find(|(line, listed, _)| !listed && !line.trim().is_empty());
+    if above.is_some_and(|(line, ..)| begins_to_ask(line)) {
+        return asks_for_input(text);
+    }
+    let rest = lines.iter().map(|(line, _, among)| match among {
+        true => line.replace(marks, ""),
+        false => (*line).to_owned(),
+    });
+    asks_for_input(&rest.collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether the agent wants the answers to the questions under this line.
+fn begins_to_ask(line: &str) -> bool {
+    let line = line.to_lowercase();
+    ASKS_BELOW.iter().any(|words| line.contains(words))
+        || line.contains("i have ") && line.contains("question")
+}
+
+const ASKS_BELOW: &[&str] = &[
+    "before i ",
+    "i need ",
+    "tell me",
+    "let me know",
+    "înainte să ",
+    "am nevoie ",
+    "spune-mi",
+    "bevor ich ",
+    "sag mir",
+];
+
 /// Most characters of a question that is shown on its own.
 const SHOWN_CHARS: usize = 200;
 /// Further up than this in an answer, a question is not the open one.
@@ -581,6 +637,35 @@ mod tests {
             "With your go-ahead I dropped the old table. All tests pass.",
         ] {
             assert!(!asks_for_input(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn questions_that_the_person_asked_for_wait_for_nobody() {
+        let questions = "1. What did you build last?\n2. What went wrong there?\n   What did you do then?\n\n3. **How** do you test your work?";
+        let titles = "## Who pays for repairs?\nThe owner.\n\n**How long is the notice?** Three months.\n\n**Are pets allowed?**\nAsk first.";
+        for text in [
+            questions.to_owned(),
+            format!("Five questions for the interview:\n\n{questions}"),
+            format!("{questions}\n\nTake notes of the answers."),
+            titles.to_owned(),
+        ] {
+            assert!(!asks_in_chat(&text), "{text}");
+        }
+        for text in [
+            // The agent asks something itself, after its work or before it.
+            format!("{questions}\n\nShould I add some about the team?"),
+            format!("{titles}\n\n**Should I send it to her?**"),
+            format!("Which of these do you want to use?\n\n{questions}"),
+            format!("Before I start:\n\n{questions}"),
+            format!("**I have a few questions first**\n\n{questions}"),
+            format!("Tell me more about it, please.\n\n{questions}"),
+            // One question, in whatever form.
+            "- Which color should it have?".to_owned(),
+            "**Which color should it have?**\n- red\n- blue".to_owned(),
+            "Red or blue?".to_owned(),
+        ] {
+            assert!(asks_in_chat(&text), "{text}");
         }
     }
 

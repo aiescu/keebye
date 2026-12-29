@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::turn::{End, Moment};
 use super::{plain, Action, Item, Log, Tone, Works};
 use crate::excerpt::{first_line, shorten};
-use crate::questions::{asks_for_input, last_question};
+use crate::questions::{asks_in_chat, last_question};
 use crate::run_state::clock;
 use crate::task_limit::{explain, Limit, Next, Tries};
 
@@ -142,7 +142,7 @@ fn answered(log: &mut Log, who: Who) -> Standing {
         log.note(Tone::Info, &line, Some(Action::Retry));
         return Standing::new(State::Ready, "Finished without an answer");
     };
-    if asks_for_input(&answer) {
+    if asks_in_chat(&answer) {
         let question = last_question(&answer);
         let line = question.as_deref().unwrap_or("Has a question");
         return Standing::new(State::Needs, line);
@@ -242,6 +242,15 @@ mod tests {
             utc_offset: 2 * 3_600,
             iso: "2026-12-24T09:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn a_list_of_questions_that_somebody_asked_for_is_an_answer() {
+        let mut log = asked();
+        let answer = "Ask the landlord this before you sign:\n\n- Who pays for repairs?\n- How long is the notice?\n- Are pets allowed?\n\nTake the answers in writing.";
+        log.answer(answer, &now().iso);
+        let stands = after(&mut log, &End::Answered, None, WHO, &now());
+        assert_eq!(stands.state, State::Ready, "{stands:?}");
     }
 
     fn asked() -> Log {
