@@ -50,7 +50,7 @@
 //! exactly as the model wrote it.
 
 use crate::dictionary::{self, Boundary};
-use crate::languages::{joins_a_sentence_elsewhere, Languages};
+use crate::languages::Languages;
 
 /// Most names one transcript is checked against.
 pub const MAX_NAMES: usize = 24;
@@ -390,7 +390,7 @@ fn judge<'a>(
         // Several words that spell the name between them, unless a
         // function word is among them: that is a phrase.
         let phrase = keys.iter().any(|k| FUNCTION_WORDS.contains(&k.as_str()))
-            || keys.iter().any(|k| joins_a_sentence_elsewhere(k)) && {
+            || keys.iter().any(|k| languages.joins_a_sentence(k)) && {
                 let (before, after) = around();
                 languages.may_not_be_english(&before, &after)
             };
@@ -764,6 +764,21 @@ mod tests {
             ("es", "No hay con trato mejor.", "contrato"),
         ] {
             for chosen in [&[language][..], &["en", language], &[]] {
+                let typed = super::apply(text, &hints(&[name]), &languages(chosen));
+                assert_eq!(typed, text, "{chosen:?}");
+            }
+        }
+        // "Jest" is Polish, "os" and "para" are Portuguese: only for who speaks it.
+        for (text, name, joined, language) in [
+            ("Open jest utils", "jest-utils", "Open jest-utils", "pl"),
+            ("Open os map", "osmap", "Open osmap", "pt"),
+            ("Open para graph", "paragraph", "Open paragraph", "es"),
+        ] {
+            for chosen in [&["en"][..], &["en", "ro"], &["en", "de"]] {
+                let typed = super::apply(text, &hints(&[name]), &languages(chosen));
+                assert_eq!(typed, joined, "{chosen:?}");
+            }
+            for chosen in [&["en", language][..], &[]] {
                 let typed = super::apply(text, &hints(&[name]), &languages(chosen));
                 assert_eq!(typed, text, "{chosen:?}");
             }

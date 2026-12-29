@@ -2,7 +2,7 @@
 //! grooming: strip hesitations, collapse likely stutters and spaces, capitalize, and
 //! add terminal punctuation.
 
-use crate::languages::Languages;
+use crate::languages::{Languages, UM};
 
 /// Clean up running prose. Preserve the spelling of a leading identifier
 /// and avoid appending a full stop to a standalone path, address or name.
@@ -161,7 +161,6 @@ pub(crate) fn pairs(text: &str, languages: &Languages) -> usize {
 // between pauses, said twice or in an English sentence. Otherwise the words nearby
 // have to show that it is a word.
 fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
-    const SPOKEN: &[&str] = &["de", "pt", "hr", "sl", "cs", "sk"];
     let is_um = |w: &&&str| one_of(without_end_mark(w), &["um"]);
     if !is_um(&&words[i]) {
         return false;
@@ -256,7 +255,7 @@ fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
         // "Ich ziehe um, weil…" is part of the verb. A pause has a comma on both sides.
         _ => !other && (near(GERMAN) || near(PORTUGUESE)),
     };
-    shown || !(languages.unknown() && other) && may_be(SPOKEN)
+    shown || !(languages.unknown() && other) && may_be(UM)
 }
 
 // "Ich rufe an, um, wie besprochen, den Termin zu klären": the verb with "zu"
