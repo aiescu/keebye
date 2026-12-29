@@ -812,6 +812,7 @@ mod tests {
     const EVERYDAY: &[(&str, &[&str])] = &[
         ("de", &[
             "Er bat um Hilfe.",
+            "Familie in Not bittet um Spenden.",
             "Frau Schmidt bittet um Rückruf.",
             "Sie kämpft um ihren Job.",
             "Der Umsatz stieg um siebzehn Prozent.",

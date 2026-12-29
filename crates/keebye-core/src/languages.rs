@@ -9,7 +9,20 @@ use crate::cleanup::ends_sentence;
 /// Language codes (ISO 639-1). Empty when nothing is known, as on an install
 /// from before setup asked for them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Languages(Vec<String>);
+pub struct Languages {
+    codes: Vec<String>,
+    /// See [`Languages::in_doubt_english`].
+    doubt_is_english: bool,
+}
+
+/// How much of a sentence shows that it is English.
+#[derive(PartialEq)]
+enum English {
+    Clearly,
+    /// It has an English word and none that shows another language.
+    Perhaps,
+    No,
+}
 
 /// Small English words that no other offered language uses every day.
 const ENGLISH: &str = "
@@ -19,6 +32,7 @@ const ENGLISH: &str = "
     again something anything say said tell going gonna every everything never always only first next
     much many after before without between it's that's there's what's let's i'm i'll i've i'd you're you'll
     we're we'll we've they're don't doesn't didn't can't couldn't won't wouldn't isn't
+    now then them him his
 ";
 /// More of them, which Danish, Dutch, Polish or Swedish has too: "Kan I komme?"
 const ALSO_NORTHERN: &str = "I we is at of be he she have want are were or";
@@ -42,15 +56,28 @@ impl Languages {
             let base = code.trim().split(['-', '_']).next().unwrap_or("");
             base.to_lowercase()
         };
-        Self(codes.iter().map(base).filter(|c| !c.is_empty()).collect())
+        Self {
+            codes: codes.iter().map(base).filter(|c| !c.is_empty()).collect(),
+            doubt_is_english: false,
+        }
+    }
+
+    /// The same languages for the check of a rewritten text. The rules keep a word
+    /// in doubt, but a rewrite that took it out of a sentence with English words
+    /// did what it was asked for.
+    pub(crate) fn in_doubt_english(&self) -> Self {
+        Self {
+            doubt_is_english: true,
+            ..self.clone()
+        }
     }
 
     pub(crate) fn unknown(&self) -> bool {
-        self.0.is_empty()
+        self.codes.is_empty()
     }
 
     fn chosen(&self, code: &str) -> bool {
-        self.unknown() || self.0.iter().any(|c| c == code)
+        self.unknown() || self.codes.iter().any(|c| c == code)
     }
 
     /// Whether the sentence around a word may be in one of the languages `codes`.
@@ -61,16 +88,27 @@ impl Languages {
             return false;
         }
         let northern = possible.any(|c| NORTHERN.contains(c));
-        !self.chosen("en") || !clearly_english(northern, before, after)
+        self.may_not_be(northern, before, after)
     }
 
     /// The same for any language but English.
     pub(crate) fn may_not_be_english(&self, before: &str, after: &str) -> bool {
-        if !self.unknown() && self.0.iter().all(|c| c == "en") {
+        if !self.unknown() && self.codes.iter().all(|c| c == "en") {
             return false;
         }
         let northern = NORTHERN.iter().any(|c| self.chosen(c));
-        !self.chosen("en") || !clearly_english(northern, before, after)
+        self.may_not_be(northern, before, after)
+    }
+
+    fn may_not_be(&self, northern: bool, before: &str, after: &str) -> bool {
+        let shows = |whole| english(northern, before, after, whole);
+        !self.chosen("en")
+            || match shows(false) {
+                English::Clearly => false,
+                English::Perhaps => !self.doubt_is_english,
+                // "Legal um signed off." can stand in the middle of an English letter.
+                English::No => !self.doubt_is_english || shows(true) == English::No,
+            }
     }
 }
 
@@ -81,8 +119,8 @@ pub(crate) fn joins_a_sentence_elsewhere(word: &str) -> bool {
 
 /// One English word after the place in question proves nothing, unless it is
 /// "the", because it can start a name: "Criei um how to". Nor does "I", which is
-/// "and" in Croatian.
-fn clearly_english(northern: bool, before: &str, after: &str) -> bool {
+/// "and" in Croatian. `whole` looks at all of the text, not only the sentence.
+fn english(northern: bool, before: &str, after: &str, whole: bool) -> English {
     // IT and IST are no small words.
     let small = |list: &str, w: &str| {
         let acronym = w.chars().nth(1).is_some_and(char::is_uppercase);
@@ -96,16 +134,26 @@ fn clearly_english(northern: bool, before: &str, after: &str) -> bool {
     };
     let before: Vec<&str> = before.split_whitespace().collect();
     let after: Vec<&str> = after.split_whitespace().collect();
-    let start = before.iter().rposition(|w| ends_sentence(w));
-    let end = after.iter().position(|w| ends_sentence(w));
+    let ends = |w: &&str| !whole && ends_sentence(w);
+    let start = before.iter().rposition(ends);
+    let end = after.iter().position(ends);
     let mut said: Vec<String> = before[start.map_or(0, |n| n + 1)..]
         .iter()
         .map(bare)
         .collect();
-    let shown = said.iter().any(|w| w != "I" && english(w));
+    let shows = |w: &String| w != "I" && english(w);
+    let shown = said.iter().any(shows);
     said.extend(after[..end.map_or(after.len(), |n| n + 1)].iter().map(bare));
-    (shown || said.iter().filter(|w| english(w)).count() > 1 || said.iter().any(|w| w == "the"))
-        && !said.iter().any(|w| small(OTHER, w))
+    if said.iter().any(|w| small(OTHER, w)) {
+        return English::No;
+    }
+    if shown || said.iter().filter(|w| english(w)).count() > 1 || said.iter().any(|w| w == "the") {
+        return English::Clearly;
+    }
+    if said.iter().any(shows) {
+        return English::Perhaps;
+    }
+    English::No
 }
 
 #[cfg(test)]

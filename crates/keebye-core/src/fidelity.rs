@@ -156,6 +156,8 @@ pub fn passes(input: &str, output: &str, languages: &Languages) -> bool {
         return in_tokens.len() == out_tokens.len();
     }
 
+    // An "um" that the rules keep only in doubt may go: "deploy um tomorrow".
+    let languages = &languages.in_doubt_english();
     // The "no" of "thursday no wait friday" negates nothing.
     let words = |text: &str| tokenize(&written(&crate::cleanup::strip_fillers(text, languages)));
     let content = words(input);
@@ -1697,6 +1699,42 @@ mod tests {
             "Wir treffen uns um vier.",
             &languages(&["de"]),
         ));
+    }
+
+    #[test]
+    fn a_filler_that_the_rules_kept_only_in_doubt_may_go() {
+        for (spoken, edited) in [
+            ("cloud um storage is cheap", "Cloud storage is cheap."),
+            ("deploy um tomorrow", "Deploy tomorrow."),
+            ("send it er tomorrow", "Send it tomorrow."),
+            ("create a a new branch today", "Create a new branch today."),
+            (
+                "hi mark the contract is ready. legal um signed off yesterday. send me your comments by friday",
+                "Hi Mark, the contract is ready. Legal signed off yesterday. Send me your comments by Friday.",
+            ),
+        ] {
+            for chosen in [&["en"][..], &["en", "de"], &["en", "pt", "fr", "da"], &[]] {
+                assert!(
+                    super::passes(spoken, edited, &languages(chosen)),
+                    "{chosen:?} {edited}"
+                );
+            }
+        }
+        // Nothing here is English, or a word next to it shows the language.
+        for (language, spoken, edited) in [
+            ("de", "er bat um hilfe", "Er bat Hilfe."),
+            ("de", "treffen um drei today", "Treffen drei today."),
+            ("de", "meeting ist um three", "Meeting ist three."),
+            ("pt", "comprei um carro", "Comprei carro."),
+            ("pt", "tenho um meeting today", "Tenho meeting today."),
+        ] {
+            for chosen in [&[language][..], &["en", language], &[]] {
+                assert!(
+                    !super::passes(spoken, edited, &languages(chosen)),
+                    "{chosen:?} {edited}"
+                );
+            }
+        }
     }
 
     #[test]
