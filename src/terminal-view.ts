@@ -88,6 +88,13 @@ const stillAsks = (data: string): boolean => data.includes("\x1b[6n")
 /** What xterm says by itself when output asks the terminal something. */
 const ANSWER = /^\x1b(?:\[(?:[IO]$|[?>]?[\d;]*(?:[cnRt]|\$y))|[P\]])/;
 
+/**
+ * Copied text as it may go to a program: no control characters, so it cannot
+ * press keys or end its own paste. Line breaks and tabs stay. Text that Keebye
+ * pastes itself goes the same way (factory_terminals/keys.rs).
+ */
+const clean = (text: string): string => text.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\t\n]/gu, "");
+
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
 
 /** The colours of terminals.css as plain values, since xterm cannot read variables. */
@@ -163,6 +170,9 @@ export class TerminalView {
     this.term.attachCustomKeyEventHandler(event => this.passKey(event));
     this.term.onData(data => { if (!this.replaying || !ANSWER.test(data)) options.onInput(data); });
     this.term.open(this.host);
+    // xterm would hand on what was copied as it is, with whatever a web page has hidden in it.
+    this.host.addEventListener("paste", event => this.paste(event, event.clipboardData), true);
+    this.host.addEventListener("drop", event => this.paste(event, event.dataTransfer), true);
     // Tab belongs to the program, so the way out has to be said.
     this.host.querySelector("textarea")?.setAttribute("aria-label", "Terminal. F6 leads out of it.");
     this.watcher = new ResizeObserver(() => {
@@ -184,8 +194,15 @@ export class TerminalView {
       const text = this.term.getSelection();
       if (event.type === "keydown" && text) void navigator.clipboard?.writeText(text).catch(() => {});
     }
-    // For Ctrl+Shift+V the browser pastes by itself, and xterm takes it from there.
+    // For Ctrl+Shift+V the browser pastes by itself, and `paste` takes it from there.
     return false;
+  }
+
+  /** An empty paste is sent as well: an agent then looks for a picture that was copied. */
+  private paste(event: Event, copied: DataTransfer | null): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (copied) this.term.paste(clean(copied.getData("text/plain")));
   }
 
   /** Fill the pane. The program hears of it only when the number of rows or columns changed. */
