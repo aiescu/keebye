@@ -1659,6 +1659,8 @@ function renderFactory(): void {
   factory.render(pending);
 }
 
+const noticesHint = document.getElementById("notices-level-hint")!;
+const noticesText = noticesHint.textContent;
 const livePreviewHint = document.getElementById("live-preview-hint")!;
 const livePreviewText = livePreviewHint.textContent;
 /** Only Parakeet gives words before the end. The saved choice waits until it dictates again. */
@@ -1699,10 +1701,15 @@ function renderControls(): void {
     pending.dictation_mode;
   (document.getElementById("notices-level") as HTMLSelectElement).value =
     pending.notices ?? "everything";
+  const quiet = pending.notices === "off";
   for (const [id, field, fallback] of OPTIONAL_SWITCHES) {
     const input = document.getElementById(id) as HTMLInputElement | null;
-    if (input) input.checked = pending[field] ?? fallback;
+    if (!input) continue;
+    // The figures, the question and the tone are parts of a card. Without cards their choice only waits.
+    input.disabled = quiet && id.startsWith("notice-");
+    input.checked = !input.disabled && (pending[field] ?? fallback);
   }
+  write(noticesHint, noticesText + (quiet ? " The three choices below come back when you turn notices on." : ""));
   renderTaskAgent();
 }
 

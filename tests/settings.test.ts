@@ -1851,6 +1851,22 @@ test("finishing the replacement takes the hint about it away", async () => {
   expect(el("#status").textContent).toBe("");
 });
 
+test("with notices off, what belongs to a card cannot be switched on for nothing and comes back as it was", async () => {
+  const parts = ["#notice-figures", "#notice-question", "#notice-sound"].map(el);
+  Object.assign(backend, { notices: "needs_me", notice_figures: false, notice_question: true, notice_sound: true });
+  change("#history-enabled", false); await settle();
+  const says = el("#notices-level-hint").textContent!;
+  expect(parts.map(part => [part.disabled, part.checked])).toEqual([[false, false], [false, true], [false, true]]);
+  change("#notices-level", "off"); await settle();
+  expect(parts.map(part => [part.disabled, part.checked])).toEqual([[true, false], [true, false], [true, false]]);
+  expect(el("#notices-level-hint").textContent).toMatch(/when you turn notices on\.$/);
+  expect(el("#task-voice-alerts").disabled).toBe(false);
+  change("#notices-level", "everything"); await settle();
+  expect(parts.map(part => [part.disabled, part.checked])).toEqual([[false, false], [false, true], [false, true]]);
+  expect(el("#notices-level-hint").textContent).toBe(says);
+  expect(backend).toMatchObject({ notice_figures: false, notice_question: true, notice_sound: true });
+});
+
 test("pointing at a language or an app in Settings says what a click does", async () => {
   Object.assign(backend, { languages: ["en"], per_app_enhancement: { "com.tinyspeck.slackmacgap": true } });
   change("#history-enabled", false); await settle();
