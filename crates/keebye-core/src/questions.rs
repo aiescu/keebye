@@ -40,8 +40,9 @@ pub fn asks_for_input(text: &str) -> bool {
 /// The same for an answer in a chat, where the questions can be what somebody
 /// asked for: ten for an interview, or titles with an answer under each. The
 /// agent is told to ask one thing at a time, so two or more in a list or in
-/// titles ask nobody, unless it says that it wants the answers. A last title
-/// with nothing but a list below it asks as well: that can be the choices.
+/// titles ask nobody, unless it says that it wants the answers or one of them is
+/// about what it does. A last title with nothing but a list below it asks as
+/// well: that can be the choices.
 pub fn asks_in_chat(text: &str) -> bool {
     let own = own_words(text);
     let all = own.trim_end().lines().count();
@@ -73,7 +74,12 @@ pub fn asks_in_chat(text: &str) -> bool {
         let mut below = lines[at + 1..].iter();
         below.all(|(line, listed, _)| *listed || line.trim().is_empty())
     });
-    if choices || (0..lines.len()).any(says) {
+    let mut above = lines[..first].iter().rev();
+    let above = above.find(|(line, listed, _)| !listed && !line.trim().is_empty());
+    let above = above.map_or("", |(line, ..)| line);
+    let mut items = (first..lines.len()).filter(|at| asked(at) && lines[*at].1);
+    let about = items.any(|at| is_about_the_agent(lines[at].0, above));
+    if choices || about || (0..lines.len()).any(says) {
         return asks_for_input(text);
     }
     let rest = lines.iter().map(|(line, _, among)| match among {
@@ -95,7 +101,9 @@ fn begins_to_ask(line: &str) -> bool {
     let mut words = line.split(|c: char| !c.is_alphanumeric());
     ASKS_BELOW.iter().any(|words| line.contains(words))
         || line.contains("i have ") && line.contains("question")
-        || bare && words.any(|word| FEW.contains(&word))
+        || line.contains("ich habe ") && line.contains("fragen")
+        // "Here are a few questions:" hands them over.
+        || bare && !line.contains("here are") && words.any(|word| FEW.contains(&word))
 }
 
 /// Whether the agent goes on once it has the answers: "Once I have your
@@ -112,11 +120,17 @@ const ASKS_BELOW: &[&str] = &[
     "i need ",
     "tell me",
     "let me know",
+    "answer these",
+    "questions first",
+    "details first",
+    "things first",
     "înainte să ",
     "am nevoie ",
+    "am câteva întrebări",
     "spune-mi",
     "bevor ich ",
     "sag mir",
+    "fragen dazu",
 ];
 
 /// An agent has a few questions of its own. Somebody who wants a list asks for
@@ -135,6 +149,19 @@ const ANSWERS: &[&str] = &[
     "deine antwort",
     "ihre antwort",
 ];
+
+/// Whether a question in a list is about what the agent does: "Do you want me to
+/// send it?" "Should I" is that too, unless the line above says that these are
+/// questions for somebody else, such as a doctor.
+fn is_about_the_agent(item: &str, above: &str) -> bool {
+    let item = item.to_lowercase();
+    let asks = item.trim_end_matches(['*', '_', ' ']).ends_with('?');
+    let has = |words: &str| item.contains(words);
+    let above = above.to_lowercase();
+    let mut above = above.split(|c: char| !c.is_alphanumeric());
+    let for_somebody = above.any(|w| matches!(w, "ask" | "question" | "questions"));
+    asks && (has("want me to ") || has("like me to ") || has("should i ") && !for_somebody)
+}
 
 /// Most characters of a question that is shown on its own.
 const SHOWN_CHARS: usize = 200;
@@ -690,6 +717,12 @@ mod tests {
         for text in [
             questions.to_owned(),
             format!("Five questions for the interview:\n\n{questions}"),
+            format!("Here are a few questions for the landlord:\n\n{questions}"),
+            format!("Quick questions to ask at the viewing:\n\n{questions}"),
+            format!("Iată câteva întrebări pentru interviu:\n\n{questions}"),
+            format!("Hier sind ein paar Fragen für den Vermieter:\n\n{questions}"),
+            "Questions for your doctor:\n\n- Should I stop taking it?\n- What should I eat?"
+                .to_owned(),
             format!("{questions}\n\nTake notes of the answers."),
             format!("{questions}\n\nKeep your answers short."),
             format!("Here are ten questions:\n\n{questions}"),
@@ -709,6 +742,18 @@ mod tests {
             format!("Before I start:\n\n{questions}"),
             format!("**I have a few questions first**\n\n{questions}"),
             format!("Tell me more about it, please.\n\n{questions}"),
+            format!("A few questions:\n\n{questions}"),
+            format!("Happy to help. A few quick questions first:\n\n{questions}"),
+            format!("**Two quick questions:**\n\n{questions}"),
+            format!("Some details first:\n\n{questions}"),
+            format!("Please answer these:\n\n{questions}"),
+            format!("Am câteva întrebări:\n\n{questions}"),
+            format!("Ein paar Fragen dazu:\n\n{questions}"),
+            format!("Ich habe noch Fragen:\n\n{questions}"),
+            // An item speaks about what the agent does.
+            "Two things are unclear:\n\n1. Should I delete the old file?\n2. Which letter is the right one?".to_owned(),
+            "The task has two open points:\n\n- Should I delete the old file?\n- Which letter is the right one?".to_owned(),
+            "I found two versions.\n\n- Which one do you want me to use?\n- What about the other?".to_owned(),
             // One question, in whatever form.
             "- Which color should it have?".to_owned(),
             "**Which color should it have?**\n- red\n- blue".to_owned(),
