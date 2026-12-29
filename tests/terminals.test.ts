@@ -791,6 +791,25 @@ test("a hand-over is offered only when the other agent is installed, and never g
   expect($<HTMLButtonElement>("#new-submit").disabled).toBe(true);
 });
 
+test("send to several tells the agents of one folder apart, by their titles or else by their keys", async () => {
+  for (const title of ["✳ Fix the login test", "Write the guide", "", "Write the guide", "Claude Code"]) app.add({ title });
+  app.add({ agent: "codex", title: "keebye" });
+  await start();
+  await click("#send-open");
+  const rows = () => all(".send-row .send-name").map(name => name.textContent);
+  expect(rows()).toEqual(["keebye Claude Code, Fix the login test", "keebye Claude Code, ⌘2, Write the guide", "keebye Claude Code, ⌘3", "keebye Claude Code, ⌘4, Write the guide", "keebye Claude Code, ⌘5", "keebye Codex"]);
+  // A title follows what the agent does. The only one without a title still has nothing else to be known by.
+  app.terminals[1].title = "Look at the pictures";
+  app.terminals[4].title = "Read the log";
+  app.changed();
+  await settle(1100);
+  expect(rows().slice(0, 5)).toEqual(["keebye Claude Code, Fix the login test", "keebye Claude Code, Look at the pictures", "keebye Claude Code, ⌘3", "keebye Claude Code, Write the guide", "keebye Claude Code, Read the log"]);
+  app.drafting.add("t1").add("t3");
+  await type("#send-text", "Run the tests");
+  await click("#send-submit");
+  expect($("#send-result").textContent).toBe("On its way to 4 agents. Claude Code in keebye (Fix the login test) was skipped: its input line is not free. Claude Code in keebye (⌘3) was skipped: its input line is not free.");
+});
+
 test("send to several says who was skipped and why", async () => {
   for (const projectName of ["one", "two", "three", "four"]) app.add({ projectName });
   app.add({ agent: "shell", projectName: "" });
