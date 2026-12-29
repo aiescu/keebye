@@ -702,7 +702,7 @@ describe("the microphone", () => {
   });
 
   it.each([
-    ["quiet", "Your voice arrives very quietly. Come closer or raise the input level."],
+    ["quiet", "No voice heard yet. Say something. If you did, come closer or raise the input level."],
     ["silent", "No sound arrives. The microphone may be muted, or another one is selected."],
     ["none", "No microphone is connected. Connect one or choose one in the sound settings."],
   ])("names one way out for a microphone that is %s, without holding anyone back", async (state, text) => {
@@ -711,7 +711,8 @@ describe("the microphone", () => {
     hear({ name: state === "none" ? null : "USB Audio", level: 0, state });
     expect(info()).toBe(text);
     expect($("#mic-name").textContent).toBe(state === "none" ? "Microphone" : "USB Audio");
-    expect($("#perm-mic-ok").hidden).toBe(true);
+    // Nobody may have spoken yet, and then nothing is wrong with the microphone.
+    expect($("#perm-mic-ok").hidden).toBe(state !== "quiet");
     expect($("#mic-sound").hidden).toBe(false);
     $("#mic-sound").click(); await settle();
     expect(ipc.invoke).toHaveBeenCalledWith("open_system_page", { page: "sound" });

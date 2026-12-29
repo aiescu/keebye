@@ -417,7 +417,8 @@ const MIC_STATES: Record<string, string> = {
   connecting: "Opening the microphone…",
   listening: "Say something, for example good morning.",
   heard: "Keebye hears you.",
-  quiet: "Your voice arrives very quietly. Come closer or raise the input level.",
+  // The microphone works and no voice stood out: nobody has spoken yet, or it was too soft.
+  quiet: "No voice heard yet. Say something. If you did, come closer or raise the input level.",
   silent: "No sound arrives. The microphone may be muted, or another one is selected.",
   none: "No microphone is connected. Connect one or choose one in the sound settings.",
 };
@@ -432,7 +433,7 @@ function renderMicrophone(): void {
     : `macOS keeps the microphone closed. Turn on ${permissionApp} under Privacy & Security, Microphone. If macOS wants to reopen Keebye, let it. You come back to this page.`);
   if (!isWindows()) write($("perm-mic-btn"), micAsked ? "Open System Settings" : "Allow microphone");
   $("mic-sound").hidden = !micOk || !micFault();
-  $("perm-mic-ok").hidden = !micOk || micFault();
+  $("perm-mic-ok").hidden = !micOk || (micFault() && reading?.state !== "quiet");
   write($("perm-mic-ok"), reading?.state === "heard" ? "Works" : isWindows() && !reading ? "On first use" : "Allowed");
 }
 
