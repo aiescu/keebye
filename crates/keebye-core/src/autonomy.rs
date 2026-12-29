@@ -696,6 +696,10 @@ impl Autonomy {
             self.left_open = open.then_some(self.time);
             self.asked = None;
             self.forget_limits();
+            if let Some(limit) = &mut self.stopped_at {
+                // The same words below this prompt would be a new limit.
+                limit.message.clear();
+            }
             if let Some(wait) = &mut self.wait {
                 // It may run into the next limit, with a menu of its own.
                 wait.escaped = None;
@@ -756,7 +760,13 @@ impl Autonomy {
     fn at_rest(&mut self, seen: &Seen, view: &View) -> Act {
         let new = view.limit.as_ref().filter(|limit| !self.is_answered(limit));
         let above = self.stopped_at.as_ref().filter(|_| self.wait.is_none());
-        let new = new.or(above).cloned();
+        let mut new = new.or(above).cloned();
+        if let (Some(limit), Some(known)) = (&mut new, &self.stopped_at) {
+            // "3am" was meant for the night it was said in.
+            if limit.message == known.message {
+                limit.until = known.until.or(limit.until);
+            }
+        }
         match &new {
             Some(limit) if limit.kind == LimitKind::Pay => {
                 return self.stop_at(Some(limit.place.clone()), Stop::AccountProblem);
@@ -3077,6 +3087,62 @@ mod tests {
         let (seconds, act) = terminal.next_act();
         assert_eq!(act, say(CONTINUE));
         assert!(seconds <= 120, "{seconds}");
+    }
+
+    /// The limit came at ten in the evening, with the mode off. Nobody looks
+    /// at a quiet terminal then. In the morning the person switches it on.
+    fn on_in_the_morning(terminal: &mut Terminal, quiet_ms: u64) -> (i64, Act) {
+        terminal.now = local(2026, 12, 23, 8, 0);
+        terminal.quiet_ms = quiet_ms;
+        terminal.autonomy.set_plan(keep_going());
+        terminal.next_act()
+    }
+
+    #[test]
+    fn a_limit_from_the_night_is_over_in_the_morning() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.now = local(2026, 12, 22, 22, 0);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets 3am");
+        terminal.pass(10);
+        // The clock of the output stands still while the computer sleeps, and
+        // the agent draws itself anew when the person comes back.
+        for quiet_ms in [10_000, 1_000] {
+            let (seconds, act) = on_in_the_morning(&mut terminal.clone(), quiet_ms);
+            assert_eq!(act, say(CONTINUE));
+            assert!(seconds <= 120, "{} hours", seconds / HOUR);
+        }
+    }
+
+    #[test]
+    fn a_limit_from_the_night_is_over_when_its_menu_is_closed() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.now = local(2026, 12, 22, 22, 0);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets 3am");
+        terminal.menu = Some(LIMIT_MENU);
+        terminal.pass(10);
+        terminal.menu = None;
+        let (seconds, act) = on_in_the_morning(&mut terminal, 1_000);
+        assert_eq!(act, say(CONTINUE));
+        assert!(seconds <= 120, "{} hours", seconds / HOUR);
+    }
+
+    #[test]
+    fn the_same_words_after_another_prompt_are_a_new_limit() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.now = local(2026, 12, 22, 22, 0);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets 3am");
+        terminal.pass(10);
+        // The next evening the answer is there before anyone sees it work.
+        terminal.now = local(2026, 12, 23, 22, 0);
+        terminal.sent = true;
+        terminal.print("❯ go on\n\n  ⎿  You've hit your limit · resets 3am\n");
+        terminal.pass(10);
+        terminal.autonomy.set_plan(keep_going());
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, local(2026, 12, 24, 3, 1));
     }
 
     #[test]
