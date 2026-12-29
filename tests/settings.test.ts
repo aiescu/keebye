@@ -1809,6 +1809,23 @@ test("changing the cleanup of one app keeps the keyboard on its check box", asyn
   expect(document.activeElement).toBe(remove());
 });
 
+test("adding an app that is listed already keeps the choice made for it and shows its row", async () => {
+  backend.per_app_enhancement = { "com.apple.mail": true, "com.tinyspeck.slackmacgap": false };
+  change("#history-enabled", false); await settle();
+  const answer = ipc.invoke.getMockImplementation()!;
+  let front = "com.apple.mail";
+  ipc.invoke.mockImplementation(async (command, args) => command === "current_frontmost_bundle" ? front : answer(command, args));
+  const rows = () => [...document.querySelectorAll<HTMLElement>("#perapp-list li")];
+  el("#add-current-app").click(); await settle();
+  expect(backend.per_app_enhancement).toEqual({ "com.apple.mail": true, "com.tinyspeck.slackmacgap": false });
+  expect(document.activeElement).toBe(rows()[0].querySelector("input"));
+  expect(rows().map(row => row.dataset.found)).toEqual(["true", undefined]);
+  // A new one still starts with the opposite of the default.
+  front = "com.apple.Notes";
+  el("#add-current-app").click(); await settle();
+  expect(backend.per_app_enhancement["com.apple.Notes"]).toBe(false);
+});
+
 test("pointing at a language or an app in Settings says what a click does", async () => {
   Object.assign(backend, { languages: ["en"], per_app_enhancement: { "com.tinyspeck.slackmacgap": true } });
   change("#history-enabled", false); await settle();

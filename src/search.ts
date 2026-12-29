@@ -58,6 +58,12 @@ function destination(target: HTMLElement): HTMLElement {
   return target.querySelector("#translate-english:disabled") ? source.closest<HTMLElement>(".set-row")! : target;
 }
 
+/** A short light on what was looked for. */
+export function lightUp(target: HTMLElement): void {
+  target.dataset.found = "true";
+  setTimeout(() => { delete target.dataset.found; }, 1600);
+}
+
 export function wireSearch(): void {
   const input = document.getElementById("dashboard-search") as HTMLInputElement;
   const results = document.getElementById("search-results")!;
@@ -72,8 +78,7 @@ export function wireSearch(): void {
     if (entry.category) document.querySelector<HTMLButtonElement>(`.int-cat[aria-controls="${entry.category}"]`)?.click();
     const target = destination(entry.target);
     openPage(entry.page, target.id);
-    target.dataset.found = "true";
-    setTimeout(() => { delete target.dataset.found; }, 1600);
+    lightUp(target);
   };
   const render = () => {
     results.replaceChildren(...matches.map((entry, index) => {

@@ -15,7 +15,7 @@ import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createIntegrations } from "./integrations";
 import { createAccount } from "./account";
 import { createInvite } from "./refer";
-import { wireSearch } from "./search";
+import { lightUp, wireSearch } from "./search";
 import { LANGUAGES, speechLanguage } from "./onboarding-data";
 import { isCanary, type CanaryEngine } from "./canary";
 import { ENGINE_NAMES } from "./engine-names";
@@ -1013,8 +1013,16 @@ function wirePerApp(): void {
       return;
     }
     // Default the new override to the opposite of the global default so the
-    // entry is meaningful the moment it is added.
-    apply((s) => (s.per_app_enhancement[bundle] = !s.enhancement_default));
+    // entry is meaningful the moment it is added. An app that is listed keeps
+    // its choice. The keyboard goes to it, and a light shows which one it is.
+    let listed = false;
+    await apply((s) => {
+      listed = bundle in s.per_app_enhancement;
+      if (!listed) s.per_app_enhancement[bundle] = !s.enhancement_default;
+    });
+    const row = listed ? appRow(bundle) : undefined;
+    row?.querySelector("input")?.focus();
+    if (row) lightUp(row);
   });
 }
 
