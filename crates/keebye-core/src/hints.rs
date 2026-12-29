@@ -22,7 +22,8 @@
 //!   word ("not able" is not the project `notable`).
 //! - Several words are joined into a name only when together they spell it
 //!   exactly, and never across a function word ([`FUNCTION_WORDS`]: "in",
-//!   "the", "of", "is"...). Joining words that were merely *close* rewrote
+//!   "the", "of", "is"..., and "ein" or "con" where the sentence may not be
+//!   English). Joining words that were merely *close* rewrote
 //!   ordinary prose: on a branch with the word `streaming` in it, "the
 //!   stream in the browser" became "the streaming the browser", and next to
 //!   a folder called `voice-edit`, "voice edits" lost its plural.
@@ -49,7 +50,7 @@
 //! exactly as the model wrote it.
 
 use crate::dictionary::{self, Boundary};
-use crate::languages::Languages;
+use crate::languages::{joins_a_sentence_elsewhere, Languages};
 
 /// Most names one transcript is checked against.
 pub const MAX_NAMES: usize = 24;
@@ -367,6 +368,10 @@ fn judge<'a>(
     let spoken = keys.concat();
     let single = words.len() == 1;
     let all_common = keys.iter().all(|k| is_common(k));
+    // A run has a gap between every two words.
+    let end = at + 2 * words.len() - 1;
+    let text = |tokens: &[Token<'_>]| tokens.iter().map(|t| t.text).collect::<String>();
+    let around = || (text(&tokens[..at]), text(&tokens[end..]));
 
     if let Some(name) = names.iter().find(|n| n.key == spoken) {
         if single {
@@ -384,7 +389,11 @@ fn judge<'a>(
         }
         // Several words that spell the name between them, unless a
         // function word is among them: that is a phrase.
-        let phrase = keys.iter().any(|k| FUNCTION_WORDS.contains(&k.as_str()));
+        let phrase = keys.iter().any(|k| FUNCTION_WORDS.contains(&k.as_str()))
+            || keys.iter().any(|k| joins_a_sentence_elsewhere(k)) && {
+                let (before, after) = around();
+                languages.may_not_be_english(&before, &after)
+            };
         return (!all_common && !phrase).then_some(Verdict::Rewrite(name.text));
     }
 
@@ -398,8 +407,7 @@ fn judge<'a>(
     if !marked_as_name || all_common || inflected(&spoken, name) {
         return None;
     }
-    let text = |tokens: &[Token<'_>]| tokens.iter().map(|t| t.text).collect::<String>();
-    let (before, after) = (text(&tokens[..at]), text(&tokens[at + 1..]));
+    let (before, after) = around();
     let ordinary = languages.may_be(&["de"], &before, &after)
         || declined(&spoken, &name.key) && languages.may_not_be_english(&before, &after);
     (!ordinary).then_some(Verdict::Rewrite(name.text))
@@ -748,6 +756,17 @@ mod tests {
             ("it is on call again", "oncall"),
         ] {
             assert_eq!(fix(text, &[name]), text, "{text}");
+        }
+        for (language, text, name) in [
+            ("de", "Das ist ein Kauf auf Probe.", "einkauf"),
+            ("de", "Es geht um Satz drei.", "umsatz"),
+            ("de", "Ich rede mit Arbeitern von dort.", "mitarbeitern"),
+            ("es", "No hay con trato mejor.", "contrato"),
+        ] {
+            for chosen in [&[language][..], &["en", language], &[]] {
+                let typed = super::apply(text, &hints(&[name]), &languages(chosen));
+                assert_eq!(typed, text, "{chosen:?}");
+            }
         }
         // The same names without a function word in the run are still joined.
         assert_eq!(

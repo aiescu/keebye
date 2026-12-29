@@ -27,6 +27,7 @@ const NORTHERN: &[&str] = &["da", "nl", "pl", "sv"];
 const OTHER: &str = "
     der dem des das ist und mit von für bei nach im zum zur vom ein eine einen einem einer nicht
     auch noch wir ich sie uns mich sich wie aber oder sind wird wurde zu es auf uhr bitte wenn dass
+    aus vor über unter ab ohne durch gegen seit
     de da em uma não é foi para por que meu minha seu sua mais ao tem ele ela os dos
     el los una con le les une un et est qui je tu il elle nous vous pour dans sur sans
     che di sono nu să și că cu pe din este sunt
@@ -71,6 +72,11 @@ impl Languages {
         let northern = NORTHERN.iter().any(|c| self.chosen(c));
         !self.chosen("en") || !clearly_english(northern, before, after)
     }
+}
+
+/// Whether `word`, in lowercase, holds a sentence together in another language.
+pub(crate) fn joins_a_sentence_elsewhere(word: &str) -> bool {
+    word == "um" || OTHER.split_whitespace().any(|w| w == word)
 }
 
 /// One English word after the place in question proves nothing, unless it is
