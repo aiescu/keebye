@@ -20,7 +20,7 @@ use keebye_core::run_state::{RunState, Why};
 use super::desk::{Around, Desk, Message, Place, Told, NOT_KEPT, NOT_SAVED, SIGNED_OUT};
 use super::{News, CHAT, CHATS, NEED_PRO};
 use crate::db::tests::{meddle, mem_db};
-use crate::db::Db;
+use crate::db::{Db, MOST_CHATS};
 use crate::local_agents::{Permit, Program};
 
 /// When a limit of the stand-in resets.
@@ -859,6 +859,34 @@ fn a_chat_needs_the_person_until_they_have_looked() {
     assert_eq!((kept.state, kept.seen), (State::Needs, true));
     later.delete(&id).unwrap();
     assert_eq!(stage.stood(&id), None);
+}
+
+#[test]
+fn a_chat_that_was_just_renamed_is_not_the_next_to_go() {
+    let stage = Stage::new();
+    for n in 0..MOST_CHATS {
+        let mut head = kept(&format!("c-kept-{n}"), State::Ready, RESET - 100_000 + n);
+        head.row.seen = n != 1;
+        stage.db.save_chat("ana@example.com", &head, &[]).unwrap();
+    }
+    let desk = stage.desk();
+    let ids = |desk: &Desk| -> Vec<String> {
+        let rows = desk.rows().unwrap();
+        rows.into_iter().map(|row| row.id).collect()
+    };
+    assert_eq!(ids(&desk).last().unwrap(), "c-kept-0");
+    // Whoever only looks at a chat has not touched it.
+    desk.chat("c-kept-1", true).unwrap();
+    desk.rename("c-kept-0", "Tax papers").unwrap();
+    let new = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &new);
+    until("is saved", || Arc::strong_count(&desk) == 1);
+    let listed = ids(&desk);
+    assert_eq!(listed[..2], [new, "c-kept-0".into()]);
+    assert!(!listed.contains(&"c-kept-1".into()));
+    // The list and the file have dropped the same one.
+    assert!(listed.iter().all(|id| desk.chat(id, false).is_ok()));
+    assert_eq!(ids(&stage.desk()), listed);
 }
 
 #[test]

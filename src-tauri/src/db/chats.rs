@@ -56,7 +56,8 @@ pub struct OwnAgent {
 }
 
 impl Db {
-    /// Keeps a chat, in place of what was kept of it before.
+    /// Keeps a chat, in place of what was kept of it before. It counts from when
+    /// it was touched, as in the list: looking at an old chat saves it too.
     pub fn save_chat(&self, account: &str, head: &Head, items: &[Item]) -> Result<()> {
         let account = &owner(account);
         let row = serde_json::to_string(head).context("write a chat")?;
@@ -66,10 +67,18 @@ impl Db {
         // An ID of another account's chat is left alone.
         all.execute(
             "INSERT INTO agent_chats (id, account, last_at, head, items)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET last_at = ?3, head = ?4, items = ?5
+             VALUES (?1, ?2, coalesce(strftime('%s', ?3) * 1000, ?4), ?5, ?6)
+             ON CONFLICT(id) DO UPDATE
+             SET last_at = excluded.last_at, head = excluded.head, items = excluded.items
              WHERE account = ?2",
-            rusqlite::params![head.row.id, account, now_ms(), row, items],
+            rusqlite::params![
+                head.row.id,
+                account,
+                head.row.updated_at,
+                now_ms(),
+                row,
+                items
+            ],
         )?;
         let gone = all.execute(
             "DELETE FROM agent_chats WHERE account = ?1 AND id NOT IN
@@ -212,10 +221,14 @@ mod tests {
         db.save_chat("me", &chat("c-1"), &items("Hello")).unwrap();
         db.save_chat("me", &chat("c-2"), &[]).unwrap();
         assert_eq!(ids(&db, "me"), ["c-2", "c-1"]);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        db.save_chat("me", &chat("c-1"), &items("More")).unwrap();
+        // The person has looked at it, and then written in it.
+        db.save_chat("me", &chat("c-1"), &items("Hello")).unwrap();
+        assert_eq!(ids(&db, "me"), ["c-2", "c-1"]);
+        let mut later = chat("c-1");
+        later.row.updated_at = "2026-12-24T09:00:01Z".into();
+        db.save_chat("me", &later, &items("More")).unwrap();
         assert_eq!(ids(&db, "me"), ["c-1", "c-2"]);
-        assert_eq!(db.chats("me").unwrap()[0], chat("c-1"));
+        assert_eq!(db.chats("me").unwrap()[0], later);
         assert_eq!(db.chat_items("me", "c-1").unwrap(), items("More"));
         assert!(db.chat_items("me", "c-3").is_err());
     }
