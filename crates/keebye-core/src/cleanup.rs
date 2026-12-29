@@ -843,6 +843,7 @@ mod tests {
             "Comprei um carro.",
             "Cria um arquivo novo.",
             "Recebi um email dela.",
+            "Use um martelo.",
             "Um cliente ligou.",
             "Qualquer um serve.",
             "Às dez e um quarto.",

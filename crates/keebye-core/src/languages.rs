@@ -26,7 +26,7 @@ enum English {
 /// Small English words that no other offered language uses every day.
 const ENGLISH: &str = "
     the and you your they them their this that these those it its with would could should can what
-    how when where why which who if because but please think need know get run ask use about from
+    how when where why which who if because but please think need know get run ask about from
     into than there here some any being did does make maybe our today tomorrow yesterday really
     again something anything say said tell going gonna every everything never always only first next
     much many after before without between it's that's there's what's let's i'm i'll i've i'd you're you'll
