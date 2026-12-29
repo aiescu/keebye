@@ -439,6 +439,7 @@ test("signing out says what is lost and asks once", async () => {
   expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
   expect(el("sign-out-answer").hidden).toBe(false);
   expect(el("sign-out-lost").textContent).toContain("Open drafts are cleared, and tasks and chats that are at work end.");
+  expect(el("sign-out-lost").textContent).toContain("Open terminals keep running, but the list of runs to continue is deleted.");
   expect(el("sign-out-lost").textContent).toContain("Your chats with Kee are hidden until you are back.");
   expect(el("sign-out-answer").getAttribute("aria-describedby")).toBe("sign-out-lost");
   // The answer that keeps everything stands where the pointer is after the first click.
