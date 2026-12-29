@@ -239,6 +239,20 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_history_keeps_runs_and_the_account_can_say_so() {
+        let db = mem_db();
+        assert_eq!(db.keeps("me").unwrap(), (false, false));
+        db.save_run("me", &run("a", now_ms())).unwrap();
+        db.clear().unwrap();
+        assert_eq!(db.keeps("me").unwrap(), (false, true));
+        assert_eq!(db.keeps("you").unwrap(), (false, false));
+        let db = mem_db();
+        db.save_run("me", &run("old", now_ms() - RETENTION_MS - 1000))
+            .unwrap();
+        assert_eq!(db.keeps("me").unwrap(), (false, false));
+    }
+
+    #[test]
     fn old_words_leave_the_file_while_keebye_runs() {
         let path = tmp_db("old_words");
         let db = Db::open(&path).unwrap();

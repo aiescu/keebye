@@ -64,6 +64,9 @@ pub struct HistoryStats {
     pub spoken_words: u64,
     pub capture_duration_ms: f64,
     pub wpm: Option<f64>,
+    /// Whether the file also holds chats and runs of the account, see [`Db::keeps`].
+    pub chats: bool,
+    pub runs: bool,
 }
 impl HistoryStats {
     pub fn unavailable(recording_enabled: bool) -> Self {
@@ -76,6 +79,8 @@ impl HistoryStats {
             spoken_words: 0,
             capture_duration_ms: 0.0,
             wpm: None,
+            chats: false,
+            runs: false,
         }
     }
 }
@@ -164,7 +169,20 @@ impl Db {
             spoken_words: words,
             capture_duration_ms: samples as f64 / 16.0,
             wpm: (samples > 0).then(|| 960_000.0 * words as f64 / samples as f64),
+            chats: false,
+            runs: false,
         })
+    }
+
+    /// Whether an account has chats with Kee, and runs of the Factory. They stay
+    /// when the history is cleared and when Pro ends.
+    pub fn keeps(&self, account: &str) -> Result<(bool, bool)> {
+        Ok(self.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent_chats WHERE account = ?1),
+                    EXISTS (SELECT 1 FROM factory_runs WHERE account = ?1 AND last_at >= ?2)",
+            rusqlite::params![runs::owner(account), now_ms() - RETENTION_MS],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
     }
 
     /// Every retained dictation, oldest first, for the dashboard's insights.

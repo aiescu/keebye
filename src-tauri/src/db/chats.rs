@@ -270,9 +270,12 @@ mod tests {
             db.chat_items("me@example.com", "c-1").unwrap(),
             items("Mine")
         );
-        // Signing out takes the runs along, not the chats.
+        // Signing out takes the runs along, not the chats. Nor does clearing the
+        // history, and the page of the account can say that they are there.
         db.forget_runs("me@example.com").unwrap();
+        db.clear().unwrap();
         assert_eq!(ids(&db, "me@example.com"), ["c-1"]);
+        assert_eq!(db.keeps("me@example.com").unwrap(), (true, false));
         let query = "SELECT account FROM agent_chats";
         let account: String = db.lock().query_row(query, [], |row| row.get(0)).unwrap();
         assert!(!account.contains("me") && !account.contains('@'));

@@ -146,14 +146,15 @@ export function checkedWords(plan: AccountPlan, now: number): string {
   return passWords(plan).note || `${checkedOn(plan.verified_at_ms, now)} Keebye does this by itself while you are online.`;
 }
 
-/** What `history_stats` tells besides its numbers. */
-export interface HistoryState { recording_enabled: boolean; problem: string | null }
+/** What `history_stats` tells besides its numbers. `chats` and `runs`: the account has some in the same file. */
+export interface HistoryState { recording_enabled: boolean; problem: string | null; chats?: boolean; runs?: boolean }
 /** What stays on this computer, and what does not. `left`: dictations from before history was switched off. */
 export function keptWords(plan: AccountPlan, history: HistoryState | null, left = false): string {
   const online = "Your name, email and plan are kept online.";
   if (history?.problem) return `Your dictionary, and the file with your dictations${pays(plan) ? " and chats" : ""}, which Keebye cannot open now. ${online}`;
   const list = (...items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-  const rest = ["your dictionary", ...pays(plan) ? ["your chats with Kee"] : []];
+  // Kee needs Pro, but chats from before stay when Pro ends.
+  const rest = ["your dictionary", ...pays(plan) || history?.chats ? ["your chats with Kee"] : [], ...history?.runs ? ["your list of open runs"] : []];
   const here = history?.recording_enabled !== false ? list("your dictations for 30 days", ...rest)
     : left ? `${list(...rest, "your earlier dictations until they are 30 days old")}, but no new ones` : `${list(...rest)}, but no new dictations`;
   return `${here[0].toUpperCase()}${here.slice(1)}. ${online}`;

@@ -2031,12 +2031,24 @@ pub fn history_list(
     }
 }
 
-/// Weighted capture speed over measured history retained in the last 30 days.
+/// Weighted capture speed over measured history retained in the last 30 days,
+/// and what else of the account is in its file.
 #[tauri::command]
-pub fn history_stats(state: tauri::State<'_, AppState>) -> Result<db::HistoryStats, String> {
+pub fn history_stats(
+    state: tauri::State<'_, AppState>,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+) -> Result<db::HistoryStats, String> {
     let recording_enabled = lock_settings(&state.settings).history_enabled;
     match &state.history {
-        Some(db) => db.stats(recording_enabled).map_err(|e| format!("{e:#}")),
+        Some(db) => db
+            .stats(recording_enabled)
+            .and_then(|mut stats| {
+                if let Some(account) = auth.account_key() {
+                    (stats.chats, stats.runs) = db.keeps(&account)?;
+                }
+                Ok(stats)
+            })
+            .map_err(|e| format!("{e:#}")),
         None => Ok(db::HistoryStats {
             problem: state.history_problem.clone(),
             ..db::HistoryStats::unavailable(recording_enabled)

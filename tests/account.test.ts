@@ -104,6 +104,10 @@ test("one line says what is kept on this computer and what is not, as far as it 
   expect(keptWords(free(), null)).toBe(`Your dictations for 30 days and your dictionary. ${online}`);
   expect(keptWords(plan(), { recording_enabled: false, problem: null })).toBe(`Your dictionary and your chats with Kee, but no new dictations. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: null })).toBe(`Your dictionary, but no new dictations. ${online}`);
+  // Chats and runs stay when Pro ends.
+  expect(keptWords(free(), { recording_enabled: true, problem: null, chats: true, runs: true })).toBe(`Your dictations for 30 days, your dictionary, your chats with Kee and your list of open runs. ${online}`);
+  expect(keptWords(free(), { recording_enabled: false, problem: null, chats: true, runs: false })).toBe(`Your dictionary and your chats with Kee, but no new dictations. ${online}`);
+  expect(keptWords(plan(), { recording_enabled: true, problem: null, chats: false, runs: true })).toBe(`Your dictations for 30 days, your dictionary, your chats with Kee and your list of open runs. ${online}`);
   // Switching history off deletes nothing.
   expect(keptWords(plan(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary, your chats with Kee and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
