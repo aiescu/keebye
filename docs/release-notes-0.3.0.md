@@ -19,6 +19,7 @@ The text for the release page. Publish it before the update feed changes, see [C
 
 - **Updates** no longer install themselves. Keebye looks for one when it starts and once a day. When there is one, the Keebye menu names it, Settings has a small mark, and you install it when it suits you.
 - The download of the speech model goes on where it stopped. If it fails, Keebye says why and offers to try again.
+- A background task with Codex no longer reads your `config.toml`, so a model or a provider you chose there is not used. If you reach Codex only through a provider of your own, run it in a terminal of the Factory.
 - New users on Windows start with Right Ctrl. If you already use Keebye, your key stays.
 - The recording pill is on the screen only while you dictate, or when Keebye has something to tell you. It rises from below and stays above a large Dock.
 
