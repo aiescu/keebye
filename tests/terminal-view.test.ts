@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const xterm = vi.hoisted(() => ({ made: [] as any[], links: undefined as undefined | ((e: unknown, url: string) => void) }));
+const xterm = vi.hoisted(() => ({ made: [] as any[], links: undefined as undefined | ((e: unknown, url: string) => void), hovers: undefined as any }));
 vi.mock("@xterm/xterm", () => ({ Terminal: class {
   cols = 80; rows = 24; buffer: string[] = []; done: Array<() => void> = []; keys?: (e: unknown) => boolean; data?: (d: string) => void;
   selection = "picked text"; reset = vi.fn(); focus = vi.fn(); dispose = vi.fn(); loadAddon = vi.fn(); open = vi.fn();
@@ -13,7 +13,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   drain() { for (const done of this.done.splice(0)) done(); }
 } }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() { const t = xterm.made[xterm.made.length - 1]; [t.cols, t.rows] = grid; } } }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class { constructor(fn: (e: unknown, url: string) => void) { xterm.links = fn; } } }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class { constructor(fn: (e: unknown, url: string) => void, hovers: unknown) { Object.assign(xterm, { links: fn, hovers }); } } }));
 import { inTurn, OutputOrder, TerminalView, type ViewOptions } from "../src/terminal-view";
 
 let grid: [number, number];
@@ -157,6 +157,21 @@ test("a link opens only with Cmd held, and only on the web", () => {
   expect(options.onLinkPress).toHaveBeenCalledTimes(1);
   xterm.links!({ metaKey: true }, "https://keebye.com");
   expect(options.onLink).toHaveBeenCalledWith("https://keebye.com");
+});
+
+test("a link says where it leads, whatever words a program has put over it", () => {
+  const { view: v, term } = view(), screen = document.createElement("div"), tip = () => v.host.querySelector<HTMLElement>("[data-hover]");
+  screen.className = "xterm-screen";
+  v.host.append(screen);
+  // Ten lines have gone out at the top.
+  term.buffer = { active: { viewportY: 10 } };
+  for (const link of [term.options.linkHandler, xterm.hovers]) {
+    link.hover({}, "https://other.example/sign-in", { start: { x: 9, y: 13 }, end: { x: 16, y: 13 } });
+    expect(tip()!.dataset.hover).toBe("Opens https://other.example/sign-in");
+    expect([tip()!.style.left, tip()!.style.width, tip()!.style.top]).toEqual(["10%", "10%", `${2 / 24 * 100}%`]);
+    link.leave();
+    expect(tip()).toBeNull();
+  }
 });
 
 test("on Windows Ctrl opens links, and Ctrl+Shift+C and V copy and paste", () => {
