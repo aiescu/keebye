@@ -721,6 +721,15 @@ mod tests {
         assert_eq!(terminal.rests(20), RunState::Ready.into());
     }
 
+    /// Claude Code asks this now and then once the work is done.
+    #[test]
+    fn the_agents_survey_is_no_question_for_the_person() {
+        let mut terminal = Terminal::after_work(
+            "● Done.\n\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss",
+        );
+        assert_eq!(terminal.rests(20), RunState::Ready.into());
+    }
+
     #[test]
     fn a_program_that_starts_has_done_nothing_yet() {
         let mut terminal = Terminal::new();

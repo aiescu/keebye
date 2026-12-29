@@ -1542,7 +1542,25 @@ fn rows_of(screen: &str) -> Vec<Row> {
         apart = false;
         framed = false;
     }
+    if let Some(survey) = survey_in(&rows) {
+        rows.drain(survey);
+    }
     rows
+}
+
+/// Where Claude Code asks how it is doing, if that is the last thing on the
+/// screen. Nobody has to answer, and what the agent said stands above it.
+fn survey_in(rows: &[Row]) -> Option<std::ops::Range<usize>> {
+    let start = rows.iter().rposition(|row| row.entry)?;
+    let more = rows[start + 1..].iter();
+    let more = more.take_while(|row| !(row.pointer || row.marked || row.apart));
+    let end = start + 1 + more.count();
+    let asked = joined(&rows[start..end], " ");
+    let (_, options) = asked.split_once("? (optional)")?;
+    let options = options.trim_start();
+    // `1: Bad    2: Fine`
+    let survey = options.is_empty() || options.starts_with(|c: char| c.is_ascii_digit());
+    survey.then_some(start..end)
 }
 
 fn joined<'a>(rows: impl IntoIterator<Item = &'a Row>, separator: &str) -> String {
@@ -2784,6 +2802,44 @@ mod tests {
             let after = ten_minutes_after("fix the login", said);
             assert_eq!(after, (Phase::NeedsYou, false), "{said}");
         }
+    }
+
+    /// Claude Code asks this now and then above its input line, once the work is
+    /// done.
+    const SURVEY: &str = "● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss";
+    const NARROW_SURVEY: &str = "● How well is Claude following the instructions you\n  gave earlier in this conversation?\n  (optional)\n  1: Bad    2: Fine\n  3: Good   0: Dismiss";
+
+    #[test]
+    fn a_survey_is_no_question_and_hides_none() {
+        for survey in [SURVEY, NARROW_SURVEY] {
+            let said = format!("● Done, the login works.\n\n{survey}");
+            let after = ten_minutes_after("fix the login", &said);
+            assert_eq!(after, (Phase::Watching, true), "{said}");
+            // What the agent itself asked is still open.
+            let said = format!("● Should I delete the old table?\n\n{survey}");
+            let after = ten_minutes_after("fix the login", &said);
+            assert_eq!(after, (Phase::NeedsYou, false), "{said}");
+            assert_eq!(
+                open_question(Agent::Claude, &format!("{said}\n\n────\n❯ \n────")).as_deref(),
+                Some("Should I delete the old table?")
+            );
+        }
+    }
+
+    #[test]
+    fn a_survey_hides_neither_a_limit_nor_work() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.print(SURVEY);
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, at_three() + 60);
+
+        let mut terminal = Terminal::new(repeating(1));
+        terminal.person("fix the login", 60);
+        terminal.print(SURVEY);
+        terminal.working = true;
+        terminal.pass(HOUR);
     }
 
     #[test]
