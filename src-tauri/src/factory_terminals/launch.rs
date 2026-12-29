@@ -147,6 +147,14 @@ fn agent(
     if let Some(path) = found.path {
         command.env("PATH", path);
     }
+    settings(agent, &mut command);
+    Ok(Ready {
+        conversation: options.conversation,
+        ..with_prompt(command, prompt)
+    })
+}
+
+fn settings(agent: local_agents::Agent, command: &mut CommandBuilder) {
     // The same accounts as coding tasks.
     let (own, theirs) = match agent {
         local_agents::Agent::Claude => ("KEEBYE_CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"),
@@ -155,10 +163,10 @@ fn agent(
     if let Some(dir) = std::env::var_os(own) {
         command.env(theirs, dir);
     }
-    Ok(Ready {
-        conversation: options.conversation,
-        ..with_prompt(command, prompt)
-    })
+    if agent == local_agents::Agent::Claude {
+        // It would ask how it is doing where its own questions stand.
+        command.env("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1");
+    }
 }
 
 /// An agent starts on a prompt in its command line at once. Any other prompt is
@@ -433,6 +441,19 @@ mod tests {
         assert_eq!(command.get_env("COLORTERM"), Some("truecolor".as_ref()));
         // Git may ask for a name or password here, unlike in a coding task.
         assert_eq!(command.get_env("GIT_TERMINAL_PROMPT"), None);
+    }
+
+    #[test]
+    fn claude_code_is_started_without_its_survey() {
+        let survey = |agent| {
+            let mut command = CommandBuilder::new("fixture");
+            settings(agent, &mut command);
+            surroundings(&mut command);
+            let value = command.get_env("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY");
+            value.map(OsString::from)
+        };
+        assert_eq!(survey(Claude), Some("1".into()));
+        assert_eq!(survey(Codex), None);
     }
 
     #[test]
