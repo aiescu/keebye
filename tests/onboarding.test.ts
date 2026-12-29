@@ -1256,6 +1256,18 @@ describe("the key lesson", () => {
     expect(status()).toBe("That works. Keebye types after the second tap.");
   });
 
+  it("says what to do when Globe opens the emoji picker, as Test dictation does", async () => {
+    await bootAt("shortcut");
+    expect($("#hk-globe").hidden).toBe(true);
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect($("#hk-globe").hidden).toBe(false);
+    expect($("#hk-globe").textContent).toBe("If Globe opens the emoji picker, try Right ⌘ or change the Globe key action in Mac Keyboard settings.");
+    // It also shows while the other keys are folded away.
+    expect($("#hk-globe").closest("details")).toBeNull();
+    $('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    expect($("#hk-globe").hidden).toBe(true);
+  });
+
   it("offers another key when no press arrives", async () => {
     await bootAt("shortcut");
     vi.advanceTimersByTime(14_000);
@@ -1699,6 +1711,8 @@ describe("platform shortcuts and setup", () => {
     expect($("#hk-altgr").textContent).toBe("Right Alt types characters on some keyboards. Right Ctrl does not.");
     $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
     expect($("#hk-altgr").hidden).toBe(true);
+    // There this is the right Ctrl key.
+    expect($("#hk-globe").hidden).toBe(true);
   });
 
   it("labels the Windows keys", async () => {

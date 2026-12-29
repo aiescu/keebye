@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { formatHotkey, isWindows } from "./custom-hotkey";
+import { formatHotkey, globeHint, isWindows } from "./custom-hotkey";
 import { openPage } from "./dashboard";
 import { hotkeyActive, type HotkeyStatus } from "./hotkey-status";
 import type { Settings } from "./settings-types";
@@ -103,7 +103,7 @@ export function wireDictationCheck(settings: () => Settings): void {
       ? "Tap once, say a few words, then tap again."
       : "Hold the key while you speak, then release it.";
     help = !windows && s.hotkey === "Fn"
-      ? "If Globe opens the emoji picker, try Right ⌘ or change the Globe key action in Mac Keyboard settings."
+      ? globeHint
       : "If the key doesn’t respond, check permissions or choose another shortcut.";
     historyNote = s.history_enabled ? " Voice tests follow your history settings." : "";
     reset();

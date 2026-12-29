@@ -19,7 +19,7 @@ import { afterPress } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { chordFromEvent, formatHotkey, isWindows } from "./custom-hotkey";
+import { chordFromEvent, formatHotkey, globeHint, isWindows } from "./custom-hotkey";
 import { hotkeyActive, hotkeyId, type HotkeyStatus } from "./hotkey-status";
 import {
   LANGUAGES, MODIFIER_CODES, PRESETS,
@@ -877,6 +877,8 @@ function renderShortcut(): void {
     if (!hotkeySaving) radio.checked = radio.value === mode;
   });
   $("hk-altgr").hidden = !isWindows() || settings.hotkey !== "RightOption";
+  write($("hk-globe"), globeHint);
+  $("hk-globe").hidden = isWindows() || settings.hotkey !== "Fn";
   $("hk-capture").setAttribute("aria-pressed", String(settings.hotkey === "Custom"));
   if (STEPS[step] === "shortcut") {
     backBtn.disabled = hotkeySaving > 0;

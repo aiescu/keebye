@@ -241,6 +241,8 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
 
 .ob-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin: 13px 0 0; }
 #hk-chips { display: contents; }
+/* On one line, so that it stands in the open page without scrolling. */
+#hk-globe { max-width: none; }
 .ob-chip { border-radius: 999px; padding: 4px 12px; min-height: 32px; font-size: 13px; font-weight: 550; background: transparent; }
 .ob-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--accent); }
 
