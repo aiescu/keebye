@@ -255,6 +255,9 @@ pub struct Autonomy {
     /// The limit it stopped at, until it works again. What the person sent
     /// since then may stand below it.
     stopped_at: Option<Limit>,
+    /// The person sent something since it was seen, so the same words can be
+    /// the next limit.
+    sent_since: bool,
     /// Where the limit stood that was last answered.
     answered: Option<String>,
     /// Continue texts since the last finished work.
@@ -305,6 +308,7 @@ impl Autonomy {
             asked: None,
             wait: None,
             stopped_at: None,
+            sent_since: false,
             answered: None,
             continues: 0,
             limits: 0,
@@ -701,10 +705,7 @@ impl Autonomy {
             self.left_open = open.then_some(self.time);
             self.asked = None;
             self.forget_limits();
-            if let Some(limit) = &mut self.stopped_at {
-                // The same words below this prompt would be a new limit.
-                limit.message.clear();
-            }
+            self.sent_since = true;
             if let Some(wait) = &mut self.wait {
                 // It may run into the next limit, with a menu of its own.
                 wait.escaped = None;
@@ -752,14 +753,24 @@ impl Autonomy {
     }
 
     fn remember_limit(&mut self, limit: Option<&Limit>) {
-        let old = |limit: &Limit| {
-            let known = self.stopped_at.as_ref();
-            self.is_answered(limit) || known.is_some_and(|known| known.message == limit.message)
-        };
+        let old = |limit: &Limit| self.is_answered(limit) || self.is_known(limit);
         // The time was read when it was new: "3pm" can mean tomorrow by now.
         if let Some(limit) = limit.filter(|limit| limit.kind == LimitKind::Account && !old(limit)) {
             self.stopped_at = Some(limit.clone());
+            self.sent_since = false;
         }
+    }
+
+    /// Whether this is the limit it stopped at. Below a prompt that was sent
+    /// since then the same words are a new one, but a command like `! git
+    /// status` leaves it where it stood.
+    fn is_known(&self, limit: &Limit) -> bool {
+        self.stopped_at.as_ref().is_some_and(|known| {
+            // Its menu may have been closed.
+            let [was, is] = [known, limit]
+                .map(|limit| limit.place.trim_end_matches(LIMIT_MENU_TITLE).trim_end());
+            known.message == limit.message && (!self.sent_since || same_place(was, is))
+        })
     }
 
     fn at_rest(&mut self, seen: &Seen, view: &View) -> Act {
@@ -768,7 +779,7 @@ impl Autonomy {
         let mut new = new.or(above).cloned();
         if let (Some(limit), Some(known)) = (&mut new, &self.stopped_at) {
             // "3am" was meant for the night it was said in.
-            if limit.message == known.message {
+            if self.is_known(limit) {
                 limit.until = known.until.or(limit.until);
             }
         }
@@ -812,10 +823,8 @@ impl Autonomy {
     }
 
     fn is_answered(&self, limit: &Limit) -> bool {
-        self.answered.as_ref().is_some_and(|place| {
-            // The top of a small screen may cut one of them short.
-            place.ends_with(&limit.place) || limit.place.ends_with(place)
-        })
+        let answered = self.answered.as_ref();
+        answered.is_some_and(|place| same_place(place, &limit.place))
     }
 
     /// Notes a limit, and says whether waiting for it still makes sense.
@@ -1141,9 +1150,11 @@ fn without_model_limits(text: &str) -> String {
     text
 }
 
+const LIMIT_MENU_TITLE: &str = "what do you want to do?";
+
 /// The menu Claude Code opens at the limit. It can be the only sign of it.
 fn has_limit_menu(text: &str) -> bool {
-    text.split("what do you want to do?").skip(1).any(|after| {
+    text.split(LIMIT_MENU_TITLE).skip(1).any(|after| {
         let options: String = after.chars().take(240).collect();
         let options = options.split('?').next().unwrap_or_default();
         options.contains("wait for limit to reset") || options.contains("continue automatically")
@@ -1913,7 +1924,7 @@ fn find_limit(rows: &[Row], start: usize, seen: &Seen) -> Option<Limit> {
     let menu = part.iter().any(|row| row.pointer && is_option(&row.text));
     let menu = part
         .iter()
-        .position(|row| row.text.starts_with("what do you want to do?"))
+        .position(|row| row.text.starts_with(LIMIT_MENU_TITLE))
         .filter(|i| menu && has_limit_menu(&joined(&part[*i..], " ")))
         .map(|i| (i, LimitKind::Account, part[i].text.clone()));
     let is_menu = menu.is_some();
@@ -1962,6 +1973,12 @@ fn answers_continue(above: &[Row], below: &[Row]) -> bool {
 }
 
 const PLACE_CHARS: usize = 300;
+
+/// Whether the same text stands above two limits. The top of a small screen
+/// may cut one of them short.
+fn same_place(one: &str, other: &str) -> bool {
+    one.ends_with(other) || other.ends_with(one)
+}
 
 /// The paragraph that starts at a row, if it opens with a limit message. A
 /// row in the middle of a text does not count, nor does a sentence that goes
@@ -3238,6 +3255,26 @@ mod tests {
         let (seconds, act) = on_in_the_morning(&mut terminal, 1_000);
         assert_eq!(act, say(CONTINUE));
         assert!(seconds <= 120, "{} hours", seconds / HOUR);
+    }
+
+    #[test]
+    fn a_limit_from_the_night_is_over_after_a_command_of_the_shell() {
+        for menu in [None, Some(LIMIT_MENU)] {
+            let mut terminal = Terminal::new(Plan::default());
+            terminal.now = local(2026, 12, 22, 22, 0);
+            terminal.person("fix the login", 60);
+            terminal.limit("You've hit your limit · resets 3am");
+            terminal.menu = menu;
+            terminal.pass(10);
+            terminal.menu = None;
+            terminal.now = local(2026, 12, 23, 7, 59);
+            terminal.sent = true;
+            terminal.print("! git status\n  ⎿  On branch main\n");
+            terminal.pass(10);
+            let (seconds, act) = on_in_the_morning(&mut terminal, 1_000);
+            assert_eq!(act, say(CONTINUE));
+            assert!(seconds <= 120, "{} hours", seconds / HOUR);
+        }
     }
 
     #[test]
