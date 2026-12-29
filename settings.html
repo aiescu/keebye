@@ -29,7 +29,7 @@
               <button type="button" id="tab-factory" role="tab" aria-label="Drafts" aria-controls="panel-factory" aria-selected="false" tabindex="-1" data-hover="Speak or type a draft for ChatGPT or Claude"><span class="glyph g-notes" aria-hidden="true"></span><span class="nav-label">Drafts</span></button>
               <button type="button" id="tab-dictionary" role="tab" aria-label="Dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1" data-hover="Fix misheard names and save phrases that insert longer text"><span class="glyph g-menu-book" aria-hidden="true"></span><span class="nav-label">Dictionary</span></button>
               <button type="button" id="tab-integrations" role="tab" aria-label="Integrations" aria-controls="panel-integrations" aria-selected="false" tabindex="-1" data-hover="Connect your terminal and your coding agents"><span class="glyph g-extension" aria-hidden="true"></span><span class="nav-label">Integrations</span></button>
-              <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></button>
+              <button type="button" id="tab-settings" role="tab" aria-label="Settings" aria-describedby="update-mark" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-hover="Shortcut, permissions, speech engine, history and updates"><span class="glyph g-settings" aria-hidden="true"></span><span class="nav-label">Settings</span><span id="update-mark" class="nav-badge nav-mark" hidden></span></button>
             </nav>
             <div class="sidebar-foot">
               <section id="upgrade-card" class="upgrade-card" aria-labelledby="upgrade-title" hidden>
@@ -46,7 +46,7 @@
           <span id="context-title" data-tauri-drag-region data-hover="Drag the top bar to move this window">Home</span>
           <div class="search" role="search">
             <span class="glyph g-search" aria-hidden="true"></span>
-            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, drafts and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" data-hover="Find any setting, draft control or integration by name" />
+            <input id="dashboard-search" type="search" placeholder="Search settings" aria-label="Search settings, pages, drafts and integrations" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" data-hover="Find any page, setting, draft control or integration by name" />
             <ul id="search-results" class="search-results" role="listbox" aria-label="Matching settings" hidden></ul>
           </div>
         </header>
@@ -553,7 +553,7 @@
             <button id="sign-out-ask" type="button" class="quiet" hidden data-hover="Asks once more before it signs you out">Sign out…</button>
           </div>
           <div id="sign-out-answer" role="group" aria-label="Sign out now?" aria-describedby="sign-out-lost" hidden>
-            <p id="sign-out-lost" class="hint"><strong>Sign out now?</strong> Dictation stops until you sign in again. Open drafts are cleared, and tasks and chats that are at work end. Your chats with Kee are hidden until you are back. Your dictionary, history and settings stay on this computer.</p>
+            <p id="sign-out-lost" class="hint"><strong>Sign out now?</strong> Dictation stops until you sign in again. Open drafts are cleared, and tasks and chats that are at work end. Open terminals keep running, but the list of runs to continue is deleted. Your chats with Kee are hidden until you are back. Your dictionary, history and settings stay on this computer.</p>
             <button id="sign-out" type="button" class="pill-button danger" data-hover="Signs you out on this computer">Sign out</button><button id="sign-out-stay" type="button" class="pill-button" data-hover="Keeps you signed in">Stay signed in</button>
           </div>
         </div>

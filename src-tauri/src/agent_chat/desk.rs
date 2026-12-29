@@ -851,7 +851,11 @@ impl Desk {
 
     pub fn rename(&self, id: &str, called: &str) -> Result<Row, String> {
         let called = title(called);
-        let row = self.open_chat(id, |chat, _| {
+        self.load(id)?;
+        let row = self.open(|inner, now| {
+            // Whoever names a chat wants to keep it, so it is not the next to go.
+            inner.touch(id, now);
+            let chat = inner.find(id).ok_or(GONE)?;
             chat.head.row.title = called;
             Ok(self.shown(chat))
         })?;

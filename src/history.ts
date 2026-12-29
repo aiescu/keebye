@@ -364,7 +364,7 @@ function disarmClear(): void {
   clearTimer = undefined;
   clearArmed = false;
   write(clearEl, "Clear all");
-  clearEl.dataset.hover = "Deletes all saved text on this device. Keebye asks once more.";
+  clearEl.dataset.hover = "Deletes all saved dictations. Your chats with Kee stay. Keebye asks once more.";
 }
 disarmClear();
 clearEl.addEventListener("keydown", preventHeldActivation);
@@ -375,7 +375,7 @@ clearEl.addEventListener("click", async event => {
   if (!clearArmed) {
     clearArmed = true;
     clearEl.textContent = "Click again to confirm";
-    clearEl.dataset.hover = "Click now to delete everything. There is no undo.";
+    clearEl.dataset.hover = "Click now to delete all saved dictations. There is no undo.";
     clearTimer = window.setTimeout(disarmClear, 3000);
     return;
   }

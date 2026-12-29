@@ -813,6 +813,78 @@ test("updates only install after explicit click and recover from rejection", asy
   expect(el('#update-state').textContent).toContain('busy');
   expect(el('#update-check').disabled).toBe(false);
 });
+test("a look for updates without internet says so and not that an update failed", () => {
+  (events['update-status'] as Function)({payload: {status:'look_failed', version:null, body:null, error:'error sending request'}});
+  expect(el('#update-state').textContent).toBe('Keebye could not look for updates. It tries again later.');
+  expect([el('#update-install').hidden, el('#update-download').hidden, el('#update-check').disabled]).toEqual([true, true, false]);
+});
+test("Settings carries a mark in the sidebar for as long as an update waits", async () => {
+  const show = (status: string, version: string | null) => (events['update-status'] as Function)({payload: {status, version, body:null, error:null}});
+  const tab = el('#tab-settings'), mark = el('#update-mark'), usual = tab.dataset.hover;
+  for (const status of ['idle', 'checking', 'up_to_date', 'look_failed', 'by_hand']) {
+    show(status, null);
+    expect(mark.hidden, status).toBe(true);
+  }
+  // It stays through a look that the person asks for, the download, and an install that failed.
+  for (const status of ['available', 'checking', 'installing', 'error']) {
+    show(status, '0.3.1');
+    expect(mark.hidden, status).toBe(false);
+  }
+  // VoiceOver reads it with the name of the page, and nothing is written on the mark.
+  expect([tab.getAttribute('aria-label'), tab.getAttribute('aria-describedby'), mark.getAttribute('aria-label'), mark.textContent]).toEqual(['Settings', 'update-mark', 'Version 0.3.1 is available', '']);
+  expect(tab.dataset.hover).toBe('Version 0.3.1 is available under App updates');
+  el('#sidebar-toggle').click();
+  expect(tab.dataset.hover).toBe('Settings. Version 0.3.1 is available under App updates');
+  show('installed', '0.3.1');
+  expect([mark.hidden, tab.dataset.hover]).toEqual([true, `Settings. ${usual}`]);
+  expect(mark.hasAttribute('aria-label')).toBe(false);
+  el('#sidebar-toggle').click();
+  expect(tab.dataset.hover).toBe(usual);
+  // Home says nothing about it.
+  show('available', '0.3.1');
+  expect(el('#panel-home').textContent).not.toMatch(/0\.3\.1|update/i);
+});
+test("the update in the menu leads to the button that installs it", async () => {
+  const answer = ipc.invoke.getMockImplementation()!;
+  let asked = false;
+  ipc.invoke.mockImplementation(async (command, args) => {
+    if (command !== 'update_asked') return answer(command, args);
+    const now = asked; asked = false; return now;
+  });
+  (events['update-status'] as Function)({payload: {status:'available', version:'0.3.1', body:null, error:null}});
+  events['update-open'](); await settle();
+  expect(el('#panel-home').hidden).toBe(false);
+  asked = true; events['update-open'](); await settle();
+  expect([el('#panel-home').hidden, el('#panel-settings').hidden, document.activeElement?.id]).toEqual([true, false, 'update-install']);
+  // While it is being installed there is no button, only the line about it.
+  el('#tab-home').click();
+  (events['update-status'] as Function)({payload: {status:'installing', version:'0.3.1', body:null, error:null}});
+  asked = true; events['update-open'](); await settle();
+  expect([el('#panel-settings').hidden, document.activeElement?.id]).toEqual([false, 'update-state']);
+});
+test("an update that has to wait says only what for, and can be tried again", async () => {
+  (events['update-status'] as Function)({payload: {status:'available', version:'1.2', body:'Fixes', error:null}});
+  const busy = 'Keebye is still busy. Finish your dictation or wait a moment, then choose Install update again.';
+  // The sentence is the one that Rust sends.
+  expect(readFileSync('src-tauri/src/updater.rs', 'utf8')).toContain(`"${busy}"`);
+  ipc.invoke.mockRejectedValueOnce(busy); el('#update-install').click(); await settle();
+  expect(el('#update-state').textContent).toBe(busy);
+  expect([el('#update-install').hidden, el('#update-install').disabled]).toEqual([false, false]);
+  // The bridge can fail on a look too.
+  ipc.invoke.mockRejectedValueOnce(new TypeError('no bridge')); el('#update-check').click(); await settle();
+  expect(el('#update-state').textContent).toBe('Keebye could not look for updates. Keebye could not connect to the app. Reopen this window to retry.');
+});
+test("an update that has to wait after its download says what for", () => {
+  const show = (status: string, error: string | null) =>
+    (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error}});
+  show('installing', null);
+  const reason = 'A terminal is still running, and Keebye closes to install the update. Close your terminals first.';
+  show('available', reason);
+  expect(el('#update-state').textContent).toBe(reason);
+  expect([el('#update-install').hidden, el('#update-install').disabled]).toEqual([false, false]);
+  show('available', null);
+  expect(el('#update-state').textContent).toContain('Version 1.2 is available.');
+});
 test("Windows says before and during an update that Keebye closes", () => {
   const show = (status: string) => {
     (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error:null}});
@@ -1382,7 +1454,7 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
   window.dispatchEvent(new Event("focus")); await settle();
   const options = [...document.querySelectorAll<HTMLOptionElement>("#task-agent option")];
   expect(options.map(option => [option.value, option.disabled, option.textContent])).toEqual([
-    ["auto", false, "Automatic"], ["claude", false, "Claude Code"], ["codex", true, "Codex (not installed)"],
+    ["auto", false, "Automatic"], ["claude", false, "Claude Code"], ["codex", true, "Codex (not found)"],
   ]);
   expect(el("#task-agent-hint").textContent).toContain("Automatic uses Claude Code");
 
@@ -1398,7 +1470,7 @@ test("Run tasks on offers only installed agents and says what Automatic uses", a
 
   agents = { claude: false, codex: false, chosen: "claude", using: null };
   window.dispatchEvent(new Event("focus")); await settle();
-  expect(el("#task-agent-hint").textContent).toContain("Install Claude Code or Codex");
+  expect(el("#task-agent-hint").textContent).toBe("Keebye cannot find Claude Code or Codex. Install one of them to run a coding task on this computer.");
 });
 
 test("spoken task alerts default on and voice commands default off for settings that predate them", async () => {
@@ -1708,6 +1780,102 @@ test("per-app cleanup names the app and keeps its id in the tooltip", async () =
   expect(el("#perapp-list li").textContent).toContain("Slack");
   expect(el("#perapp-list li").textContent).not.toContain("com.tinyspeck");
   expect(el("#perapp-list [title]").title).toBe("com.tinyspeck.slackmacgap");
+});
+
+test.each(["canary", "canary_202612", "native", "cloud"])("Show words as you speak waits for Parakeet while %s dictates, and says why", async engine => {
+  const says = el("#live-preview-hint").textContent;
+  expect([el("#live-preview").disabled, el("#live-preview").checked]).toEqual([false, true]);
+  backend.stt_engine = engine; events["settings-changed"](); await settle();
+  expect(el("#stt-engine").value).toBe(engine);
+  expect([el("#live-preview").disabled, el("#live-preview").checked]).toEqual([true, false]);
+  expect(el("#live-preview-hint").textContent).toMatch(/Parakeet/);
+  change("#history-enabled", false); await settle();
+  expect(el("#live-preview").disabled).toBe(true);
+  // The choice stays as it was saved and is back with Parakeet.
+  expect(backend.live_preview).toBe(true);
+  backend.stt_engine = "parakeet_fp32"; events["settings-changed"](); await settle();
+  expect([el("#live-preview").disabled, el("#live-preview").checked]).toEqual([false, true]);
+  expect(el("#live-preview-hint").textContent).toBe(says);
+});
+
+test("without Pro, Show words as you speak follows the Parakeet that dictates in place of Canary", async () => {
+  backend.stt_engine = "canary"; events["settings-changed"](); await settle();
+  expect(el("#live-preview").disabled).toBe(true);
+  (events["auth-state-changed"] as Function)({ payload: { authenticated: true, user: null, entitlement: { status: "free" }, capabilities: { canary: false, localLlm: false } } });
+  await settle();
+  expect(el("#live-preview").disabled).toBe(false);
+});
+
+test("changing the cleanup of one app keeps the keyboard on its check box", async () => {
+  backend.per_app_enhancement = { "com.apple.mail": true, "com.tinyspeck.slackmacgap": true };
+  change("#history-enabled", false); await settle();
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>("#perapp-list input")];
+  boxes()[1].focus(); boxes()[1].click(); await settle();
+  expect(backend.per_app_enhancement["com.tinyspeck.slackmacgap"]).toBe(false);
+  expect(document.activeElement).toBe(boxes()[1]);
+  // Another save that ends while the keyboard is on Remove.
+  const remove = () => document.querySelectorAll<HTMLElement>("#perapp-list [data-remove]")[0];
+  remove().focus();
+  change("#history-enabled", true); await settle();
+  expect(document.activeElement).toBe(remove());
+});
+
+test("adding an app that is listed already keeps the choice made for it and shows its row", async () => {
+  backend.per_app_enhancement = { "com.apple.mail": true, "com.tinyspeck.slackmacgap": false };
+  change("#history-enabled", false); await settle();
+  const answer = ipc.invoke.getMockImplementation()!;
+  let front = "com.apple.mail";
+  ipc.invoke.mockImplementation(async (command, args) => command === "current_frontmost_bundle" ? front : answer(command, args));
+  const rows = () => [...document.querySelectorAll<HTMLElement>("#perapp-list li")];
+  el("#add-current-app").click(); await settle();
+  expect(backend.per_app_enhancement).toEqual({ "com.apple.mail": true, "com.tinyspeck.slackmacgap": false });
+  expect(document.activeElement).toBe(rows()[0].querySelector("input"));
+  expect(rows().map(row => row.dataset.found)).toEqual(["true", undefined]);
+  // A new one still starts with the opposite of the default.
+  front = "com.apple.Notes";
+  el("#add-current-app").click(); await settle();
+  expect(backend.per_app_enhancement["com.apple.Notes"]).toBe(false);
+});
+
+test("a hint about an unfinished replacement goes with its page, a failed save stays", async () => {
+  const said = () => el("#status").textContent;
+  el("#tab-dictionary").click(); await settle();
+  el("#dict-from").value = "type script"; el("#dict-add").click(); await settle();
+  expect(said()).toBe("Enter both spellings to save a replacement.");
+  el("#tab-home").click(); await settle();
+  expect(said()).toBe("");
+  expect(el("#status").dataset.tone).toBeUndefined();
+  expect(el("#dict-from").value).toBe("type script");
+  saveGate = deferred(); change("#history-enabled", false); await settle();
+  saveGate.reject("disk full"); await settle();
+  el("#tab-settings").click(); await settle();
+  expect(said()).toContain("disk full");
+});
+
+test("finishing the replacement takes the hint about it away", async () => {
+  await showDictionary([["open sky", "Sky"], ["kube control", "kubectl"]]);
+  const edit = document.querySelectorAll<HTMLElement>("#dict-body [data-edit]");
+  edit[0].click(); edit[1].click();
+  expect(el("#status").textContent).toContain("Finish or cancel");
+  // Saved as it was, so there is nothing to write.
+  el("#dict-add").click(); await settle();
+  expect(el("#status").textContent).toBe("");
+});
+
+test("with notices off, what belongs to a card cannot be switched on for nothing and comes back as it was", async () => {
+  const parts = ["#notice-figures", "#notice-question", "#notice-sound"].map(el);
+  Object.assign(backend, { notices: "needs_me", notice_figures: false, notice_question: true, notice_sound: true });
+  change("#history-enabled", false); await settle();
+  const says = el("#notices-level-hint").textContent!;
+  expect(parts.map(part => [part.disabled, part.checked])).toEqual([[false, false], [false, true], [false, true]]);
+  change("#notices-level", "off"); await settle();
+  expect(parts.map(part => [part.disabled, part.checked])).toEqual([[true, false], [true, false], [true, false]]);
+  expect(el("#notices-level-hint").textContent).toMatch(/when you turn notices on\.$/);
+  expect(el("#task-voice-alerts").disabled).toBe(false);
+  change("#notices-level", "everything"); await settle();
+  expect(parts.map(part => [part.disabled, part.checked])).toEqual([[false, false], [false, true], [false, true]]);
+  expect(el("#notices-level-hint").textContent).toBe(says);
+  expect(backend).toMatchObject({ notice_figures: false, notice_question: true, notice_sound: true });
 });
 
 test("pointing at a language or an app in Settings says what a click does", async () => {

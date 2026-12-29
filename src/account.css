@@ -6,7 +6,9 @@
   --stub: 252px; --notch: 9px;
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--stub); min-height: 232px;
   border-radius: var(--radius-lg); color: #fff;
-  background: linear-gradient(90deg, #0b1c4700 15%, #0b1c473d 47%, transparent 85%), var(--sky);
+  /* The sky is darkened a little where its words are. */
+  --veil: linear-gradient(90deg, #0b1c4700 15%, #0b1c473d 47%, transparent);
+  background: var(--veil), var(--sky);
   /* Two round notches where the stub would be torn off. */
   mask: radial-gradient(circle at calc(100% - var(--stub)) 0, transparent var(--notch), #000 calc(var(--notch) + .5px)),
         radial-gradient(circle at calc(100% - var(--stub)) 100%, transparent var(--notch), #000 calc(var(--notch) + .5px));
@@ -96,6 +98,7 @@ body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
 /* Too narrow for two parts side by side: the stub hangs below. */
 @media (max-width: 700px) {
   .pass {
+    --veil: linear-gradient(#0b1c4755, #0b1c4755);
     --stub: 112px; grid-template: minmax(0, 1fr) var(--stub) / minmax(0, 1fr); min-height: 0;
     mask: radial-gradient(circle at 0 calc(100% - var(--stub)), transparent var(--notch), #000 calc(var(--notch) + .5px)),
           radial-gradient(circle at 100% calc(100% - var(--stub)), transparent var(--notch), #000 calc(var(--notch) + .5px));
@@ -110,9 +113,11 @@ body:has(#panel-account:not([hidden])) .upgrade-card { display: none; }
   #sign-out-answer .hint { flex-basis: 100%; }
 }
 @media (prefers-color-scheme: dark) {
-  .pass[data-tone="sky"] { background: var(--sky); }
   .pass[data-tone="sky"] button.pill-button { background: var(--sky-key); color: var(--sky-key-ink); }
   .pass[data-tone="sky"] button.pill-button:hover:not(:disabled) { background: #fff; }
+}
+@media (prefers-color-scheme: dark) and (min-width: 701px) {
+  .pass { --veil: linear-gradient(90deg, #16355a59 50%, transparent 85%); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .account-part, .account-foot { transition: opacity var(--t-1) var(--ease-out); }

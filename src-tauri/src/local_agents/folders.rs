@@ -17,6 +17,22 @@ pub(super) const BROKEN_GIT: &str =
     "Keebye cannot read the Git data in this folder. Check that Git works there, or choose another folder.";
 pub(super) const CHANGED: &str = "This folder has just changed. Choose it again.";
 
+/// The same reason for a chat that has begun. It keeps its folder, so nobody
+/// can choose another one there.
+pub(super) fn in_chat(reason: String) -> String {
+    match reason.as_str() {
+        MISSING => {
+            "This folder is no longer there. Put it back, or start a new chat with another folder."
+                .into()
+        }
+        CHANGED => "This folder has just changed. Try again.".into(),
+        NAME | NOT_HERE | HOME | SYSTEM | BROKEN_GIT => {
+            format!("{reason} You can do that in a new chat.")
+        }
+        _ => reason,
+    }
+}
+
 /// Why no chat may work in the folder `path`, whatever is in it.
 pub(super) fn refused(path: &Path) -> Option<&'static str> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {

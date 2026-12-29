@@ -9,6 +9,7 @@ use keebye_core::ask::{self, QuestionId};
 use keebye_core::devtext;
 use keebye_core::gesture::Gesture;
 use keebye_core::hotkey::Cmd;
+use keebye_core::languages::Languages;
 use keebye_core::metrics::DictationMetrics;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
@@ -118,6 +119,7 @@ impl Policy for Plain {
             terminal: self.0.borrow().terminal.clone(),
             command_target: self.0.borrow().terminal.as_ref().map(|t| t.target),
             names: Vec::new(),
+            languages: Languages::default(),
         }
     }
 }

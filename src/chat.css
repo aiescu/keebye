@@ -175,14 +175,13 @@ button.run[data-kind="chat"][data-state="waiting"]::after { background: none; bo
 button.run-more { min-height: 30px; padding: 2px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 button.run-more:hover:not(:disabled) { border: 0; background: var(--hover); color: var(--ink); }
 
-/* A rail of marks: only the chats that say something. */
+/* A rail of marks: only the chats that say something. The whole list has the others. */
 @media (max-width: 899px) and (min-width: 640px) {
-  button.chat-new { grid-template-columns: 1fr; justify-items: center; width: 100%; padding: 0; }
-  .chat-new-text, button.run-more { display: none; }
-  button.run[data-kind="chat"] { padding: 4px 0; }
-  button.run[data-kind="chat"] .run-mark { display: grid; }
-  button.run[data-kind="chat"]:not([data-state="resting"]) { padding: 4px 0; }
-  button.run[data-kind="chat"]:not([data-state="resting"])::after, button.run[data-kind="chat"][data-state="resting"]:not([aria-current="true"]) { display: none; }
+  .runs:not([data-open]) .chat-new { grid-template-columns: 1fr; justify-items: center; width: 100%; padding: 0; }
+  .runs:not([data-open]) :is(.chat-new-text, .run-more) { display: none; }
+  .runs:not([data-open]) .run[data-kind="chat"] { padding: 4px 0; }
+  .runs:not([data-open]) .run[data-kind="chat"] .run-mark { display: grid; }
+  .runs:not([data-open]) .run[data-kind="chat"]:not([data-state="resting"])::after, .runs:not([data-open]) .run[data-kind="chat"][data-state="resting"]:not([aria-current="true"]) { display: none; }
 }
 @media (max-width: 639px) {
   .kee { --side: 16px; --hare: 84px; --beside: 18px; }

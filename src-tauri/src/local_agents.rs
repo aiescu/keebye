@@ -811,6 +811,7 @@ pub fn settle(text: Option<&str>, error: bool) -> (JobState, Option<String>, Opt
 mod folders;
 mod install;
 use install::installed;
+pub(crate) use install::path_for;
 pub(crate) mod picker;
 mod project;
 use project::{git_root, Repository};
@@ -827,7 +828,7 @@ pub(crate) struct Program {
     pub program: std::path::PathBuf,
     /// Comes before the agent's own options.
     pub args: Vec<std::ffi::OsString>,
-    /// The PATH coding tasks get.
+    /// The PATH it gets, with its own folder first.
     pub path: Option<std::ffi::OsString>,
 }
 
@@ -838,11 +839,12 @@ pub(crate) fn program(agent: Agent) -> Option<Program> {
         Agent::Claude => found.claude,
         Agent::Codex => found.codex,
     };
-    let command = binary?.command();
+    let binary = binary?;
+    let command = binary.command();
     Some(Program {
+        path: path_for(&binary.program, found.path.as_deref()),
         program: command.get_program().into(),
         args: command.get_args().map(Into::into).collect(),
-        path: found.path,
     })
 }
 
@@ -1338,8 +1340,8 @@ fn enqueue(
         other: other.map(|_| new.agent.other()),
         replaces: new.replaces,
         preference: new.preference,
+        path: path_for(&binary.program, i.path.as_deref()),
         binary,
-        path: i.path,
         projects,
         scope,
         pending,

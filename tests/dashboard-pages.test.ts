@@ -300,6 +300,20 @@ test("search finds the Factory before what is only about it, in the order of the
   expect(found.map(([title]) => title)).toContain("Draft shortcut");
 });
 
+test("search finds every page by its name in the sidebar, before a setting of the same name", async () => {
+  await boot();
+  const pages = [...document.querySelectorAll<HTMLElement>('.sidebar [role="tab"]')];
+  expect(pages.map(tab => tab.getAttribute("aria-label"))).toEqual(["Home", "Insights", "Drafts", "Dictionary", "Integrations", "Settings", "Invite friends", "Account"]);
+  for (const tab of pages) {
+    const name = tab.getAttribute("aria-label")!;
+    findSetting(name.toLowerCase()); await settle();
+    expect(el("context-title").textContent).toBe(name);
+    expect(el(tab.getAttribute("aria-controls")!).hidden, name).toBe(false);
+    expect(document.activeElement, name).toBe(name === "Invite friends" ? el("invite-text") : tab);
+    expect(tab.dataset.found, name).toBeUndefined();
+  }
+});
+
 test("every search result moves the keyboard to the setting it names", async () => {
   // On Free, some rows start with a locked switch.
   replies.auth_get_state = () => auth("free", FREE);
@@ -713,7 +727,7 @@ test("Pro users get the switches, with On/Off and Installed statuses", async () 
   expect(backend.terminal_mode).toBe(false);
   expect(row.querySelector(".int-status")!.textContent).toBe("Off");
   expect(document.querySelector('[data-agent="claude"] .int-status')!.textContent).toBe("Installed");
-  expect(document.querySelector('[data-agent="codex"] .int-status')!.textContent).toBe("Not installed");
+  expect(document.querySelector('[data-agent="codex"] .int-status')!.textContent).toBe("Not found");
   expect([...document.querySelectorAll<HTMLElement>("[data-agent] .int-status")].map(status => status.dataset.hover))
     .toEqual(["Keebye found this command on your computer", "Keebye did not find this command on your computer"]);
 });
@@ -1247,7 +1261,7 @@ test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr o
   expect(select.value).toBe(factory_modifier);
   expect(select.selectedOptions[0].disabled).toBe(true);
   expect(el("start-shortcut").hidden).toBe(true);
-  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut"]) {
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut", "task-speak-hint"]) {
     expect(el(id).textContent).toMatch(/AltGr/);
   }
   expect(el("draft-quick").textContent).toMatch(/Right Shift.*Right Ctrl/);
@@ -1258,6 +1272,22 @@ test.each([["Fn", "RightOption"], ["RightOption", "Control"]])("reserves AltGr o
   expect(el("home-talk-text").textContent).toMatch(/Right Shift.*Right Ctrl/);
   expect(select.selectedOptions[0].disabled).toBe(false);
   expect(el("factory-shortcut").textContent).not.toContain("AltGr");
+});
+
+test.each(["chatgpt", "tasks"])("a custom shortcut is told apart from two equal keys on every page (%s)", async destination => {
+  replies.auth_get_state = () => auth("pro", PRO);
+  Object.assign(backend, { hotkey: "Custom", custom_hotkey: { code: "KeyK", ctrl: true, alt: false, shift: true, meta: false },
+    factory_target: true, factory_destination: destination, factory_modifier: "Option" });
+  await boot();
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut", "task-speak-hint"]) {
+    expect(el(id).textContent, id).toMatch(/^A custom shortcut always dictates\. Pick a single key to (draft|speak a task) with it\.$/);
+  }
+  expect(el("start-shortcut-label").textContent).toBe("Pick a single key");
+  Object.assign(backend, { hotkey: "RightOption", factory_modifier: "RightOption" });
+  events["settings-changed"]({ payload: null }); await settle();
+  for (const id of ["home-talk-text", "start-shortcut-note", "factory-shortcut", "task-speak-hint"]) {
+    expect(el(id).textContent, id).toMatch(/two different keys/);
+  }
 });
 
 test("Windows keeps Right Alt as a trigger and offers Left Alt as a modifier", async () => {
@@ -1375,6 +1405,7 @@ test("Home and Drafts never teach an inactive key, and recover when it installs"
   for (const id of ["start-shortcut-note", "factory-shortcut"]) {
     expect(el(id).textContent).toContain("Settings");
   }
+  expect(el("task-speak-hint").textContent).toBe("Choose a working dictation shortcut before speaking a task.");
   events["hotkey-armed"]({ payload: { requested: "RightOption", armed: "RightOption" } });
   expect(el("home-hotkey").textContent).toBe("Right Win");
   events["hotkey-armed"]({ payload: { requested: "Fn", armed: "Fn" } });

@@ -9,6 +9,7 @@
 //! `NSPanel` and is unaffected by the policy change.
 
 mod frames;
+pub(crate) mod links;
 pub(crate) mod stage;
 mod steps;
 
@@ -34,7 +35,7 @@ pub(crate) const PILL: &str = "pill";
 /// Window label of the notice beside it (created in `notices`).
 pub(crate) const NOTICE: &str = "notice";
 
-/// What a window shows, and its first size.
+/// What a window shows, and its first size on a display with room for it.
 struct Page {
     label: &'static str,
     url: &'static str,
@@ -288,13 +289,16 @@ fn build(
     let _ = app.set_activation_policy(ActivationPolicy::Regular);
 
     let label = page.label;
-    let (width, height) = page.size;
+    let monitor = app.primary_monitor().ok().flatten();
+    let (width, height) = monitor
+        .and_then(|monitor| stage::display(&monitor))
+        .map_or(page.size, |display| frames::first_size(&display, page.size));
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.url.into()))
         .title(page.title)
         .inner_size(width, height)
         // A floor, so the flex rows (the five hotkey radios, the dictionary
         // From/To/Add row) cannot be squeezed into an unreadable stack.
-        .min_inner_size(width.min(460.0), 420.0)
+        .min_inner_size(width.min(460.0), height.min(420.0))
         .resizable(true);
     // The dashboard and the terminals draw their own rounded chrome and window
     // controls. Other windows retain their native title bars.
@@ -317,9 +321,14 @@ fn build(
                 .position(x / scale, y / scale)
                 .inner_size(width, height)
         }
+        // Windows would start each new window a little lower than the last one,
+        // with its end under the taskbar. A Mac takes the middle by itself.
+        None if cfg!(windows) => builder.center(),
         None => builder,
     };
-    let win = builder.build()?;
+    let win = links::stay_home(app, builder).build()?;
+    #[cfg(target_os = "macos")]
+    give_back_a_hold(&win);
     // Only a Mac places a new window exactly.
     #[cfg(not(target_os = "macos"))]
     if let Some((frame, _)) = hidden {
@@ -362,6 +371,22 @@ fn build(
         }
     });
     Ok(win)
+}
+
+/// Lets a closed window leave the memory. tao 0.35.3, the library under
+/// Tauri, takes a second hold on each window it makes and gives back only one
+/// (`create_window` in its `src/platform_impl/macos/window.rs`), so every
+/// closed window would stay until Keebye quits.
+///
+/// Once for each window, right after `build()`. With a library that keeps no
+/// hold too many this would end in a crash, so a test below watches its version.
+#[cfg(target_os = "macos")]
+fn give_back_a_hold(win: &WebviewWindow) {
+    if let Ok(ptr) = win.ns_window() {
+        // SAFETY: this is the live window behind `win`, on the main thread, and
+        // the hold that ends here is the one that nobody else gives back.
+        drop(unsafe { objc2::rc::Retained::from_raw(ptr.cast::<objc2_app_kit::NSWindow>()) });
+    }
 }
 
 /// Pin a freshly built window to *whatever Space the user is on* instead of the
@@ -457,6 +482,26 @@ mod tests {
         assert_eq!(
             windows(include_str!("../capabilities/dashboard.json")),
             [SETTINGS, TERMINALS]
+        );
+    }
+
+    #[test]
+    fn the_hold_is_given_back_only_to_the_library_that_keeps_it() {
+        let lock: Vec<_> = include_str!("../../Cargo.lock").lines().collect();
+        let tao = lock
+            .split(|line| line.is_empty())
+            .filter(|part| part.contains(&"name = \"tao\""));
+        let known = [
+            "version = \"0.35.3\"",
+            "source = \"registry+https://github.com/rust-lang/crates.io-index\"",
+        ];
+        assert!(
+            tao.map(|part| &part[2..4]).eq([&known[..]]),
+            "tao has changed. Look at create_window in its \
+             src/platform_impl/macos/window.rs. If it still calls \
+             Retained::retain on the window it has just made, write the new \
+             version here. If not, remove give_back_a_hold: with it, closing \
+             a window would crash Keebye."
         );
     }
 

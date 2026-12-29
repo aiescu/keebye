@@ -1516,8 +1516,11 @@ impl Live {
         }
         match state.autonomy.phase() {
             Phase::Watching => {
-                let last = state.last_said.max(Some(state.last_output));
-                last.is_some_and(|last| now.instant.duration_since(last) < WORKING)
+                let since = |at: Instant| now.instant.duration_since(at);
+                // A clock in the status line of an agent never stops printing.
+                let still = Duration::from_secs(state.autonomy.still());
+                let quiet = since(state.last_output).max(still);
+                quiet < WORKING || state.last_said.is_some_and(|at| since(at) < WORKING)
             }
             Phase::Waiting { until } => until.is_none_or(|at| stays_awake(now.unix, at)),
             Phase::Off | Phase::NeedsYou | Phase::Stopped { .. } => false,

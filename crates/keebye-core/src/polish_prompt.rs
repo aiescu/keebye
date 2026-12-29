@@ -11,11 +11,13 @@
 
 use std::time::Duration;
 
+use crate::languages::Languages;
+
 /// The cleanup system prompt. OpenWhispr's `cleanupPrompt` (MIT), with the
 /// agent-name placeholder made generic and two Keebye additions: a language
-/// rule (Keebye has no per-user language setting; this is OpenWhispr's
-/// language-context sentence without the preferred-language code) and the
-/// coding-prompt rule for file names and code.
+/// rule (OpenWhispr's language-context sentence without the preferred-language
+/// code: the model is not told the chosen languages) and the coding-prompt rule
+/// for file names and code.
 pub const SYSTEM_PROMPT: &str = "You are a transcript cleanup engine inside a \
 dictation app. Input: one raw speech transcript, provided between <transcript> \
 tags. Output: the same transcript, cleaned. That is your only function.
@@ -180,7 +182,12 @@ impl std::fmt::Display for Rejection {
 /// Decide what to do with one generation. `completed` is true only when the
 /// model emitted its end-of-turn token. Returns the text to paste, or why the
 /// caller must fall back to the rule-based cleanup.
-pub fn accept(input: &str, raw: &str, completed: bool) -> Result<String, Rejection> {
+pub fn accept(
+    input: &str,
+    raw: &str,
+    languages: &Languages,
+    completed: bool,
+) -> Result<String, Rejection> {
     if !completed {
         return Err(Rejection::Truncated);
     }
@@ -197,10 +204,10 @@ pub fn accept(input: &str, raw: &str, completed: bool) -> Result<String, Rejecti
     if is_duplicated_transcript(input, &out) {
         return Err(Rejection::Duplicated);
     }
-    if !crate::fidelity::passes(input, &out) {
+    if !crate::fidelity::passes(input, &out, languages) {
         return Err(Rejection::Unfaithful);
     }
-    Ok(sweep(&out))
+    Ok(sweep(&out, languages))
 }
 
 /// A deterministic pass over an accepted output. A small model sometimes keeps
@@ -209,14 +216,14 @@ pub fn accept(input: &str, raw: &str, completed: bool) -> Result<String, Rejecti
 /// is never less clean than the rule-based cleanup. A single line also gets
 /// its capital and terminal full stop; a formatted (multi-line) output keeps
 /// its lines.
-pub fn sweep(out: &str) -> String {
+pub fn sweep(out: &str, languages: &Languages) -> String {
     if out.contains('\n') {
         out.lines()
-            .map(crate::cleanup::strip_fillers)
+            .map(|line| crate::cleanup::strip_fillers(line, languages))
             .collect::<Vec<_>>()
             .join("\n")
     } else {
-        crate::cleanup::cleanup(out)
+        crate::cleanup::cleanup(out, languages)
     }
 }
 
@@ -335,6 +342,10 @@ fn comparison_tokens(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn accept(input: &str, raw: &str, completed: bool) -> Result<String, Rejection> {
+        super::accept(input, raw, &Languages::new(&["en".into()]), completed)
+    }
+
     #[test]
     fn prompt_wraps_transcript_and_disables_thinking() {
         let p = build_prompt("  hello world ");
@@ -438,7 +449,10 @@ mod tests {
             Ok("Bună dimineața vreau să trimit raportul mâine.".to_string())
         );
         assert_eq!(
-            sweep("Shopping list:\n- milk um\n- the the eggs"),
+            sweep(
+                "Shopping list:\n- milk um\n- the the eggs",
+                &Languages::new(&["en".into()])
+            ),
             "Shopping list:\n- milk\n- the eggs"
         );
     }

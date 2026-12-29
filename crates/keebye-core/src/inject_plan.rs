@@ -26,6 +26,17 @@ pub struct FocusInfo {
     pub culprit: Option<String>,
 }
 
+impl FocusInfo {
+    /// The same for a draft or an answer to an agent. The words do not go to the
+    /// cursor, so no field needs to have it. A known password field still refuses.
+    pub fn away_from_the_cursor(self) -> Self {
+        Self {
+            focus_unknown: false,
+            ..self
+        }
+    }
+}
+
 /// What Accessibility says about the control that has the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focused {
@@ -702,6 +713,29 @@ mod tests {
             plan_injection(&target, "hello"),
             InjectPlan::Refuse { reason }
         );
+    }
+
+    #[test]
+    fn a_draft_needs_no_field_with_the_cursor_but_still_respects_a_password() {
+        let nowhere = FocusInfo {
+            focus_unknown: true,
+            ..focus("explorer.exe")
+        };
+        assert_eq!(
+            plan_injection(&nowhere.away_from_the_cursor(), "a draft"),
+            InjectPlan::PasteWhole
+        );
+        for (secure_field_focused, secure_input_active) in [(true, false), (false, true)] {
+            let password = FocusInfo {
+                secure_field_focused,
+                secure_input_active,
+                ..focus("chrome.exe")
+            };
+            assert!(matches!(
+                plan_injection(&password.away_from_the_cursor(), "a draft"),
+                InjectPlan::Refuse { .. }
+            ));
+        }
     }
 
     #[test]

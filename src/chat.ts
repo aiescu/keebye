@@ -63,7 +63,7 @@ export interface Kee {
   tick(now: number): void;
 }
 
-/** So near to its end, a chat follows its last words. */
+/** Whoever comes down so near to the end of a chat follows its last words again. */
 const NEAR = 48;
 /** The figure stands up for a moment when the answer is there, then it rests. */
 const SEEN = 4000;
@@ -73,12 +73,19 @@ const ALOUD = 400;
 /** What the maker of each agent says about updating it. */
 const UPDATE: Record<Works, string> = { claude: "https://code.claude.com/docs/en/setup#update-claude-code", codex: "https://learn.chatgpt.com/docs/codex/cli#getting-started" };
 
+/** What stays of `typed` when `sent` has gone out: the words that came in meanwhile, after it or in its place. */
+function rest(typed: string, sent: string): string {
+  const from = typed.trimStart(), more = from.slice(sent.length);
+  return from.startsWith(sent) && /^(\s|$)/.test(more) ? more.trimStart() : typed;
+}
+
 export function wireKee(owner: KeeOwner): Kee {
   const root = el("kee"), scroll = el("chat-scroll"), form = el("kee-form"), newest = el("chat-newest");
   let setup: AgentSetup | null = null, folders: Project[] = [], rows: ChatRow[] = [], current: string | null = null;
   /** Counts the accounts. An answer for an earlier one is not shown. */
   let account = 0, seeing: ReturnType<typeof setTimeout> | undefined, sending = false;
-  let follows = true;
+  /** The chat stays at its end while it grows. `stood` is where it was scrolled to when anybody last looked. */
+  let follows = true, stood = 0;
   const loaded = new Map<string, Chat>(), drafts = new Map<string | null, string>();
   const row = (): ChatRow | null => rows.find(one => one.id === current) ?? null;
   const called = () => setup?.name.trim() || "Kee";
@@ -105,20 +112,37 @@ export function wireKee(owner: KeeOwner): Kee {
   }
 
   function drawThread(): void {
-    const chat = loaded.get(current!);
+    const chat = loaded.get(current!), marks = getSelection(), marked = !!marks && !marks.isCollapsed && marks.getRangeAt(0).intersectsNode(el("chat-thread"));
     thread.draw(chat ? { ...chat, ...row()! } : null, called());
+    // What somebody marks to copy must not go away under the pointer.
+    if (marked && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop > 1) follows = false;
     follow();
   }
 
-  /** Stay at the end, unless the person has gone back to read. */
-  function follow(): void {
-    if (follows) scroll.scrollTop = scroll.scrollHeight;
+  /**
+   * Where the person stands. Whoever goes up, however little and by whatever
+   * means, reads from there on. Only down at the end the chat follows again.
+   */
+  function look(): void {
+    const at = scroll.scrollTop, below = scroll.scrollHeight - scroll.clientHeight - at;
+    // Behind the terminals it has no height, and nobody moves it.
+    if (scroll.clientHeight) {
+      if (below <= 1 || at > stood && below < NEAR) follows = true; else if (at < stood) follows = false;
+      stood = at;
+    }
     newest.hidden = follows;
   }
-  scroll.addEventListener("scroll", () => {
-    follows = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < NEAR;
-    newest.hidden = follows;
-  }, { passive: true });
+  /** Stay at the end, unless the person has gone back to read. */
+  function follow(): void {
+    look();
+    if (!follows) return;
+    scroll.scrollTop = scroll.scrollHeight;
+    stood = scroll.scrollTop;
+  }
+  scroll.addEventListener("scroll", look, { passive: true });
+  // Steps open below the line that was pressed, and there they are read.
+  scroll.addEventListener("click", event => { if ((event.target as Element).closest("summary")) follows = false; });
+  scroll.addEventListener("toggle", look, true);
   new ResizeObserver(follow).observe(scroll);
   newest.onclick = () => {
     follows = true;
@@ -254,6 +278,7 @@ export function wireKee(owner: KeeOwner): Kee {
       const answer = await chatCalls.send({ id: chat?.id ?? null, text, project: chat ? chat.project?.id ?? null : project, access, keepGoing: chat?.keepGoing ?? false });
       if (who !== account) return;
       take(answer);
+      const left = rest(drafts.get(chat?.id ?? null) ?? "", text);
       drafts.delete(chat?.id ?? null);
       // Whoever has gone to another chat meanwhile stays there.
       if ((chat?.id ?? null) === current) {
@@ -261,9 +286,9 @@ export function wireKee(owner: KeeOwner): Kee {
         follows = true;
         // First the place, then the height of the text in it.
         draw();
-        field.set("");
+        field.set(rest(field.read().typed, text));
         if (!chat) land(from);
-      }
+      } else drafts.set(answer.id, left);
       owner.changed();
     } catch (error) {
       if (who === account) (chat?.id ?? null) === current ? field.problem(uiError(error)) : owner.notice(uiError(error));
@@ -344,7 +369,7 @@ export function wireKee(owner: KeeOwner): Kee {
         if (who !== account) return;
         rows = rows.filter(one => one.id !== chat.id);
         loaded.delete(chat.id);
-        if (current === chat.id) { begin(); field.focus(); }
+        if (current === chat.id) { begin(); focus(); }
         drafts.delete(chat.id);
         owner.changed();
       }, error => owner.notice(uiError(error)));

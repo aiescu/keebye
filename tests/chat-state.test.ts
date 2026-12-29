@@ -37,6 +37,19 @@ test("what the agent does after its words stands below them while it works, and 
   expect([over.work.map(one => one.seq), over.now, over.notes.map(one => one.seq)]).toEqual([[2, 4], [], [5]]);
 });
 
+test("a note stands with the work as soon as the agent goes on after it, and one that came last stands below", () => {
+  const problem = (seq: number, text: string): Note => ({ ...note(seq), tone: "problem", text }), thinks: Step = { ...step(6, "running"), icon: "think", text: "Thinking" };
+  const items = [you(1), step(2), says(3, "I will look."), step(4), problem(5, "At its limit.")];
+  const seqs = (all: ChatItem[]) => all.map(one => one.seq);
+  const parts = (more: ChatItem[], working = false) => { const [turn] = turns([...items, ...more], working); return [seqs(turn.work), turn.answer!.seq, seqs(turn.now), seqs(turn.notes)]; };
+  expect(parts([])).toEqual([[2, 4], 3, [], [5]]);
+  expect(parts([thinks], true)).toEqual([[2, 4, 5], 3, [6], []]);
+  expect(parts([says(6, "It is the timeout.")])).toEqual([[2, 3, 4, 5], 6, [], []]);
+  expect(parts([thinks, problem(7, "It stopped.")])).toEqual([[2, 4, 5], 3, [], [7]]);
+  // The same thing once more is said once.
+  expect(parts([thinks, problem(7, "At its limit.")])).toEqual([[2, 4], 3, [], [7]]);
+});
+
 test("a thought that led to nothing is no step once the work is over", () => {
   const items: ChatItem[] = [you(1), step(2), says(3, "Done.", 20), { ...step(4, "running"), icon: "think", text: "Thinking" }];
   expect(turns(items, true)[0].now.map(one => one.seq)).toEqual([4]);
@@ -61,6 +74,10 @@ test("the work is told in one line: how long, and how many steps", () => {
   // An answer without any work needs no such line, and without an answer nobody knows how long it took.
   expect(one(12)).toBe("");
   expect(worked(turns([you(1), step(2), step(3), note(4)], false)[0])).toBe("2 steps");
+  // It stood still in between, and nothing says for how long.
+  expect(one(5 * 3600, step(2), note(3), step(4))).toBe("2 steps");
+  expect(one(5 * 3600, note(3))).toBe("On the way");
+  expect(worked(turns([you(1), step(2), says(3, "Done", 40), note(4)], false)[0])).toBe("Worked for 40 seconds, 1 step");
   // As long as it goes on, the time is not known either.
   expect(worked(turns([you(1), step(2), says(3, "It", 40, false)], true)[0])).toBe("1 step");
   expect(worked(turns([you(1), says(2, "First."), says(3, "It", 40, false)], true)[0])).toBe("On the way");

@@ -2,10 +2,12 @@
 //! grooming: strip hesitations, collapse likely stutters and spaces, capitalize, and
 //! add terminal punctuation.
 
+use crate::languages::{Languages, UM};
+
 /// Clean up running prose. Preserve the spelling of a leading identifier
 /// and avoid appending a full stop to a standalone path, address or name.
-pub fn cleanup(text: &str) -> String {
-    let mut result = strip_fillers(text);
+pub fn cleanup(text: &str, languages: &Languages) -> String {
+    let mut result = strip_fillers(text, languages);
     let Some(first) = result.split_whitespace().next() else {
         return result;
     };
@@ -39,7 +41,7 @@ pub(crate) fn looks_like_identifier(word: &str) -> bool {
 
 /// Strip likely fillers and stutters without adding capitalization or
 /// punctuation. Also used on local-LLM output.
-pub fn strip_fillers(text: &str) -> String {
+pub fn strip_fillers(text: &str, languages: &Languages) -> String {
     let raw = words_outside_quotes(text);
     let mut words: Vec<&str> = Vec::with_capacity(raw.len());
     let mut starts = Vec::new();
@@ -53,7 +55,10 @@ pub fn strip_fillers(text: &str) -> String {
         } else {
             word.strip_suffix(',').unwrap_or(word)
         };
-        let hesitation = is_hesitation(bare) && !um_is_a_word(&raw, i);
+        // "Uh huh" is a yes and "uh oh" a warning.
+        let answer = word.eq_ignore_ascii_case("uh")
+            && next.is_some_and(|w| one_of(without_end_mark(w), &["huh", "oh"]));
+        let hesitation = is_hesitation(bare) && !answer && !um_is_a_word(&raw, i, languages);
         // "We should you know move it" is a hesitation. A blanket
         // removal would also delete the verb in "do you know why?".
         let aside = word.eq_ignore_ascii_case("you")
@@ -84,7 +89,8 @@ pub fn strip_fillers(text: &str) -> String {
             && word != "A"
             // "We chose plan A a week later" needs both.
             && !(word == "a" && matches!(words[..], [.., before, "A"] if !ends_sentence(before)))
-            && (one_of(word, STUTTER_WORDS) || one_of(word, &["you", "it"]) && is_subject(&words));
+            && (one_of(word, STUTTER_WORDS) || one_of(word, &["you", "it"]) && is_subject(&words))
+            && !two_words(&words, word, &raw[i + 1..], languages);
         if !stutter {
             words.push(word);
         }
@@ -101,7 +107,7 @@ pub fn strip_fillers(text: &str) -> String {
 }
 
 // The mark may be inside a closing quote or bracket: He said “stop.”
-fn ends_sentence(word: &str) -> bool {
+pub(crate) fn ends_sentence(word: &str) -> bool {
     word.rsplit(char::is_alphanumeric)
         .next()
         .is_some_and(|end| end.contains(['.', '!', '?', '…']))
@@ -120,10 +126,73 @@ pub(crate) fn is_hesitation(bare: &str) -> bool {
     matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
 }
 
-// "Um" is also a German word ("um 14 Uhr", "es geht um die Firma") and the
-// Portuguese "a" ("um carro"). The language isn't known here, so the words nearby
-// have to show it. If they don't, as in English and Romanian, it is a hesitation.
-fn um_is_a_word(words: &[&str], i: usize) -> bool {
+// Whether the last of `words` and `word` only look like one word said twice.
+fn two_words(words: &[&str], word: &str, ahead: &[&str], languages: &Languages) -> bool {
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    // What has a letter for its name in Romanian.
+    const LETTERED: &[&str] = &[
+        "varianta",
+        "litera",
+        "punctul",
+        "clasa",
+        "grupa",
+        "echipa",
+        "partea",
+        "planul",
+        "anexa",
+        "opțiunea",
+        "opţiunea",
+        "secțiunea",
+        "secţiunea",
+        "etapa",
+        "ruta",
+        "scara",
+        "blocul",
+        "corpul",
+        "sala",
+        "vitamina",
+    ];
+    let codes: &[&str] = match (last.trim_end_matches(','), word) {
+        // "Kommer I i morgen?" is "you" and "in", "Rozdział I i II" is "one and two".
+        ("I", "i") | ("i", "I") => &["da", "sv", "pl", "hr", "cs", "sk"],
+        // "Varianta a a fost aleasă" is "variant a was chosen". Without such a word
+        // before it, "el a a spus" is a stutter.
+        ("a", "a") if before.last().is_some_and(|w| one_of(w, LETTERED)) => {
+            &["ro", "fr", "cs", "sk", "pl", "sl", "hr"]
+        }
+        // "Huset vi bor i i dag", "tout ce qu'il y a a changé".
+        ("i", "i") => &["da", "sv"],
+        // "Varianta a a varianta b" is "variant a and variant b".
+        ("a", "a") => &["fr", "cs", "sk", "pl", "sl", "hr"],
+        ("A", "a") => &["cs", "sk", "pl", "sl", "hr"],
+        // "Es kommt darauf an an welchem Tag", "wir ziehen um um Geld zu sparen".
+        ("an", "an") => &["de"],
+        ("um", "um") => &["de"],
+        _ => return false,
+    };
+    languages.may_be(codes, &before.join(" "), &ahead.join(" "))
+}
+
+/// How many such pairs `text` has.
+pub(crate) fn pairs(text: &str, languages: &Languages) -> usize {
+    let words = words_outside_quotes(text);
+    (1..words.len())
+        .filter(|&i| two_words(&words[..i], words[i], &words[i + 1..], languages))
+        .count()
+}
+
+// "Um" is also a German word ("um 14 Uhr", "es geht um die Firma"), the Portuguese
+// "a" ("um carro") and the mind in Croatian or Slovenian ("Nije mi palo na um").
+// If the person speaks one of these, it only goes where it clearly is a hesitation:
+// between pauses, said twice or in an English sentence. Otherwise the words nearby
+// have to show that it is a word.
+fn um_is_a_word(words: &[&str], i: usize, languages: &Languages) -> bool {
+    let is_um = |w: &&&str| one_of(without_end_mark(w), &["um"]);
+    if !is_um(&&words[i]) {
+        return false;
+    }
     // Everyday words that English and Romanian don't have. German: the small words
     // around "um" and the hours it tells. Portuguese: its small words, "I have",
     // "I want", and what most often follows "um" ("um dia", "um pouco").
@@ -154,8 +223,9 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
             .any(|w| w.starts_with(char::is_lowercase) && w.contains(found))
     };
     // Not with a capital: "La Strada" and "Del Valle" are names in any language.
+    // Croatian and Slovenian, which have č, š, ž, ć and đ, know the word as well.
     let other = nearby.iter().any(|w| OTHER.contains(&without_end_mark(w)))
-        || letter(|c| c.is_alphabetic() && !c.is_ascii() && !"äöüßãõçáâàéêíóôú".contains(c));
+        || letter(|c| c.is_alphabetic() && !c.is_ascii() && !"äöüßãõçáâàéêíóôúčšžćđ".contains(c));
     let previous = i.checked_sub(1).map(|p| words[p]);
     let next = words.get(i + 1).map_or("", |w| without_end_mark(w));
     // Without it, the number would be another one: "vinte e um", "sete, um, dois".
@@ -173,14 +243,40 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
         "noventa",
         "cento",
     ];
-    let before = |n: usize| i.checked_sub(n).map_or("", |p| without_end_mark(words[p]));
-    let counted = one_of(next, DIGITS)
-        || one_of(before(1), DIGITS)
-        || before(1) == "e" && one_of(before(2), TENS);
-    if counted && one_of(without_end_mark(words[i]), &["um"]) {
+    // "Um, um, dois" is 112: the words on both sides of all of them count.
+    let start = i - words[..i].iter().rev().take_while(is_um).count();
+    let end = i + words[i..].iter().take_while(is_um).count();
+    let before = |at: usize, n: usize| at.checked_sub(n).map_or("", |p| without_end_mark(words[p]));
+    let after = words.get(end).map_or("", |w| without_end_mark(w));
+    let counted = one_of(after, DIGITS)
+        || one_of(before(start, 1), DIGITS)
+        || before(start, 1) == "e" && one_of(before(start, 2), TENS);
+    if counted {
         return true;
     }
-    match words[i] {
+    let (behind, ahead) = (words[..i].join(" "), words[i + 1..].join(" "));
+    let may_be = |codes: &[&str]| languages.may_be(codes, &behind, &ahead);
+    let pause = |w: &str| !w.ends_with(char::is_alphanumeric);
+    // "Ich glaube um, um, wir gehen", but "wir ziehen um, um Geld zu sparen".
+    let twice = end - start > 1 && pause(words[end - 1]);
+    let alone = words.len() == 1;
+    if twice || (alone || pause(words[i])) && previous.is_none_or(pause) {
+        // Portuguese counts with it: "Quantos? Um, por favor." Three in a row are 111.
+        let one = alone && !languages.unknown()
+            || end - start > 2
+            || one_of(next, &["por", "obrigado", "obrigada"])
+            || one_of(before(start, 1), &["zero", "meia"])
+            || one_of(after, &["zero", "meia"]);
+        // "Dos três, um, a Maria, já pagou" has one between pauses, and only English
+        // hesitates with it. German has it there only in "um … zu".
+        let without_english = !languages.chosen("en") && may_be(&["pt", "hr", "sl", "cs", "sk"]);
+        let opens = previous.is_none_or(ends_sentence);
+        return without_english
+            || one && may_be(&["pt"])
+            || (opens || previous.is_some_and(|w| w.ends_with(',')))
+                && in_order_to(&words[i + 1..], opens);
+    }
+    let shown = match words[i] {
         "um" | "Um" => {
             next.starts_with(char::is_numeric)
                 || matches!(next, "die" | "den" | "elf" | "dos")
@@ -191,16 +287,28 @@ fn um_is_a_word(words: &[&str], i: usize) -> bool {
                         || letter(|c| "üßãõçáêíóú".contains(c))
                         // English or Romanian has these, so they count only right before it.
                         || previous.is_some_and(|w| one_of(w, &["com", "em", "tem", "foi", "cada"]))
-                            && before(2) != "dot")
+                            && before(i, 2) != "dot")
         }
         // "Ich ziehe um, weil…" is part of the verb. A pause has a comma on both sides.
-        "um," => {
-            !other
-                && (near(GERMAN) || near(PORTUGUESE))
-                && previous.is_some_and(|w| w.ends_with(char::is_alphanumeric))
-        }
-        _ => false,
-    }
+        _ => !other && (near(GERMAN) || near(PORTUGUESE)),
+    };
+    shown || !(languages.unknown() && other) && may_be(UM)
+}
+
+// "Ich rufe an, um, wie besprochen, den Termin zu klären": the verb with "zu"
+// ("klären", "anzurufen") is still to come in this sentence. If "um" opens it, more
+// comes after that verb and a comma, unlike in "Um, wir gehen zu den Kollegen".
+fn in_order_to(ahead: &[&str], opens: bool) -> bool {
+    let len = ahead.iter().take_while(|w| !ends_sentence(w)).count();
+    let sentence = &ahead[..ahead.len().min(len + 1)];
+    let verb = |w: &str| {
+        without_end_mark(w).ends_with('n')
+            && (!opens || w.ends_with(',') && w.starts_with(char::is_lowercase))
+    };
+    sentence
+        .iter()
+        .any(|w| w.find("zu").is_some_and(|at| at > 0) && verb(w))
+        || sentence.windows(2).any(|w| w[0] == "zu" && verb(w[1]))
 }
 
 fn without_end_mark(word: &str) -> &str {
@@ -377,6 +485,19 @@ pub(crate) fn quoted_literals(text: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn languages(codes: &[&str]) -> Languages {
+        Languages::new(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+    }
+
+    // Most tests here are about somebody who dictates in English.
+    fn cleanup(text: &str) -> String {
+        super::cleanup(text, &languages(&["en"]))
+    }
+
+    fn strip_fillers(text: &str) -> String {
+        super::strip_fillers(text, &languages(&["en"]))
+    }
 
     #[test]
     fn removes_standalone_fillers() {
@@ -710,5 +831,214 @@ mod tests {
     #[test]
     fn empty_whitespace_input() {
         assert_eq!(cleanup("   "), "");
+    }
+
+    #[test]
+    fn uh_huh_and_uh_oh_keep_their_meaning() {
+        for said in [
+            "Uh huh, sure.",
+            "Uh oh, that's bad.",
+            "She said uh huh.",
+            "Uh huh.",
+        ] {
+            assert_eq!(cleanup(said), said);
+        }
+        assert_eq!(cleanup("Uh, oh, I see."), "Oh, I see.");
+        assert_eq!(cleanup("uh open the file"), "Open the file.");
+    }
+
+    /// Everyday sentences with words that are a hesitation elsewhere.
+    #[rustfmt::skip]
+    const EVERYDAY: &[(&str, &[&str])] = &[
+        ("de", &[
+            "Er bat um Hilfe.",
+            "Familie in Not bittet um Spenden.",
+            "Frau Schmidt bittet um Rückruf.",
+            "Sie kämpft um ihren Job.",
+            "Der Umsatz stieg um siebzehn Prozent.",
+            "Könnten Sie den Termin um zwanzig Minuten verschieben?",
+            "Der Kunde hat um Verlängerung der Frist gebeten.",
+            "Wir ziehen um, um Geld zu sparen.",
+            "Drehen Sie sich um.",
+            "Es kommt darauf an an welchem Tag.",
+            "Ich rufe an, um, wie besprochen, den Termin zu klären.",
+            "Um, wie besprochen, den Termin zu klären, rufe ich Sie morgen an.",
+            "Danke. Um, falls nötig, die Unterlagen anzufordern, melde ich mich.",
+            "Treffen um drei.",
+            "Er weiß, dass er kommt.",
+        ]),
+        ("pt", &[
+            "Comprei um carro.",
+            "Cria um arquivo novo.",
+            "Recebi um email dela.",
+            "Use um martelo.",
+            "Um cliente ligou.",
+            "Qualquer um serve.",
+            "Às dez e um quarto.",
+            "Um, por favor.",
+            "Eles vivem em paz um com o outro.",
+        ]),
+        ("hr", &["Poglavlje I i II su gotova.", "Nije mi palo na um.", "Zdrav um u zdravom tijelu.", "Imaj na um da sutra ne radimo.", "Zamijeni poglavlje II i I u tekstu.", "Slovo a a zatim b."]),
+        ("sl", &["Zdrav um v zdravem telesu.", "Njegov um je bister.", "Um in srce sta pomembna.", "Točka a a ne b."]),
+        ("cs", &["A a B jsou hotové.", "Ten člověk má um.", "Její um obdivují všichni.", "Je to lidský um.", "Kapitola II i I jsou hotové.", "Varianta a a varianta b jsou stejné."]),
+        ("sk", &["Ľudský um nemá hranice.", "Jeho um obdivujú všetci.", "Má um aj talent.", "Bod a a bod b sú hotové."]),
+        ("da", &[
+            "Kommer I i morgen?",
+            "Er I i gang?",
+            "Hvornår er I i Aarhus?",
+            "Kan I i stedet sende den på mandag?",
+            "Hvilken by er det i I bor?",
+        ]),
+        ("da", &["Er du klar?", "Hvad er klokken?", "Mødet er flyttet til fredag."]),
+        ("nl", &["Er is nog koffie.", "Ik denk er morgen aan.", "Wat is er aan de hand?"]),
+        ("sv", &["Huset vi bor i i dag är rött.", "Jag ringer er i morgon.", "Tack för er hjälp.", "Hur mår ni och er familj?"]),
+        ("es", &["Eh, ¿quién llama?", "Ah, ya entiendo.", "No sé si él viene."]),
+        ("it", &["Eh già, hai ragione.", "Ah, ho capito.", "Mm, che buono."]),
+        ("fr", &["Tout ce qu'il y a a changé.", "Eh bien, on y va.", "Ah, je comprends.", "Hm, ce n'est pas sûr."]),
+        ("ro", &["Eh, nu contează.", "Ah, am înțeles.", "Hm, nu cred."]),
+        ("pl", &["Rozdział I i II są gotowe.", "A a B to dwie różne rzeczy.", "Klasa II i I jadą razem.", "Wariant a a potem wariant b.", "Hm, nie wiem."]),
+        ("hu", &["Ah, értem.", "Hm, nem tudom.", "Eh, mindegy."]),
+        ("fi", &["Ah, ymmärrän.", "Hm, en tiedä.", "He ovat jo täällä."]),
+        ("et", &["Ah, saan aru.", "Hm, ma ei tea.", "Need on minu omad."]),
+    ];
+
+    #[test]
+    fn everyday_sentences_of_every_offered_language_keep_their_words() {
+        for (language, sentences) in EVERYDAY {
+            // Without a list it can be any language.
+            for chosen in [&[*language][..], &["en", language], &[]] {
+                for said in *sentences {
+                    let typed = super::cleanup(said, &languages(chosen));
+                    assert_eq!(&typed, said, "{chosen:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn um_before_a_number_stays_also_beside_an_english_name() {
+        for chosen in [&["en"][..], &["de"], &["en", "de"], &["en", "pt"], &[]] {
+            for said in [
+                "Treffen um 14 Uhr.",
+                "Heute Game of Thrones um 21:15.",
+                "Umsatz steigt laut Bank of America um 5 Prozent.",
+                "The Last of Us merece um 10.",
+            ] {
+                assert_eq!(super::cleanup(said, &languages(chosen)), said, "{chosen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_romanian_letter_stays_and_a_stutter_goes() {
+        for chosen in [&["ro"][..], &["en", "ro"], &[]] {
+            for said in [
+                "Varianta a a fost aleasă.",
+                "Cred că scara a a rămas fără lumină.",
+                "Clasa a a câștigat meciul.",
+                // Some programs still write the old letter, with a cedilla.
+                "Opţiunea a a fost aleasă.",
+                "Etapa a a început.",
+            ] {
+                assert_eq!(super::cleanup(said, &languages(chosen)), said, "{chosen:?}");
+            }
+        }
+        for chosen in [&["ro"][..], &["en", "ro"]] {
+            let typed = super::cleanup("El a a spus că vine.", &languages(chosen));
+            assert_eq!(typed, "El a spus că vine.", "{chosen:?}");
+            let typed = super::cleanup("Create a a new branch today.", &languages(chosen));
+            assert_eq!(typed, "Create a new branch today.", "{chosen:?}");
+        }
+    }
+
+    #[test]
+    fn a_clear_um_goes_in_languages_that_have_the_word() {
+        for chosen in [&["de"][..], &["de", "en"], &["de", "pt", "en"], &[]] {
+            for (said, typed) in [
+                ("Um, ich weiß nicht.", "Ich weiß nicht."),
+                (
+                    "Um, wir gehen zu den Kollegen.",
+                    "Wir gehen zu den Kollegen.",
+                ),
+                ("Ich glaube, um, wir gehen.", "Ich glaube, wir gehen."),
+                ("Ich glaube um, um, wir gehen.", "Ich glaube wir gehen."),
+                ("Eu acho, um, que sim.", "Eu acho, que sim."),
+                ("Uh, das ist uh gut.", "Das ist gut."),
+            ] {
+                assert_eq!(
+                    super::cleanup(said, &languages(chosen)),
+                    typed,
+                    "{chosen:?}"
+                );
+            }
+        }
+        assert_eq!(cleanup("um"), "");
+        assert_eq!(super::cleanup("um", &languages(&[])), "");
+        assert_eq!(super::cleanup("um", &languages(&["de"])), "");
+    }
+
+    #[test]
+    fn um_between_pauses_stays_for_somebody_who_never_speaks_english() {
+        for (language, said) in [
+            ("pt", "Quantos bilhetes? Um, talvez dois."),
+            ("pt", "Dos três clientes, um, a Maria, já pagou."),
+            ("pt", "A porta é a um, um."),
+            ("sl", "Um, srce in roke."),
+        ] {
+            let typed = super::cleanup(said, &languages(&[language]));
+            assert_eq!(typed, said);
+        }
+    }
+
+    #[test]
+    fn a_portuguese_number_keeps_every_one() {
+        for chosen in [&["pt"][..], &["en", "pt"], &[]] {
+            for said in [
+                "Ligue para o um, um, dois.",
+                "O código é um, um, dois, zero.",
+                "O código é zero, um, um.",
+                "O PIN é três, um, um, um.",
+                "O PIN é um um um um.",
+                "O PIN é um, um, um, um.",
+                "Meia, um, um, sete.",
+            ] {
+                let typed = super::cleanup(said, &languages(chosen));
+                assert_eq!(typed, said, "{chosen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_romanian_um_goes_with_or_without_a_list() {
+        for chosen in [&["ro"][..], &["en", "ro"], &[]] {
+            assert_eq!(
+                super::cleanup(
+                    "bună dimineața um vreau să trimit raportul mâine dimineață la echipă",
+                    &languages(chosen)
+                ),
+                "Bună dimineața vreau să trimit raportul mâine dimineață la echipă."
+            );
+        }
+    }
+
+    #[test]
+    fn english_fillers_still_go_whatever_else_the_person_speaks() {
+        for chosen in [&["en"][..], &["en", "de", "pt"], &["ro"], &[]] {
+            for (said, typed) in [
+                ("I think um we should go.", "I think we should go."),
+                ("Can you um send it?", "Can you send it?"),
+                ("Um what's the plan?", "What's the plan?"),
+                ("Um, so the the test runs.", "So the test runs."),
+                ("I I think a a test is enough.", "I think a test is enough."),
+                ("Open the, uh, second file.", "Open the second file."),
+                ("We should, erm, wait.", "We should wait."),
+            ] {
+                assert_eq!(
+                    super::cleanup(said, &languages(chosen)),
+                    typed,
+                    "{chosen:?}"
+                );
+            }
+        }
     }
 }

@@ -13,12 +13,13 @@ export function merge(items: ChatItem[], more: ChatItem[]): ChatItem[] {
 /** One question and what came of it. */
 export interface Turn {
   you: You | null;
-  /** Steps, and what the agent said on the way. It folds up to one line. */
-  work: (Step | Answer)[];
+  /** Steps, what the agent said on the way, and notes from before it went on. It folds up to one line. */
+  work: (Step | Answer | Note)[];
   /** Its last words. They stand out as soon as they begin, so nothing moves when it is done. */
   answer: Answer | null;
   /** What it does right now, after its last words. */
   now: Step[];
+  /** What Keebye says about how it stands now. */
   notes: Note[];
   over: boolean;
 }
@@ -29,17 +30,25 @@ export function turns(items: ChatItem[], working: boolean): Turn[] {
   for (const item of items) {
     if (item.kind === "you" || !all.length) all.push({ you: item.kind === "you" ? item : null, work: [], answer: null, now: [], notes: [], over: true });
     const turn = all[all.length - 1];
-    // What comes again word for word stands only in its last place.
-    if (item.kind === "note") turn.notes = [...turn.notes.filter(one => one.action || one.text !== item.text), item];
-    else if (item.kind === "step") turn.now.push(item);
-    else if (item.kind === "agent") {
-      turn.work.push(...(turn.answer ? [turn.answer] : []), ...turn.now);
-      Object.assign(turn, { answer: item, now: [] });
+    if (item.kind === "note") {
+      // What comes again word for word stands only in its last place.
+      const stays = (one: ChatItem) => one.kind !== "note" || !!one.action || one.text !== item.text;
+      turn.notes = [...turn.notes.filter(stays), item];
+      turn.work = turn.work.filter(stays);
+    } else if (item.kind !== "you") {
+      // It went on after them, so what they say is past.
+      if (turn.notes.length) turn.work.push(...turn.now.splice(0), ...turn.notes.splice(0));
+      if (item.kind === "step") turn.now.push(item);
+      else {
+        turn.work.push(...(turn.answer ? [turn.answer] : []), ...turn.now);
+        Object.assign(turn, { answer: item, now: [] });
+      }
     }
   }
   if (working && all.length) all[all.length - 1].over = false;
   // "Thinking" makes room for what comes next. At the end nothing came.
   for (const turn of all) if (turn.over) turn.work.push(...turn.now.splice(0).filter(step => step.icon !== "think" || step.state !== "running"));
+  for (const turn of all) turn.work.sort((a, b) => a.seq - b.seq);
   return all;
 }
 
@@ -53,10 +62,14 @@ function lasted(ms: number): string {
   return count(Math.floor(minutes / 60), "hour") + (rest > 4 ? " " + count(rest, "minute") : "");
 }
 
+/** It stopped and went on later. Nothing says how long it stood still, so the question does not tell when the work began. */
+export const interrupted = ({ work }: Turn): boolean => work.some(one => one.kind === "note");
+
 /** "Worked for 40 seconds, 6 steps", or "" when there is nothing to fold up. */
-export function worked({ you, work, answer, over }: Turn): string {
+export function worked(turn: Turn): string {
+  const { you, work, answer, over } = turn;
   if (!work.length) return "";
-  const steps = work.filter(one => one.kind === "step").length, took = over && you && answer ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
+  const steps = work.filter(one => one.kind === "step").length, took = over && you && answer && !interrupted(turn) ? Date.parse(answer.at) - Date.parse(you.at) : NaN;
   return [took >= 0 ? "Worked for " + lasted(took) : "", steps ? count(steps, "step") : ""].filter(Boolean).join(", ") || "On the way";
 }
 

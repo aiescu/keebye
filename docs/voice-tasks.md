@@ -89,6 +89,8 @@ For a test suite, Keebye looks for a successful exit and a positive test count o
 | Claude Code | Restricted file tools. It can inspect files and, when allowed, edit them. It cannot run shell tests in this mode. |
 | Codex | The CLI runs with read-only or workspace-write sandboxing. The agent can run available checks within that sandbox. |
 
+Codex does not load your `config.toml` for a task, nor the `.rules` files of yours and of the project. These could let a command run outside the sandbox. A model or a provider that you chose in `config.toml` is not used either.
+
 An agent's completion message is not proof of a passing test. Check the activity for actual command results and review the diff before you use it. If the agent needs a decision, cannot continue, or lacks a session to resume, review what it reports. A desktop chat draft does not start a persistent background run.
 
 ## Privacy and troubleshooting

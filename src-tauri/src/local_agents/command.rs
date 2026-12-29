@@ -84,6 +84,22 @@ pub(super) fn isolate_git(git: &mut Command) {
         .args(["-c", "core.hooksPath=/dev/null"]);
 }
 
+/// What Codex is started with wherever nobody watches it, in chats and tasks.
+/// The person's own settings are for a Codex that they watch: these can let a
+/// command run outside the sandbox, and name servers that act on other accounts.
+pub(crate) const CODEX_LIMITS: [&str; 10] = [
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--disable",
+    "apps",
+    "--config",
+    "approval_policy=\"never\"",
+    "--config",
+    "sandbox_workspace_write.network_access=false",
+    "--config",
+    "sandbox_workspace_write.writable_roots=[]",
+];
+
 pub(super) fn command_for(run: &Run, binary: &Binary) -> Result<Command, String> {
     let mut cmd = binary.command();
     clear_git_env(&mut cmd);
@@ -123,15 +139,7 @@ pub(super) fn command_for(run: &Run, binary: &Binary) -> Result<Command, String>
             }
         }
         Agent::Codex => {
-            cmd.args([
-                "exec",
-                "--json",
-                "--config",
-                "approval_policy=\"never\"",
-                "--config",
-                "sandbox_workspace_write.network_access=false",
-                "--config",
-                "sandbox_workspace_write.writable_roots=[]",
+            cmd.args(["exec", "--json"]).args(CODEX_LIMITS).args([
                 "--sandbox",
                 if edit { "workspace-write" } else { "read-only" },
             ]);
@@ -328,6 +336,24 @@ mod tests {
             &"a".repeat(129),
         ] {
             assert!(!session_id(bad));
+        }
+    }
+
+    #[test]
+    fn a_codex_task_keeps_its_limits_whatever_the_person_allows_codex_elsewhere() {
+        let id = "019fe8f3-e859-7f6d-90fd-b72a079d5050";
+        for level in ["read", "edit"] {
+            for session in [None, Some(id.to_owned())] {
+                let mut run = test_run();
+                (run.agent, run.autonomy) = (Agent::Codex, level.into());
+                run.session = session;
+                let command = command_for(&run, &Binary::native("fixture".into())).unwrap();
+                let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+                for option in ["--ignore-user-config", "--ignore-rules"] {
+                    assert!(args.contains(&option), "{option} not in {args:?}");
+                }
+                assert!(args.windows(2).any(|two| two == ["--disable", "apps"]));
+            }
         }
     }
 

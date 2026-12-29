@@ -181,10 +181,7 @@ pub fn run() {
             handle.state::<app_state::AppState>().prepare_model();
             handle.state::<app_state::AppState>().prepare_cleanup(false);
             if !cfg!(debug_assertions) && !settings::PREVIEW {
-                let updater_handle = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = updater::check_for_updates(updater_handle).await;
-                });
+                tauri::async_runtime::spawn(updater::keep_looking(handle.clone()));
             }
             Ok(())
         })
@@ -205,6 +202,7 @@ pub fn run() {
             app_state::start_llm_download,
             app_state::llm_model_status,
             updater::update_status,
+            updater::update_asked,
             updater::check_for_updates,
             updater::install_update,
             app_state::get_settings,
@@ -247,6 +245,7 @@ pub fn run() {
             invite::invite_open,
             model_progress::model_download_status,
             mcp_stdio::agent_tool_path,
+            overlay::pill_rises,
             ask::ask_pending,
             ask::question_pending,
             ask::ask_visibility,

@@ -135,6 +135,27 @@ test("the time of the work counts while it lasts", () => {
   expect($(".took")).toBeNull();
 });
 
+test("after a pause the clock begins anew when the work does, and where nobody saw that it does not run", () => {
+  vi.useFakeTimers({ now: START + 5 * 3_600_000 });
+  const stopped = [you(1), note(2, "Claude Code is signed out.", "retry")], goesOn = [you(1), note(2, "Claude Code is signed out.", null), step(3, "Read a", "running")];
+  thread.draw(chat(stopped, { state: "needs" }), "Kee");
+  thread.draw(chat(goesOn, { state: "working" }), "Kee");
+  vi.advanceTimersByTime(65_000);
+  thread.draw(chat(goesOn, { state: "working" }), "Kee");
+  thread.tick(Date.now());
+  expect($(".took").textContent).toBe("1:05");
+  // The page was opened in the middle of it.
+  thread.draw(null, "Kee");
+  thread.draw(chat(goesOn, { state: "working" }), "Kee");
+  thread.tick(Date.now() + 65_000);
+  expect($(".took").textContent).toBe("");
+  // The next question has a time of its own.
+  thread.draw(chat([...goesOn, says(4, "It is the picture."), { ...you(5), at: new Date(Date.now()).toISOString() } as ChatItem, step(6, "Thinking", "running")], { state: "working" }), "Kee");
+  thread.tick(Date.now() + 65_000);
+  expect($(".now .took").textContent).toBe("1:05");
+  vi.useRealTimers();
+});
+
 test("another chat takes the place of this one", () => {
   thread.draw(chat([you(1), says(2, "One")]), "Kee");
   thread.draw(chat([you(1, "Other"), says(2, "Two")], { id: "c-2" }), "Nova");

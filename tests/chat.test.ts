@@ -272,6 +272,26 @@ test("What needs me? is answered at once by the page, from what goes on, and no 
   expect($("#chat-title").textContent).toBe("The summer menu");
 });
 
+test("a line of What needs me? keeps the keyboard while other things go on, and gives it back when it goes", async () => {
+  const one = app.kee.add([{ kind: "you", text: "One" }], { title: "One", state: "working", line: "Reading" });
+  const two = app.kee.add([{ kind: "you", text: "Two" }], { title: "Two", state: "working", line: "Reading" });
+  await start();
+  await say("What needs me?");
+  const line = all("#kee-report button").find(button => button.textContent!.startsWith("Two"))!;
+  line.focus();
+  app.kee.does(one.id, [], { state: "needs", line: "Which page?" });
+  await settle();
+  expect(all("#kee-report .report-line").map(one => one.textContent)).toEqual(["One needs you: Which page?", "Two is still working: Reading"]);
+  expect(document.activeElement).toBe(line);
+  app.kee.does(two.id, [], { state: "needs", line: "Which color?" });
+  await settle();
+  expect(document.activeElement).toBe(line);
+  expect(line.textContent).toBe("Two needs you: Which color?");
+  app.kee.does(two.id, [], { state: "resting", line: "" });
+  await settle();
+  expect(document.activeElement).toBe(named("What needs me?"));
+});
+
 test("an example about earlier changes needs a folder that keeps them", async () => {
   app.kee.folders = [{ id: "/Users/ada/recipes", name: "recipes", detail: "/Users/ada/recipes", git: false }];
   await start();
@@ -393,7 +413,7 @@ test("Check again shows that it looks, and says when nothing has changed", async
     expect([again.disabled, still.textContent]).toEqual([true, ""]);
     answer();
     await settle(50);
-    expect([again.disabled, still.textContent, document.activeElement]).toEqual([false, "Still no Claude Code or Codex on this computer.", again]);
+    expect([again.disabled, still.textContent, document.activeElement]).toEqual([false, "Keebye still cannot find Claude Code or Codex.", again]);
   }
   expect(heard.filter(Boolean)).toHaveLength(2);
   app.kee.setup.found = ["codex"];
@@ -847,6 +867,34 @@ test("whoever goes to another chat while a message is on its way stays there", a
   expect(all(".run[data-kind=chat] .run-name").map(one => one.textContent)).toEqual(["Something new", "One"]);
 });
 
+test("words that come into the field while a message is on its way are kept for the next one", async () => {
+  await start();
+  const ready = async () => { app.kee.does(app.kee.chats[0].id, [], { state: "ready" }); await settle(); };
+  let arrive = slowly();
+  await say(" Why is the page slow?");
+  // Somebody speaks on, so the words come after the ones that are being sent.
+  await type("#kee-input", " Why is the page slow? And the other page? ");
+  await arrive();
+  expect([all(".said").map(one => one.textContent), field().value]).toEqual([["Why is the page slow?"], "And the other page? "]);
+  await ready();
+  arrive = slowly();
+  await say("And the other page?");
+  // Another word that only begins the same.
+  await type("#kee-input", "And the other page?! ");
+  await arrive();
+  expect(field().value).toBe("And the other page?! ");
+  // Also when they have gone to another chat with it.
+  await ready();
+  arrive = slowly();
+  await say("Look at the pictures");
+  await type("#kee-input", "Look at the pictures\nand the fonts");
+  await click("#chat-new");
+  await arrive();
+  expect(field().value).toBe("");
+  await click(".run[data-kind=chat]");
+  expect(field().value).toBe("and the fonts");
+});
+
 test("a message that is answered after another person signed in shows nothing", async () => {
   await start();
   let arrive!: (chat: unknown) => void;
@@ -879,6 +927,85 @@ test("the view stays at the end only while the person is there", async () => {
   expect(document.activeElement).toBe(field());
 });
 
+/** The chat of a small window, as high as `sizes` says. */
+function sized(sizes: { height: number }): HTMLElement {
+  const scroll = $("#chat-scroll");
+  Object.defineProperties(scroll, { scrollHeight: { configurable: true, get: () => sizes.height }, clientHeight: { configurable: true, value: 400 } });
+  return scroll;
+}
+const scrollTo = (scroll: HTMLElement, top: number) => { scroll.scrollTop = top; scroll.dispatchEvent(new Event("scroll")); };
+
+test("whoever goes back a line or two stays there while the answer grows, and follows it again at the end", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
+  const grow = (text: string) => { sizes.height += 20; app.kee.does(chat.id, [{ seq: 2, kind: "agent", text, done: false }]); return settle(); };
+  scrollTo(scroll, 600);
+  await grow("It");
+  // The browser stops at the end of the page.
+  scrollTo(scroll, sizes.height - 400);
+  // One press of the arrow key goes back 40 pixels.
+  scrollTo(scroll, 580);
+  expect($("#chat-newest").hidden).toBe(false);
+  await grow("It is");
+  await settle(3000);
+  expect(scroll.scrollTop).toBe(580);
+  // New words can also come before the page hears that somebody went back.
+  scroll.scrollTop = 570;
+  await grow("It is the");
+  expect(scroll.scrollTop).toBe(570);
+  // Going down, the end does not have to be met exactly.
+  scrollTo(scroll, 640);
+  expect($("#chat-newest").hidden).toBe(true);
+  await grow("It is the picture");
+  expect(scroll.scrollTop).toBe(sizes.height);
+});
+
+test("the chat stays at its end while somebody writes a message of several lines", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes), card = $(".kee-field");
+  scrollTo(scroll, 600);
+  // Safari moves the chat as soon as the card leaves it more room, even if that is only to measure the text.
+  Object.defineProperty(card, "offsetHeight", { value: 96 });
+  Object.defineProperty(field(), "scrollHeight", { get: () => { if (card.style.minHeight !== "96px") scroll.scrollTop = 576; return 72; } });
+  await type("#kee-input", "And then\nlook at the tests");
+  expect([field().style.height, card.style.minHeight]).toEqual(["72px", ""]);
+  sizes.height += 20;
+  app.kee.does(chat.id, [{ seq: 2, kind: "agent", text: "It is the picture", done: false }]);
+  await settle();
+  expect([scroll.scrollTop, $("#chat-newest").hidden]).toEqual([sizes.height, true]);
+});
+
+test("the steps of the last answer stay in view when somebody opens them", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
+  app.kee.does(chat.id, [{ seq: 2, kind: "step", icon: "read", text: "Read home.css", detail: null, state: "done" }, { seq: 3, kind: "agent", text: "It is the picture.", done: true }], { state: "ready" });
+  await settle(3000);
+  scrollTo(scroll, 600);
+  // The steps come under the line that was pressed, so the page gets longer below it.
+  $(".work summary").click();
+  sizes.height = 1700;
+  $(".work").dispatchEvent(new Event("toggle"));
+  await settle(3000);
+  expect($<HTMLDetailsElement>(".work").open).toBe(true);
+  expect(scroll.scrollTop).toBe(600);
+  expect($("#chat-newest").hidden).toBe(false);
+  // Closed again, the end is where it was.
+  $(".work summary").click();
+  sizes.height = 1000;
+  $(".work").dispatchEvent(new Event("toggle"));
+  expect($("#chat-newest").hidden).toBe(true);
+});
+
+test("words that somebody marks stay in view while the answer grows", async () => {
+  const chat = await working(), sizes = { height: 1000 }, scroll = sized(sizes);
+  const grow = (text: string) => { sizes.height += 20; app.kee.does(chat.id, [{ seq: 2, kind: "agent", text, done: false }]); return settle(); };
+  await grow("One.");
+  scrollTo(scroll, 620);
+  getSelection()!.selectAllChildren($(".answer p"));
+  await grow("One.\n\nTwo.");
+  expect([scroll.scrollTop, String(getSelection()), $("#chat-newest").hidden]).toEqual([620, "One.", false]);
+  // Newest leads to the end again, also with the words still marked.
+  await click("#chat-newest");
+  expect(scroll.scrollTop).toBe(sizes.height);
+});
+
 test("at the limit the chat goes on after the reset only when somebody says so, or with the other agent at once", async () => {
   const chat = await working();
   app.kee.limit(chat.id);
@@ -909,6 +1036,20 @@ test("the wait for a limit is read aloud when it is turned on and off, and the k
   expect(heard).toEqual(["Claude Code reached its usage limit. Kee goes on at 12:01.", "Claude Code reached its usage limit. It resets at 12:00."]);
   // A key that is held down turns it only once.
   expect(await press("Enter", { repeat: true })).toBe(true);
+});
+
+test("a problem that has been solved does not stand under the answer that came after it", async () => {
+  const chat = await working();
+  app.kee.does(chat.id, [{ seq: 2, kind: "note", tone: "problem", text: "Claude Code is signed out on this computer.", action: "signIn" }, { kind: "note", tone: "info", text: "When you have signed in, try again.", action: "retry" }], { state: "needs" });
+  await settle();
+  expect(all(".notes .note")).toHaveLength(2);
+  await click(named("Try again"));
+  expect(all(".notes .note")).toEqual([]);
+  app.kee.does(chat.id, [{ kind: "agent", text: "It is the picture.", done: true }], { state: "ready" });
+  await settle();
+  expect([$(".answer").textContent, all(".notes .note").length]).toEqual(["It is the picture.", 0]);
+  // Whoever wants to know what happened finds it with the work.
+  expect(all(".work .aside").map(one => one.textContent)).toEqual(["Claude Code is signed out on this computer.", "When you have signed in, try again."]);
 });
 
 test("a button that has done its work gives the keyboard to the field", async () => {
@@ -995,6 +1136,19 @@ test("deleting a chat asks first, and then the first page is there", async () =>
   expect(calls("agent_delete")).toEqual([{ id: "c-1" }]);
   expect(view()).toBe("start");
   expect(all(".run")).toEqual([]);
+});
+
+test("without Pro the keyboard goes to See plans after a chat was deleted", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "One" });
+  app.kee.setup.blocked = { why: "pro", text: "Kee is part of Keebye Pro." };
+  await start();
+  await click(".run[data-kind=chat]");
+  await click("#chat-more");
+  await click(all(".menu-item").find(one => one.textContent === "Delete chat")!);
+  $<HTMLFormElement>("#chat-delete-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle(50);
+  expect(calls("agent_delete")).toHaveLength(1);
+  expect([view(), document.activeElement]).toEqual(["blocked", named("See plans")]);
 });
 
 test("Kee takes another name, notes and another agent, and stays open when that fails", async () => {
@@ -1085,6 +1239,47 @@ test("the list leads from a chat to a terminal and back, and a new chat has a ke
   await press("1", { metaKey: true, code: "Digit1" });
   expect([view(), $(".run[aria-current]").dataset.run]).toEqual(["panes", "terminal:" + pane.id]);
   expect(document.activeElement).toBe(made[0].area);
+});
+
+test("where the list is only marks, a button opens all of it with the keyboard on a chat", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "From last week" });
+  await start([800, 560]);
+  document.head.innerHTML = '<style>.runs:not([data-open]) .run[data-state="resting"] { display: none; }</style>';
+  // It stays like this until the next drawing, which finds nothing for Tab.
+  await settle(1500);
+  expect(all(".run").map(row => row.tabIndex)).toEqual([-1]);
+  await click("#list-open");
+  expect(document.activeElement).toBe($(".run"));
+});
+
+test("the list over a small page is gone as soon as somebody goes on without it", async () => {
+  app.kee.add([{ kind: "you", text: "Hello" }], { title: "One" });
+  app.add();
+  await start([600, 560]);
+  const open = () => $("#runs").hasAttribute("data-open");
+  await click("#list-open");
+  expect(open()).toBe(true);
+  await press("n", { metaKey: true, code: "KeyN" });
+  expect([view(), document.activeElement, open()]).toEqual(["start", field(), false]);
+  await click("#list-open");
+  await press("1", { metaKey: true, code: "Digit1" });
+  expect([view(), document.activeElement, open()]).toEqual(["panes", made[0].area, false]);
+  await click("#list-open");
+  // Tab leads out of it, but its own button closes it only when it is pressed.
+  $("#list-open").focus();
+  expect(open()).toBe(true);
+  $(".run").focus();
+  $("#new-open").focus();
+  expect(open()).toBe(false);
+  // A press with the mouse on a row takes the keyboard off the list first, in Safari's engine.
+  await click("#list-open");
+  (document.activeElement as HTMLElement).blur();
+  await click(".run[data-run^=terminal]");
+  expect([view(), open()]).toEqual(["panes", false]);
+  // Another window in front is not another place on the page.
+  await click("#list-open");
+  $(".run").dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+  expect(open()).toBe(true);
 });
 
 test("the window opens again on what was in front", async () => {

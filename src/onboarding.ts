@@ -19,7 +19,7 @@ import { afterPress } from "./press";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { chordFromEvent, formatHotkey, isWindows } from "./custom-hotkey";
+import { chordFromEvent, formatHotkey, globeHint, isWindows } from "./custom-hotkey";
 import { hotkeyActive, hotkeyId, type HotkeyStatus } from "./hotkey-status";
 import {
   LANGUAGES, MODIFIER_CODES, PRESETS,
@@ -417,7 +417,8 @@ const MIC_STATES: Record<string, string> = {
   connecting: "Opening the microphone…",
   listening: "Say something, for example good morning.",
   heard: "Keebye hears you.",
-  quiet: "Your voice arrives very quietly. Come closer or raise the input level.",
+  // The microphone works and no voice stood out: nobody has spoken yet, or it was too soft.
+  quiet: "No voice heard yet. Say something. If you did, come closer or raise the input level.",
   silent: "No sound arrives. The microphone may be muted, or another one is selected.",
   none: "No microphone is connected. Connect one or choose one in the sound settings.",
 };
@@ -432,7 +433,7 @@ function renderMicrophone(): void {
     : `macOS keeps the microphone closed. Turn on ${permissionApp} under Privacy & Security, Microphone. If macOS wants to reopen Keebye, let it. You come back to this page.`);
   if (!isWindows()) write($("perm-mic-btn"), micAsked ? "Open System Settings" : "Allow microphone");
   $("mic-sound").hidden = !micOk || !micFault();
-  $("perm-mic-ok").hidden = !micOk || micFault();
+  $("perm-mic-ok").hidden = !micOk || (micFault() && reading?.state !== "quiet");
   write($("perm-mic-ok"), reading?.state === "heard" ? "Works" : isWindows() && !reading ? "On first use" : "Allowed");
 }
 
@@ -876,6 +877,8 @@ function renderShortcut(): void {
     if (!hotkeySaving) radio.checked = radio.value === mode;
   });
   $("hk-altgr").hidden = !isWindows() || settings.hotkey !== "RightOption";
+  write($("hk-globe"), globeHint);
+  $("hk-globe").hidden = isWindows() || settings.hotkey !== "Fn";
   $("hk-capture").setAttribute("aria-pressed", String(settings.hotkey === "Custom"));
   if (STEPS[step] === "shortcut") {
     backBtn.disabled = hotkeySaving > 0;
@@ -1128,6 +1131,9 @@ function wireTry(): void {
   const another = $<HTMLButtonElement>("try-another");
   const status = $("try-cheer");
   const labels = { recording: "Listening…", transcribing: "Transcribing…", injecting: "Inserting text…" };
+  // How long the next event may take before it counts as lost. A recording ends by itself after five
+  // minutes, and the first transcription may have to load the model. Esc gives the controls back at once.
+  const patience = { recording: 310_000, transcribing: 60_000, injecting: 60_000 };
   let phase: keyof typeof labels | undefined;
   let received = false;
   let leaving = false;
@@ -1170,7 +1176,7 @@ function wireTry(): void {
     else if (state !== "transcribing" && state !== "injecting") { release(state === "idle"); return; }
     phase = state;
     clearTimeout(timer);
-    timer = window.setTimeout(() => release(), 5000);
+    timer = window.setTimeout(() => release(), patience[phase]);
     another.disabled = backBtn.disabled = true;
     practicePanel.classList.remove("is-celebrating");
     status.dataset.waiting = "true";

@@ -2,7 +2,7 @@
 
 import { deliberateReturn, preventHeldActivation } from "./activation";
 import { calls } from "./terminal-calls";
-import { el, make, showDialog, wireDialog, write } from "./terminal-dom";
+import { el, keys, make, showDialog, wireDialog, write } from "./terminal-dom";
 import { agentIcon, type Pane } from "./terminal-pane";
 import { AGENTS, placeName, refusal } from "./terminal-state";
 import { isWindows } from "./platform";
@@ -24,6 +24,12 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
   const ticked = (pane: Pane) => !refusal(pane.terminal!) && (chosen.get(pane.terminal!.id) ?? !needsPerson(pane));
   const meant = () => agents().filter(ticked).map(pane => pane.terminal!.id);
 
+  /** The other agents of one kind in the same folder. */
+  const alike = (pane: Pane) => agents().filter(one => one !== pane && one.agent === pane.agent && placeName(one.terminal!) === placeName(pane.terminal!));
+  /** The title that its pane has as well. Where that does not tell it from the others, also the key that leads to it, in front of what a long title cuts off. */
+  const which = (pane: Pane): string =>
+    [alike(pane).some(one => !pane.work || one.work === pane.work) ? keys(String(panes().indexOf(pane) + 1)) : "", pane.work].filter(Boolean).join(", ");
+
   /** Rows stay in place while the agents work, so a tick never moves under the pointer. */
   function refresh(): void {
     if (!dialog.open) return;
@@ -37,7 +43,7 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       tick.checked = ticked(pane);
       write(row.querySelector("small")!, pane.word);
       write(row.querySelector("strong")!, placeName(terminal));
-      write(row.querySelector("strong + span")!, AGENTS[terminal.agent]);
+      write(row.querySelector("strong + span")!, [AGENTS[terminal.agent], which(pane)].filter(Boolean).join(", "));
     }
     for (const row of rows.values()) row.remove();
     const n = meant().length;
@@ -66,7 +72,8 @@ export function wireSendSheet(panes: () => Pane[], done: (message: string) => vo
       const why = refusal(terminal) ? "it has ended" : needsPerson(pane) ? "it needs you first"
         : terminal.draft ? "another prompt is still on its way" : pane.status === "waiting" ? "it waits for a limit"
         : "its input line is not free";
-      return `${AGENTS[terminal.agent]} in ${placeName(terminal)} was skipped: ${why}.`;
+      const one = alike(pane).length ? ` (${which(pane)})` : "";
+      return `${AGENTS[terminal.agent]} in ${placeName(terminal)}${one} was skipped: ${why}.`;
     }).join(" ");
   }
 

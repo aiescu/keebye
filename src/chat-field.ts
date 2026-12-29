@@ -29,8 +29,8 @@ export interface FieldOwner {
 export interface Field {
   /** `chat` null: the next message begins one. `blocked`: the open chat can only be read. */
   draw(chat: ChatRow | null, name: string, works: Works | null, blocked: Blocked | null): void;
-  /** What stands there now. `project` is the id of a listed folder. */
-  read(): { text: string; project: string | null; access: ChatRow["access"] };
+  /** What stands there now, and as it was `typed`, with the spaces around it. `project` is the id of a listed folder. */
+  read(): { text: string; typed: string; project: string | null; access: ChatRow["access"] };
   set(text: string): void;
   /** Until the app has answered, nothing can be sent twice. */
   wait(on: boolean): void;
@@ -53,10 +53,17 @@ export function wireField(owner: FieldOwner): Field {
 
   const chosen = (): Project | undefined => owner.folders().find(one => one.id === folder.value);
 
-  /** As high as its text, up to the most that the style sheet allows. */
+  /**
+   * As high as its text, up to the most that the style sheet allows. The card
+   * keeps its height meanwhile. Safari would move the chat above it otherwise,
+   * and that looks as if somebody had gone back to read.
+   */
   function grow(): void {
+    const card = input.parentElement!;
+    card.style.minHeight = card.offsetHeight + "px";
     input.style.height = "auto";
     input.style.height = input.scrollHeight ? input.scrollHeight + "px" : "";
+    card.style.minHeight = "";
   }
 
   function edited(): void {
@@ -165,7 +172,7 @@ export function wireField(owner: FieldOwner): Field {
       if ([input, send, stop].some(one => one === at && one.hidden)) focus();
       send.disabled = waits || !input.value.trim();
     },
-    read: () => ({ text: input.value.trim(), project: folder.value || null, access: access.value as ChatRow["access"] }),
+    read: () => ({ text: input.value.trim(), typed: input.value, project: folder.value || null, access: access.value as ChatRow["access"] }),
     set(text) { input.value = text; edited(); },
     wait(on) { waits = on; send.disabled = on || !input.value.trim(); },
     problem(text) { write(el("kee-problem"), text); },

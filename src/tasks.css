@@ -13,7 +13,9 @@
 .task-row-meta { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 4px 0 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .review-state { margin: 4px 0 0; color: var(--accent); font-size: 12.5px; }
 .review-state:is([data-state="checks_failed"], [data-state="unverified"], [data-state="unfinished"], [data-state="skipped"]) { color: var(--amber); }
-.task-row-summary { margin: 16px 0 0; color: var(--ink); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-row-summary { margin: 16px 0 0; color: var(--ink); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+/* Smaller than the title of the task above it. */
+.task-row-summary.answer :is(h4, h5) { font-size: 15px; }
 /* A long message scrolls inside its pane. A question opens at its end, where it asks. */
 .task-row-long { max-height: 46vh; overflow: auto; }
 .task-row-question .task-row-long { display: flex; flex-direction: column-reverse; }

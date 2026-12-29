@@ -10,17 +10,17 @@ use std::time::{Duration, Instant};
 
 use keebye_core::account::PRO_PAUSED;
 use keebye_core::agent::Access;
-use keebye_core::chat::record::{Folder, Row};
+use keebye_core::chat::record::{Folder, Head, Row};
 use keebye_core::chat::standing::{Cut, State};
 use keebye_core::chat::turn::Moment;
-use keebye_core::chat::{Action, Item, Tone, Works};
+use keebye_core::chat::{Action, Item, Tone, Works, MOST_ITEMS};
 use keebye_core::owner::Account;
 use keebye_core::run_state::{RunState, Why};
 
 use super::desk::{Around, Desk, Message, Place, Told, NOT_KEPT, NOT_SAVED, SIGNED_OUT};
 use super::{News, CHAT, CHATS, NEED_PRO};
 use crate::db::tests::{meddle, mem_db};
-use crate::db::Db;
+use crate::db::{Db, MOST_CHATS};
 use crate::local_agents::{Permit, Program};
 
 /// When a limit of the stand-in resets.
@@ -307,6 +307,28 @@ fn buttons(desk: &Desk, id: &str) -> Vec<Action> {
     items(desk, id).into_iter().filter_map(button).collect()
 }
 
+/// A chat from an earlier start of Keebye.
+fn kept(id: &str, state: State, at: i64) -> Head {
+    Head {
+        row: Row {
+            id: id.into(),
+            title: id.into(),
+            project: None,
+            works: Works::Claude,
+            access: Access::Read,
+            state,
+            line: String::new(),
+            updated_at: super::iso(at),
+            keep_going: false,
+            retry_at: None,
+            seen: true,
+            change: 0,
+        },
+        session: None,
+        told: None,
+    }
+}
+
 fn again(id: &str, stage: &Stage, text: &str) -> Message {
     Message {
         id: Some(id.into()),
@@ -347,6 +369,7 @@ fn a_message_gets_its_answer_and_the_next_one_goes_on_from_there() {
             .read("resume-args")
             .contains("019fe8f3-e859-7f6d-90fd-b72a079d5050"));
         assert_eq!(words(&desk, &id).len(), 4);
+        until("is saved", || Arc::strong_count(&desk) == 1);
         // All of it is still there after a restart.
         let later = stage.desk();
         assert_eq!(words(&later, &id).len(), 4);
@@ -389,6 +412,12 @@ fn a_conversation_that_its_program_lost_goes_on_from_the_chat() {
     let told = stage.read("start-stdin");
     assert!(told.contains("My dog is Bo") && told.contains("Who is my dog?"));
     assert_eq!(stage.read("visits").lines().count(), 2);
+    // It never stopped, so nothing stands there as if it had.
+    let all = items(&desk, &id);
+    assert!(!all.iter().any(|item| matches!(item, Item::Note { .. })));
+    let said =
+        |item: &&Item| matches!(item, Item::Step { text, .. } if text == "Read this chat again");
+    assert_eq!(all.iter().filter(said).count(), 1);
 }
 
 #[test]
@@ -478,6 +507,63 @@ fn keep_going_from_the_first_message_needs_nobody_at_the_limit() {
     stage.time_passes();
     until("goes on", || row(&desk, &id).state == State::Ready);
     assert_eq!(stage.read("visits").lines().count(), 2);
+}
+
+#[test]
+fn long_work_goes_on_after_the_limit_too() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    // It says something about each file that it reads, and then the limit comes.
+    let file = |n: usize| {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t{n}","name":"Read","input":{{"file_path":"{n}.css"}}}}]}}}}
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"File {n} is fine."}}]}}}}"#
+        )
+    };
+    let begins =
+        r#"{"type":"system","subtype":"init","session_id":"019fe8f3-e859-7f6d-90fd-b72a079d5050"}"#;
+    let ends = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1900000000}}
+{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit"}"#;
+    let files = (0..MOST_ITEMS).map(file).collect::<Vec<_>>().join("\n");
+    let script = format!("{begins}\n{files}\n{ends}");
+    fs::write(stage.project().join("script"), script).unwrap();
+    stage.plays("script");
+    let message = Message {
+        keep_going: true,
+        ..stage.message("Look at every file")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    assert_eq!(items(&desk, &id).len(), MOST_ITEMS);
+    assert_eq!(words(&desk, &id)[0], "Look at every file");
+    stage.plays("answer");
+    stage.time_passes();
+    until("goes on", || row(&desk, &id).state == State::Ready);
+    assert!(stage.read("resume-stdin").contains("where you left off"));
+}
+
+#[test]
+fn a_chat_does_not_look_busy_when_nothing_can_be_sent() {
+    let stage = Stage::new();
+    // An earlier start of Keebye has left it without a message of the person.
+    let note = Item::Note {
+        seq: 1,
+        tone: Tone::Problem,
+        text: "At a limit.".into(),
+        action: Some(Action::KeepGoing),
+    };
+    let head = kept("c-kept-0001", State::Limit, RESET - 7_200);
+    let person = "ana@example.com";
+    stage.db.save_chat(person, &head, &[note]).unwrap();
+    let desk = stage.desk();
+    desk.options(&head.row.id, Access::Read, true, Ok(()))
+        .unwrap();
+    stage.time_passes();
+    until("ends", || desk.at_work() == 0);
+    let ended = row(&desk, &head.row.id);
+    assert_eq!((ended.state, ended.retry_at), (State::Needs, None));
+    let visits = fs::read_to_string(stage.own().join("visits"));
+    assert_eq!(visits.unwrap(), "");
 }
 
 #[test]
@@ -766,6 +852,7 @@ fn a_chat_needs_the_person_until_they_have_looked() {
     assert_eq!(stage.stood(&id), Some(RunState::Working));
     until("asks", || stage.stood(&id) == Some(RunState::NeedsYou));
     assert!(!row(&desk, &id).seen);
+    until("is saved", || Arc::strong_count(&desk) == 1);
     // Still so after a restart, and nobody has to open the page for it.
     let later = stage.desk();
     later.follow(stage.who.lock().unwrap().as_ref());
@@ -778,6 +865,34 @@ fn a_chat_needs_the_person_until_they_have_looked() {
     assert_eq!((kept.state, kept.seen), (State::Needs, true));
     later.delete(&id).unwrap();
     assert_eq!(stage.stood(&id), None);
+}
+
+#[test]
+fn a_chat_that_was_just_renamed_is_not_the_next_to_go() {
+    let stage = Stage::new();
+    for n in 0..MOST_CHATS {
+        let mut head = kept(&format!("c-kept-{n}"), State::Ready, RESET - 100_000 + n);
+        head.row.seen = n != 1;
+        stage.db.save_chat("ana@example.com", &head, &[]).unwrap();
+    }
+    let desk = stage.desk();
+    let ids = |desk: &Desk| -> Vec<String> {
+        let rows = desk.rows().unwrap();
+        rows.into_iter().map(|row| row.id).collect()
+    };
+    assert_eq!(ids(&desk).last().unwrap(), "c-kept-0");
+    // Whoever only looks at a chat has not touched it.
+    desk.chat("c-kept-1", true).unwrap();
+    desk.rename("c-kept-0", "Tax papers").unwrap();
+    let new = desk.send(stage.message("Hello")).unwrap().0.id;
+    settled(&desk, &new);
+    until("is saved", || Arc::strong_count(&desk) == 1);
+    let listed = ids(&desk);
+    assert_eq!(listed[..2], [new, "c-kept-0".into()]);
+    assert!(!listed.contains(&"c-kept-1".into()));
+    // The list and the file have dropped the same one.
+    assert!(listed.iter().all(|id| desk.chat(id, false).is_ok()));
+    assert_eq!(ids(&stage.desk()), listed);
 }
 
 #[test]

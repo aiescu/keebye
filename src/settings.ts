@@ -7,7 +7,7 @@ import type { HotkeyStatus } from "./hotkey-status";
 import { wireTranslatedReply } from "./translated-reply";
 import { formatHotkey, isWindows, physicalKey, renderCustomHotkey, wireCustomHotkey } from "./custom-hotkey";
 import { checkPermissions } from "./permissions";
-import { openPage, wireDashboard, renderHomeSettings, renderHomeAccount } from "./dashboard";
+import { openPage, showUpdate, wireDashboard, renderHomeSettings, renderHomeAccount } from "./dashboard";
 import { isPro, mayRunTasks } from "./pro";
 import { wireDictationCheck } from "./dictation-check";
 import { historyProblem } from "./history-problem";
@@ -15,7 +15,7 @@ import { FormError, createSnippetEditor } from "./voice-snippets";
 import { createIntegrations } from "./integrations";
 import { createAccount } from "./account";
 import { createInvite } from "./refer";
-import { wireSearch } from "./search";
+import { lightUp, wireSearch } from "./search";
 import { LANGUAGES, speechLanguage } from "./onboarding-data";
 import { isCanary, type CanaryEngine } from "./canary";
 import { ENGINE_NAMES } from "./engine-names";
@@ -126,6 +126,7 @@ function flash(text: string, error = false): void {
   // confirmation after each click was noise (founder request 2026-09-11); the
   // status bar is reserved for "your change did not stick", which stays put
   // until the next successful save clears it.
+  delete statusEl.dataset.hint;
   if (!error) {
     statusEl.textContent = "";
     delete statusEl.dataset.tone;
@@ -133,6 +134,15 @@ function flash(text: string, error = false): void {
   }
   statusEl.textContent = text;
   statusEl.dataset.tone = "error";
+}
+
+/** What to do next on this page, such as filling in a second field. It goes with the page. */
+function hint(text: string): void {
+  flash(text, true);
+  statusEl.dataset.hint = "";
+}
+function dropHint(): void {
+  if (statusEl.dataset.hint !== undefined) flash("");
 }
 
 /**
@@ -318,6 +328,7 @@ function renderPremium(): void {
   cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !canUsePolish();
   renderCanaryControls();
+  renderLivePreview();
   document.getElementById("speech-upgrade")!.hidden = accountSignedIn === false || premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
   document.getElementById("premium-hint")!.textContent = accountSignedIn === false
     ? "Sign in to dictate. Your speech preferences are saved on this device." : premiumVerificationRequired
@@ -355,26 +366,34 @@ function wireUpdates(): void {
   const render = (value: UpdateState) => {
     if (value.status === "error") console.error("Keebye update failed", value.error);
     const windows = isWindows();
-    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", error: "Could not update Keebye. Check again to retry." };
-    status.textContent = labels[value.status] ?? "Update status unavailable.";
+    const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", look_failed: "Keebye could not look for updates. It tries again later.", error: "Could not update Keebye. Check again to retry." };
+    // An install that had to wait after the download says what for.
+    const waits = value.status === "available" && value.error;
+    status.textContent = waits || (labels[value.status] ?? "Update status unavailable.");
     document.getElementById("update-notes")!.textContent = value.body ?? "";
     const preview = value.status === "preview";
     check.hidden = preview;
     check.disabled = preview || value.status === "checking" || value.status === "installing";
     install.hidden = value.status !== "available"; install.disabled = preview;
     site.hidden = value.status !== "by_hand";
+    showUpdate(value.status === "installed" ? "" : value.version ?? "");
   };
   const run = async (command: string) => {
     const request = ++generation; check.disabled = true; install.disabled = true;
     try { const value = await invoke<UpdateState>(command); if (request === generation) render(value); }
-    catch (e) { if (request === generation) { status.textContent = `Could not update: ${uiError(e)}. Check again to retry.`; check.disabled = false; install.disabled = false; } }
+    // An install that Keebye refuses says itself what to do first. Looking again would not help then.
+    catch (e) { if (request === generation) { status.textContent = `${command === "install_update" ? "" : "Keebye could not look for updates. "}${uiError(e)}`; check.disabled = false; install.disabled = false; } }
   };
   check.addEventListener("click", () => void run("check_for_updates"));
   install.addEventListener("click", () => void run("install_update"));
   site.addEventListener("click", () => {
     void invoke("auth_open_site", { path: "/#download" }).catch(e => flash(`Could not open the download page: ${uiError(e)}`, true));
   });
-  void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; });
+  // The entry in the Keebye menu leads here. A window that opens only for it has missed the event, so it asks.
+  const arrive = async () => { if (await invoke<boolean>("update_asked").catch(() => false)) openPage("settings", install.hidden ? "update-state" : "update-install"); };
+  void listen<UpdateState>("update-status", event => { ++generation; render(event.payload); }).then(() => run("update_status")).catch(e => { status.textContent = `Update status unavailable: ${uiError(e)}`; })
+    .then(arrive);
+  void listen("update-open", () => void arrive()).catch(() => { /* The window still opens, where it was. */ });
 }
 
 // Installed weights and a usable in-memory model are separate states.
@@ -725,6 +744,7 @@ function previewDictionaryDraft(composing = false): void {
 
 function resetDictionaryDraft(returnFocus = true, sample = dictExample.value): void {
   editing = null;
+  dropHint();
   dictFrom.value = dictTo.value = "";
   write(dictAdd, "Add");
   dictCancel.hidden = true;
@@ -780,7 +800,7 @@ function renderDictionary(): void {
       if (submitting) return;
       if (dictFrom.value || dictTo.value) {
         dictCancel.hidden = false;
-        flash("Finish or cancel the current replacement first.", true);
+        hint("Finish or cancel the current replacement first.");
         dictFrom.focus();
         return;
       }
@@ -855,7 +875,7 @@ function refreshDictionary(): void {
         pending.dictionary = latest.dictionary;
         renderDictionary();
       }
-    } catch { flash("Could not refresh Dictionary. Reopen this tab to retry.", true); }
+    } catch { hint("Could not refresh Dictionary. Reopen this tab to retry."); }
   });
 }
 
@@ -889,7 +909,7 @@ function wireDictionary(): void {
     const from = rawFrom.trim();
     const to = rawTo.trim();
     if (!from || !to) {
-      flash("Enter both spellings to save a replacement.", true);
+      hint("Enter both spellings to save a replacement.");
       (!from ? dictFrom : dictTo).focus();
       return;
     }
@@ -939,16 +959,22 @@ function wireDictionary(): void {
 
 // --- Per-app enhancement --------------------------------------------------
 
+/** The controls of one app in the list of cleanup choices. */
+const appRow = (bundle?: string) => [...document.querySelectorAll<HTMLElement>("#perapp-list li")].find(row => row.dataset.app === bundle);
+
 function renderPerApp(): void {
   (document.getElementById("enh-default") as HTMLInputElement).checked =
     pending.enhancement_default;
   const list = document.getElementById("perapp-list") as HTMLElement;
   const empty = document.getElementById("perapp-empty") as HTMLElement;
+  // Every save draws the list anew. The keyboard goes back to the same control of the same app.
+  const held = list.querySelector<HTMLElement>(":focus"), app = held?.closest("li")?.dataset.app;
   list.replaceChildren();
   const entries = Object.entries(pending.per_app_enhancement);
   empty.hidden = entries.length > 0;
   for (const [bundle, enabled] of entries) {
     const li = document.createElement("li");
+    li.dataset.app = bundle;
     const label = document.createElement("label");
     label.className = "toggle";
     const cb = document.createElement("input");
@@ -977,6 +1003,7 @@ function renderPerApp(): void {
     li.append(label, rm);
     list.append(li);
   }
+  if (held) appRow(app)?.querySelector<HTMLElement>(held.localName)?.focus({ preventScroll: true });
 }
 
 function wirePerApp(): void {
@@ -992,15 +1019,20 @@ function wirePerApp(): void {
   addCurrent.addEventListener("click", async () => {
     const bundle = await invoke<string | null>("current_frontmost_bundle");
     if (!bundle) {
-      flash(
-        "No other app detected yet. Use the target app briefly, then try again.",
-        true,
-      );
+      hint("No other app detected yet. Use the target app briefly, then try again.");
       return;
     }
     // Default the new override to the opposite of the global default so the
-    // entry is meaningful the moment it is added.
-    apply((s) => (s.per_app_enhancement[bundle] = !s.enhancement_default));
+    // entry is meaningful the moment it is added. An app that is listed keeps
+    // its choice. The keyboard goes to it, and a light shows which one it is.
+    let listed = false;
+    await apply((s) => {
+      listed = bundle in s.per_app_enhancement;
+      if (!listed) s.per_app_enhancement[bundle] = !s.enhancement_default;
+    });
+    const row = listed ? appRow(bundle) : undefined;
+    row?.querySelector("input")?.focus();
+    if (row) lightUp(row);
   });
 }
 
@@ -1064,7 +1096,7 @@ function languageProfileHint(): string {
   }
   if (engine === "native" && !isWindows()) return "Apple Speech uses the system language. This list is saved for other engines.";
   if (engine === "cloud") return "Select one language as a hint for cloud dictation, or several for automatic detection.";
-  return "Parakeet detects the language as you speak. Your choices help it use the right writing system.";
+  return "Parakeet detects the language as you speak. Your choices help it use the right writing system and tell a filler from a word.";
 }
 
 function renderBuildHint(engine: string): void {
@@ -1629,6 +1661,19 @@ function renderFactory(): void {
   factory.render(pending);
 }
 
+const noticesHint = document.getElementById("notices-level-hint")!;
+const noticesText = noticesHint.textContent;
+const livePreviewHint = document.getElementById("live-preview-hint")!;
+const livePreviewText = livePreviewHint.textContent;
+/** Only Parakeet gives words before the end. The saved choice waits until it dictates again. */
+function renderLivePreview(): void {
+  const works = speechDownloadTarget().startsWith("parakeet");
+  const input = document.getElementById("live-preview") as HTMLInputElement;
+  input.disabled = !works;
+  input.checked = works && pending.live_preview;
+  write(livePreviewHint, works ? livePreviewText : "Your speech engine shows its words when you finish, so this works only with Parakeet.");
+}
+
 const SWITCHES = [
   ["agents-can-ask", "agents_can_ask"],
   ["live-preview", "live_preview"],
@@ -1651,16 +1696,22 @@ function renderControls(): void {
   for (const [id, field] of SWITCHES) {
     (document.getElementById(id) as HTMLInputElement).checked = pending[field];
   }
+  renderLivePreview();
   (document.getElementById("task-autonomy-cap") as HTMLSelectElement).value =
     pending.task_autonomy_cap;
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =
     pending.dictation_mode;
   (document.getElementById("notices-level") as HTMLSelectElement).value =
     pending.notices ?? "everything";
+  const quiet = pending.notices === "off";
   for (const [id, field, fallback] of OPTIONAL_SWITCHES) {
     const input = document.getElementById(id) as HTMLInputElement | null;
-    if (input) input.checked = pending[field] ?? fallback;
+    if (!input) continue;
+    // The figures, the question and the tone are parts of a card. Without cards their choice only waits.
+    input.disabled = quiet && id.startsWith("notice-");
+    input.checked = !input.disabled && (pending[field] ?? fallback);
   }
+  write(noticesHint, noticesText + (quiet ? " The three choices below come back when you turn notices on." : ""));
   renderTaskAgent();
 }
 
@@ -1679,7 +1730,7 @@ function renderTaskAgent(): void {
     const installed = option.value === "auto" || !agents || agents[option.value as "claude" | "codex"] !== false;
     option.disabled = !installed;
     const name = option.value === "auto" ? "Automatic" : AGENT_NAMES[option.value];
-    option.textContent = installed ? name : name + " (not installed)";
+    option.textContent = installed ? name : name + " (not found)";
   }
   select.value = choice;
   const hint = document.getElementById("task-agent-hint")!;
@@ -1688,7 +1739,7 @@ function renderTaskAgent(): void {
     ? "Available agents · " + [agents.claude && "Claude Code", agents.codex && "Codex"].filter(Boolean).join(" and ")
     : "Desktop drafts work without a coding agent.";
   hint.textContent = agents && !agents.claude && !agents.codex
-    ? "Install Claude Code or Codex to run a coding task on this computer."
+    ? "Keebye cannot find Claude Code or Codex. Install one of them to run a coding task on this computer."
     : agents && choice !== "auto" && !agents[choice]
       ? AGENT_NAMES[choice] + " is unavailable. Choose an installed agent to continue."
     : choice === "auto"
@@ -1907,6 +1958,7 @@ async function boot(): Promise<void> {
   // window inert with nothing on screen to say why.
   const sections: [string, () => void][] = [
     ["dashboard", () => wireDashboard(message => flash(message, true), id => {
+      dropHint();
       if (id === "tab-factory") factory.viewOpened();
       if (id === "tab-dictionary") refreshDictionary();
       if (id === "tab-settings") { refreshPermissions?.(); resumeModelProgress(); }

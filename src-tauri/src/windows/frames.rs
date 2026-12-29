@@ -11,6 +11,9 @@ use serde::Serialize;
 pub(crate) const DASHBOARD_SIZE: (f64, f64) = (1000.0, 740.0);
 /// The size of the terminals window until the person changes it.
 pub(crate) const TERMINALS_SIZE: (f64, f64) = (1280.0, 800.0);
+/// What a new window leaves free of a display that is too low for it: room for
+/// its title bar and a little air, in CSS pixels.
+const TITLE_BAR: f64 = 48.0;
 /// What stays of a frame that lies beside the window it should be a part of.
 const LEAST: f64 = 40.0;
 
@@ -147,6 +150,13 @@ impl Frame {
 fn on(display: &Display, css: (f64, f64)) -> (f64, f64) {
     let fit = |css: f64, room: Span| (css * display.scale).round().min(room.size);
     (fit(css.0, display.work.x), fit(css.1, display.work.y))
+}
+
+/// The size of a new window in CSS pixels: the one its page wants, or less on a
+/// display that is too small for it.
+pub(crate) fn first_size(display: &Display, wanted: (f64, f64)) -> (f64, f64) {
+    let (width, height) = display.work.css_size(display.scale);
+    (wanted.0.min(width), wanted.1.min(height - TITLE_BAR))
 }
 
 /// The display that shows most of `frame`, or else the nearest one.
@@ -394,6 +404,21 @@ mod tests {
         assert_eq!(middle(&pc), frame(280.0, 40.0, 2000.0, 1480.0));
         let small = display(0.0, 0.0, 900.0, 600.0, 1.0);
         assert_eq!(middle(&small), small.work);
+    }
+
+    #[test]
+    fn a_new_window_is_never_larger_than_the_display() {
+        let setup = (900.0, 720.0);
+        assert_eq!(first_size(&laptop(), setup), setup);
+        // 1920 by 1080 pixels at 150 %, over a taskbar.
+        let pc = display(0.0, 0.0, 1920.0, 1008.0, 1.5);
+        assert_eq!(first_size(&pc, setup), (900.0, 624.0));
+        assert_eq!(first_size(&pc, DASHBOARD_SIZE), (1000.0, 624.0));
+        // 1366 by 768 pixels, and one that is too narrow as well.
+        let old = display(0.0, 0.0, 1366.0, 728.0, 1.0);
+        assert_eq!(first_size(&old, setup), (900.0, 680.0));
+        let small = display(0.0, 0.0, 800.0, 552.0, 1.0);
+        assert_eq!(first_size(&small, setup), (800.0, 504.0));
     }
 
     fn start() -> Start {

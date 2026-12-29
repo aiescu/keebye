@@ -80,6 +80,7 @@ use keebye_core::hotkey::{Cmd, Note, Trigger};
 use keebye_core::inject_plan::{
     may_continue, not_inserted, plan_injection, FocusInfo, InjectPlan, Stop,
 };
+use keebye_core::languages::Languages;
 use keebye_core::ring::RingBuffer;
 use keebye_core::session::{
     Answerer, CapturedAudio, Dispatcher, Injector, PillState, PipelineContext, Policy, Recorder,
@@ -214,13 +215,6 @@ static MODEL_PROGRESS: Mutex<Option<(PathBuf, u8)>> = Mutex::new(None);
 /// of [`maintenance::FILES`] (different file, different directory) so the two can
 /// never clobber each other's flag.
 static LLM_DOWNLOADING: AtomicBool = AtomicBool::new(false);
-
-/// Max download attempts before giving up (final `model-download-error`). Mirrors
-/// the app's "unbounded reconnect with backoff" philosophy, but bounded for a
-/// one-shot fetch. `download_model` resumes partials, so a retry never restarts.
-const MODEL_DOWNLOAD_MAX_ATTEMPTS: u32 = 5;
-/// Backoff cap between download retries (2s, 4s, 8s, 16s, 30s… deterministic).
-const MODEL_DOWNLOAD_BACKOFF_CAP: Duration = Duration::from_secs(30);
 
 /// RAII reset for the LLM download: releases the single-flight flag on drop
 /// so a task panic (today there is none) can never strand a `true` flag and
@@ -1188,7 +1182,7 @@ struct AppDispatcher {
 impl Dispatcher for AppDispatcher {
     fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
         let (permit, source) = self.utterance.finish(&self.app)?;
-        match plan_injection(&focus::focus_info(), text) {
+        match plan_injection(&focus::focus_info().away_from_the_cursor(), text) {
             InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
@@ -1223,10 +1217,11 @@ const ASK_HISTORY_TARGET: &str = "Agent question";
 ///
 /// The secure-context rule is the same one dictation uses
 /// ([`plan_injection`]): with a password field focused or secure input on,
-/// nothing is returned and the question keeps waiting. An answer is saved to
-/// history only when history was on at the recording's start and still is.
-/// A translation, or an answer whose start had to wait for the microphone,
-/// waits for the user's approval, and the approved text is saved.
+/// nothing is returned and the question keeps waiting. No field needs to have
+/// the cursor. An answer is saved to history only when history was on at the
+/// recording's start and still is. A translation, or an answer whose start had
+/// to wait for the microphone, waits for the user's approval, and the approved
+/// text is saved.
 ///
 /// While the answer is being recorded the desk holds the question, so it
 /// cannot time out under the user's words. It can still go away: the user
@@ -1265,7 +1260,7 @@ impl Answerer for AppAnswerer {
         history_enabled_at_start: bool,
         start: Start,
     ) -> Result<String, String> {
-        match plan_injection(&focus::focus_info(), text) {
+        match plan_injection(&focus::focus_info().away_from_the_cursor(), text) {
             InjectPlan::Skip => {
                 return Err("Nothing heard. The question is still waiting.".to_string())
             }
@@ -1397,11 +1392,9 @@ impl Policy for AppPolicy {
         // This asks another app, so not while the settings are locked.
         let bundle = self.utterance.app_in_front();
         let settings = lock_settings(&self.settings);
-        let (terminal_mode, voice_commands) = pro_switches(
-            settings.terminal_mode,
-            settings.voice_commands,
-            capabilities(&self.app),
-        );
+        let caps = capabilities(&self.app);
+        let (terminal_mode, voice_commands) =
+            pro_switches(settings.terminal_mode, settings.voice_commands, caps);
         let enhancement_enabled = bundle
             .and_then(|bundle| settings.per_app_enhancement.get(&bundle).copied())
             .unwrap_or(settings.enhancement_default);
@@ -1428,6 +1421,7 @@ impl Policy for AppPolicy {
             terminal,
             command_target,
             names,
+            languages: written_languages(&settings, caps.canary),
         }
     }
 }
@@ -1541,6 +1535,18 @@ impl AppState {
     /// The history database, when it opened (the dashboard's insights).
     pub(crate) fn history_db(&self) -> Option<Arc<Db>> {
         self.history.clone()
+    }
+
+    /// Takes words that have become too old out of its file. Rebuilding the file
+    /// of a full month can take a moment, so nobody waits for it.
+    pub(crate) fn prune_history(&self) {
+        if let Some(db) = self.history_db() {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = db.prune() {
+                    eprintln!("keebye: could not clear old history ({e:#})");
+                }
+            });
+        }
     }
 
     /// Why it did not, in the words of the History window.
@@ -2026,12 +2032,24 @@ pub fn history_list(
     }
 }
 
-/// Weighted capture speed over measured history retained in the last 30 days.
+/// Weighted capture speed over measured history retained in the last 30 days,
+/// and what else of the account is in its file.
 #[tauri::command]
-pub fn history_stats(state: tauri::State<'_, AppState>) -> Result<db::HistoryStats, String> {
+pub fn history_stats(
+    state: tauri::State<'_, AppState>,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+) -> Result<db::HistoryStats, String> {
     let recording_enabled = lock_settings(&state.settings).history_enabled;
     match &state.history {
-        Some(db) => db.stats(recording_enabled).map_err(|e| format!("{e:#}")),
+        Some(db) => db
+            .stats(recording_enabled)
+            .and_then(|mut stats| {
+                if let Some(account) = auth.account_key() {
+                    (stats.chats, stats.runs) = db.keeps(&account)?;
+                }
+                Ok(stats)
+            })
+            .map_err(|e| format!("{e:#}")),
         None => Ok(db::HistoryStats {
             problem: state.history_problem.clone(),
             ..db::HistoryStats::unavailable(recording_enabled)
@@ -2483,9 +2501,9 @@ fn model_status_for(model: &'static str, present: bool, downloading: bool) -> Mo
 /// needs an explicit retry when the slot is free. Emits `model-status`, `model-progress`,
 /// `model-download-done`, and `model-download-error` throughout.
 ///
-/// A transient first-launch network blip self-heals: the download is retried up
-/// to [`MODEL_DOWNLOAD_MAX_ATTEMPTS`] times with deterministic exponential
-/// backoff (2s, 4s, 8s, 16s, 30s cap). Because `download_model` resumes partials
+/// A transient first-launch network blip self-heals: the download is retried
+/// with deterministic exponential backoff until too many tries in a row bring
+/// nothing ([`model_fetch::Tries`]). Because `download_model` resumes partials
 /// (`.partial` + HTTP `Range`), each retry continues rather than restarting. The
 /// pill stays in `downloading` between attempts; only the *final* failure emits
 /// `model-status: error` + `model-download-error`.
@@ -2510,7 +2528,8 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
         // Keep the slot across retries and release it even if the task unwinds.
         let guard = guard;
 
-        for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
+        let mut tries = model_fetch::Tries::new(&manifest, &dest);
+        loop {
             if kind.is_canary() && !capabilities(&app).canary {
                 crate::model_progress::TRACKER.fail(model_name(kind));
                 drop(guard);
@@ -2549,7 +2568,7 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                     return;
                 }
                 Err(e) => {
-                    if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
+                    let Some(backoff) = tries.failed(&manifest, &dest) else {
                         // All attempts exhausted: the cause goes to the log, and
                         // the screen says what to do.
                         eprintln!("keebye: model download failed ({e:#})");
@@ -2562,12 +2581,10 @@ fn spawn_download_if_needed(app: AppHandle, kind: SttEngineKind) -> Result<(), S
                             ModelStatusPayload::error(model_name(kind), message),
                         );
                         return;
-                    }
+                    };
                     // Transient: wait out the backoff, then resume the partial.
-                    let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
                     eprintln!(
-                        "keebye: model download attempt {attempt}/{MODEL_DOWNLOAD_MAX_ATTEMPTS} \
-                         failed ({e:#}); retrying in {}s",
+                        "keebye: model download failed ({e:#}); retrying in {}s",
                         backoff.as_secs()
                     );
                     tokio::time::sleep(backoff).await;
@@ -2737,7 +2754,8 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
         let manifest = model_fetch::default_llm_manifest();
         crate::model_progress::TRACKER.begin(LLM_MODEL);
 
-        for attempt in 1..=MODEL_DOWNLOAD_MAX_ATTEMPTS {
+        let mut tries = model_fetch::Tries::new(&manifest, &dest);
+        loop {
             // Revalidate at dispatch and on each retry. A new Pro account
             // cannot inherit the first account's download request.
             let expected = engine.as_ref().map(|_| owner);
@@ -2766,7 +2784,7 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
                     return;
                 }
                 Err(e) => {
-                    if attempt == MODEL_DOWNLOAD_MAX_ATTEMPTS {
+                    let Some(backoff) = tries.failed(&manifest, &dest) else {
                         crate::model_progress::TRACKER.fail(LLM_MODEL);
                         drop(guard);
                         eprintln!("keebye: LLM model download failed ({e:#})");
@@ -2777,11 +2795,9 @@ fn spawn_llm_download_if_needed(app: AppHandle, owner: u64, engine: Option<Strin
                             ModelStatusPayload::error(LLM_MODEL, message),
                         );
                         return;
-                    }
-                    let backoff = Duration::from_secs(1 << attempt).min(MODEL_DOWNLOAD_BACKOFF_CAP);
+                    };
                     eprintln!(
-                        "keebye: LLM model download attempt {attempt}/{MODEL_DOWNLOAD_MAX_ATTEMPTS} \
-                         failed ({e:#}); retrying in {}s",
+                        "keebye: LLM model download failed ({e:#}); retrying in {}s",
                         backoff.as_secs()
                     );
                     tokio::time::sleep(backoff).await;
@@ -3745,11 +3761,14 @@ mod premerge_state_tests {
         .unwrap();
     }
 
-    /// History locked with `HISTORY_KEY`, as a crash leaves it: the last row is
-    /// still in the write-ahead log.
     fn locked_history() -> PathBuf {
+        crashed_history(Some(HISTORY_KEY))
+    }
+
+    /// History as a crash leaves it: the last row is still in the write-ahead log.
+    fn crashed_history(key: Option<&str>) -> PathBuf {
         let (source, path) = (new_history_path(), new_history_path());
-        let db = Db::open_keyed(&source, Some(HISTORY_KEY)).unwrap();
+        let db = Db::open_keyed(&source, key).unwrap();
         save_a_row(&db, "keep me");
         for file in ["keebye.db", "keebye.db-wal"] {
             std::fs::copy(source.with_file_name(file), path.with_file_name(file)).unwrap();
@@ -3829,6 +3848,89 @@ mod premerge_state_tests {
             drop(db);
             assert!(db::is_locked(&path), "{seed}");
             assert_old_history_opens(&path);
+        }
+    }
+
+    /// What stands beside the history, by name.
+    fn beside(path: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|file| {
+                let file = file.unwrap();
+                let bytes = std::fs::read(file.path()).unwrap();
+                (file.file_name().into_string().unwrap(), bytes)
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn locking_or_unlocking_that_was_cut_off_loses_nothing_and_leaves_no_copy() {
+        let key = || Ok(Some(HISTORY_KEY.into()));
+        for locked in [true, false] {
+            // The copy that Keebye was writing: locked if the history was not.
+            let (copied, tag) = if locked {
+                (None, "dec")
+            } else {
+                (Some(HISTORY_KEY), "enc")
+            };
+            let source = new_history_path();
+            let db = Db::open_keyed(&source, copied).unwrap();
+            save_a_row(&db, "keep me");
+            drop(db);
+            let whole = std::fs::read(&source).unwrap();
+            let _ = std::fs::remove_dir_all(source.parent().unwrap());
+            let copy = format!("keebye.db.{tag}-tmp");
+            // Ended before the copy, in the middle of it, after it.
+            for size in [None, Some(0), Some(whole.len() / 2), Some(whole.len())] {
+                // The setting is as it was, or was changed back since.
+                for encrypt in [true, false] {
+                    let case = format!("locked {locked}, copy {size:?}, encrypt {encrypt}");
+                    let path = crashed_history(locked.then_some(HISTORY_KEY));
+                    if let Some(size) = size {
+                        std::fs::write(path.with_file_name(&copy), &whole[..size]).unwrap();
+                        let journal = path.with_file_name(format!("{copy}-journal"));
+                        std::fs::write(journal, "keep me").unwrap();
+                    }
+                    let db = open_history_at(&path, encrypt, key, || panic!("made a key")).unwrap();
+                    let rows = db.list(10, 0).unwrap();
+                    assert_eq!(rows.len(), 1, "{case}");
+                    assert_eq!(rows[0].text, "keep me", "{case}");
+                    let files = beside(&path);
+                    let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+                    assert_eq!(
+                        names,
+                        ["keebye.db", "keebye.db-shm", "keebye.db-wal"],
+                        "{case}"
+                    );
+                    let readable = files.iter().any(|(_, bytes)| {
+                        bytes
+                            .windows(b"keep me".len())
+                            .any(|part| part == b"keep me")
+                    });
+                    assert_eq!(readable, !encrypt, "{case}");
+                    drop(db);
+                    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_beside_a_history_that_does_not_open_is_left_alone() {
+        // It may be all that can still be read.
+        for key in [None, Some("f".repeat(64))] {
+            for encrypt in [true, false] {
+                let path = locked_history();
+                let copy = path.with_file_name("keebye.db.dec-tmp");
+                std::fs::write(&copy, "keep me").unwrap();
+                let opened =
+                    open_history_at(&path, encrypt, || Ok(key.clone()), || panic!("made a key"));
+                assert!(opened.is_err());
+                assert_eq!(std::fs::read(&copy).unwrap(), b"keep me");
+                assert_old_history_opens(&path);
+            }
         }
     }
 
@@ -4659,6 +4761,50 @@ mod premerge_state_tests {
     }
 
     #[test]
+    fn the_text_is_cleaned_up_in_the_languages_it_can_be_in() {
+        let new = |codes: &[&str]| {
+            Languages::new(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+        };
+        let mut settings = Settings {
+            languages: vec!["en".into(), "de".into()],
+            stt_language: "pt".into(),
+            ..Settings::default()
+        };
+        assert_eq!(written_languages(&settings, true), new(&["en", "de"]));
+        // Canary only hears its own language, whatever was chosen in setup.
+        settings.stt_engine = "canary".into();
+        assert_eq!(written_languages(&settings, true), new(&["pt"]));
+        settings.translate_to_english = true;
+        assert_eq!(written_languages(&settings, true), new(&["en"]));
+        // Without Pro, Parakeet listens instead of Canary.
+        assert_eq!(written_languages(&settings, false), new(&["en", "de"]));
+        // Apple Speech hears one language, and an empty list is not "any language".
+        settings.stt_engine = "native".into();
+        #[cfg(target_os = "macos")]
+        assert_ne!(written_languages(&settings, true), new(&["en", "de"]));
+        assert_ne!(written_languages(&settings, true), new(&[]));
+        let old = Settings::default();
+        assert_ne!(written_languages(&old, true), new(&[]));
+    }
+
+    #[test]
+    fn an_old_install_is_cleaned_up_in_the_languages_of_the_computer() {
+        let typed = |computer: &[&str], said: &str| {
+            let computer = computer.iter().map(|tag| tag.to_string()).collect();
+            keebye_core::cleanup::cleanup(said, &never_chosen(computer))
+        };
+        for computer in [&["en-US"][..], &["en-GB", "ro-RO"], &[]] {
+            assert_eq!(typed(computer, "Deploy um tomorrow"), "Deploy tomorrow.");
+            let said = "create a a new branch";
+            assert_eq!(typed(computer, said), "Create a new branch.");
+        }
+        let said = "Er bat um Hilfe.";
+        assert_eq!(typed(&["de-DE"], said), said);
+        let said = "I think um we should go.";
+        assert_eq!(typed(&["de-DE"], said), "I think we should go.");
+    }
+
+    #[test]
     fn terminal_mode_and_voice_commands_are_pro_only() {
         let free = crate::entitlements::Capabilities::default();
         let pro = crate::entitlements::Capabilities::for_status(Some("pro"));
@@ -5039,6 +5185,30 @@ fn effective_engine(setting: &str, canary: bool) -> SttEngineKind {
         kind if kind.is_canary() && !canary => SttEngineKind::Parakeet(Precision::Int8),
         kind => kind,
     }
+}
+
+/// The languages a transcript can be in. Canary hears only the one that is set
+/// for it, and may translate it. Apple Speech hears the one of the system,
+/// whatever the user chose.
+fn written_languages(settings: &Settings, canary: bool) -> Languages {
+    match effective_engine(&settings.stt_engine, canary) {
+        #[cfg(target_os = "macos")]
+        SttEngineKind::Native => Languages::new(&[stt::apple_speech::system_language()]),
+        kind if !kind.is_canary() && settings.languages.is_empty() => {
+            never_chosen(crate::first_run::system_languages())
+        }
+        kind if !kind.is_canary() => Languages::new(&settings.languages),
+        _ if settings.translate_to_english => Languages::new(&["en".into()]),
+        _ => Languages::new(std::slice::from_ref(&settings.stt_language)),
+    }
+}
+
+/// The languages of somebody whose Keebye is older than the question: those of the
+/// computer, and English, which Settings shows as chosen until then. The setting
+/// stays empty, because it also decides which letters may be typed.
+fn never_chosen(mut computer: Vec<String>) -> Languages {
+    computer.push("en".into());
+    Languages::new(&computer)
 }
 
 /// The language to name to the cloud engine: the one language the user says

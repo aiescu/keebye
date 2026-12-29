@@ -9,7 +9,7 @@
 use tauri::{
     image::Image,
     menu::{
-        CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, Submenu,
+        CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder, Submenu,
         SubmenuBuilder,
     },
     tray::TrayIconBuilder,
@@ -148,6 +148,41 @@ fn factory_label(needing: usize) -> String {
     }
 }
 
+/// Stands above "Settings…" while an update waits. An entry cannot be hidden, so
+/// it is put into the menu and taken out again.
+struct UpdateEntry {
+    menu: Menu<Wry>,
+    item: MenuItem<Wry>,
+}
+
+/// `version` is the update that waits. The caller holds a lock that the main
+/// thread may want, so this does not wait for the menu.
+pub(crate) fn set_update(app: &AppHandle, version: Option<&str>) {
+    let label = version.map(update_label);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(entry) = handle.try_state::<UpdateEntry>() else {
+            return;
+        };
+        let shown = entry.menu.get("update").is_some();
+        if let Some(label) = &label {
+            let _ = entry.item.set_text(label);
+        }
+        if shown && label.is_none() {
+            let _ = entry.menu.remove(&entry.item);
+        } else if !shown && label.is_some() {
+            let items = entry.menu.items().unwrap_or_default();
+            if let Some(settings) = items.iter().position(|item| item.id() == "settings") {
+                let _ = entry.menu.insert(&entry.item, settings);
+            }
+        }
+    });
+}
+
+fn update_label(version: &str) -> String {
+    format!("Update to {version}…")
+}
+
 /// Tauri's own "Quit" in the Mac's menu bar ends the app at once. This puts one
 /// in its place that asks like the tray's. Logging out does not go through it.
 #[cfg(target_os = "macos")]
@@ -217,6 +252,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
 
     app.manage(EnableDictation(enable_item));
+    app.manage(UpdateEntry {
+        menu: menu.clone(),
+        item: MenuItemBuilder::with_id("update", update_label("")).build(app)?,
+    });
 
     let status_app = app.clone();
     app.listen("dictation-availability", move |event| {
@@ -264,6 +303,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("open-history", ());
             }
             "factory" => crate::windows::show_terminals_from_tray(app),
+            "update" => crate::updater::open(app),
             "settings" => {
                 // A global `open-settings` listener (registered in `lib.rs`)
                 // creates/focuses the settings window on the main thread.
@@ -302,6 +342,11 @@ mod tests {
         assert_eq!(factory_label(0), "Factory…");
         assert_eq!(factory_label(1), "Factory… (1 needs you)");
         assert_eq!(factory_label(3), "Factory… (3 need you)");
+    }
+
+    #[test]
+    fn the_menu_names_the_version_that_waits() {
+        assert_eq!(update_label("0.3.1"), "Update to 0.3.1…");
     }
 
     #[test]

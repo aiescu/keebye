@@ -4,6 +4,7 @@
 import { preventHeldActivation } from "./activation";
 import { chatCalls, type AgentSetup, type Works } from "./chat-calls";
 import { REPORT } from "./chat-state";
+import { keep } from "./chat-thread";
 import { figure, setFigure } from "./figures";
 import type { Line } from "./room-state";
 import { calls, type Project } from "./terminal-calls";
@@ -91,15 +92,18 @@ export function wireStart(owner: StartOwner): Start {
     const lines = owner.report(), now = JSON.stringify(lines);
     if (now === shown) return;
     shown = now;
-    answer.replaceChildren(...lines.map(({ state, who, says, key }) => {
-      const line = key ? textButton("", "report-line") : make("p", "report-line"), words = make("span");
-      if (who) words.append(make("strong", "", who), " ");
-      words.append(says);
-      line.dataset.state = state;
-      line.append(words);
+    const held = document.activeElement as HTMLElement | null, had = answer.contains(held);
+    keep(answer, lines, ({ key }) => key ?? "", ({ key }) => {
+      const line = key ? textButton("", "report-line") : make("p", "report-line");
       if (key) { hover(line, "Go there"); line.onclick = () => owner.openRun(key); }
+      line.append(make("span"));
       return line;
-    }));
+    }, (line, { state, who, says }) => {
+      line.dataset.state = state;
+      line.firstElementChild!.replaceChildren(...(who ? [make("strong", "", who), " "] : []), says);
+    });
+    // The line may have gone, or moved, which takes the keyboard off it as well.
+    if (had && document.activeElement !== held) (held!.isConnected ? held! : ask).focus();
   }
 
   function close(): void {
@@ -156,7 +160,7 @@ export function wireStart(owner: StartOwner): Start {
       // What stood in the way is gone, and this button with it.
       if (solve.hidden || !again.isConnected) return void (free && owner.focus());
       if (free) again.focus();
-      write(still, hurdle === "none" ? "Still no Claude Code or Codex on this computer." : pro ? "This account still has no Pro." : "Nothing has changed yet.");
+      write(still, hurdle === "none" ? "Keebye still cannot find Claude Code or Codex." : pro ? "This account still has no Pro." : "Nothing has changed yet.");
     };
     if (hurdle === "none") solve.replaceChildren(...GET.map(([name, url]) => button(name, "kee-key", "Opens the page of its maker in your browser", () => owner.openLink(url))), again, still);
     else if (pro) solve.replaceChildren(button("See plans", "kee-key", "Opens the plans in your browser", () => void calls.plans().catch(error => owner.notice(`Could not open Pro: ${uiError(error)}`))), again, still);
@@ -180,7 +184,7 @@ export function wireStart(owner: StartOwner): Start {
       const [title, text] = {
         start: ["What should get done?", unkept ?? ""],
         choose: [`Which one should ${name} work with?`, "Both are on this computer, each with your own sign-in. You can change it at any time."],
-        none: [`${name} works with Claude Code or Codex`, "Neither is on this computer yet. Get one of them, sign in there once, and come back."],
+        none: [`${name} works with Claude Code or Codex`, "Keebye cannot find either on this computer. Get one of them, sign in there once, and come back. If you use one already, install it again the way its maker shows."],
         blocked: pro ? ["The Factory is part of Pro", `${name} works for you here, and so do your own terminals, up to nine side by side. They keep running when you close this window. Drafts for ChatGPT and Claude stay free.`]
           : ["The Factory is not ready yet", blocked?.text ?? ""],
       }[hurdle];

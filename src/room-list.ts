@@ -35,6 +35,8 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
   /** The row that was last brought into view. */
   let followed: string | null = null;
   const buttons = () => [...box.querySelectorAll<HTMLButtonElement>("button:is(.run, .run-more)")];
+  /** Where the list is only marks, the chats at rest are not among them, and the keyboard passes them by. */
+  const seen = (button: HTMLButtonElement) => getComputedStyle(button).display !== "none";
   let allChats = false;
   const more = textButton("", "run-more");
   more.onclick = () => { allChats = !allChats; draw(...last); };
@@ -124,11 +126,11 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
     const all = buttons();
     // Only when it changes: someone may have scrolled the list to press another row.
     if (followed !== current) { followed = current; rows.get(current ?? "")?.button.scrollIntoView?.({ block: "nearest" }); }
-    if (!stop?.isConnected || !box.contains(stop)) stop = all.find(button => button.getAttribute("aria-current")) ?? all[0] ?? null;
+    if (!stop?.isConnected || !box.contains(stop) || !seen(stop)) stop = all.find(button => button.getAttribute("aria-current")) ?? all.find(seen) ?? null;
     for (const button of all) button.tabIndex = button === stop ? 0 : -1;
-    if (!held || document.activeElement === held) return;
+    if (!held || document.activeElement === held && seen(held)) return;
     // Moved, the row takes the keyboard along. Gone, the one that stands there now has it.
-    const next = held.isConnected ? held : all[Math.min(at, all.length - 1)];
+    const next = held.isConnected && seen(held) ? held : all.slice(at).find(seen) ?? all.reverse().find(seen);
     if (next) move(next); else owner.lost();
   }
 
@@ -142,7 +144,7 @@ export function wireList(box: HTMLElement, owner: ListOwner): RunList {
   box.addEventListener("focusin", event => { const button = (event.target as Element).closest<HTMLButtonElement>("button:is(.run, .run-more)"); if (button && button !== stop) { if (stop) stop.tabIndex = -1; stop = button; stop.tabIndex = 0; } });
   box.addEventListener("keydown", event => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    const all = buttons(), at = all.indexOf(document.activeElement as HTMLButtonElement);
+    const all = buttons().filter(seen), at = all.indexOf(document.activeElement as HTMLButtonElement);
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[event.key];
     if (to === undefined || at < 0) return;
     event.preventDefault();

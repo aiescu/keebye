@@ -39,6 +39,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test('the window is put in its place each time the pill rises, and never while it is there', async () => {
+  await boot();
+  const placed = () => ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'pill_rises').length;
+  expect(placed()).toBe(0);
+  events['pill-state']({ payload: 'recording' });
+  expect(placed()).toBe(1);
+  events['pill-state']({ payload: 'transcribing' });
+  events['session-error']({ payload: { message: 'No microphone' } });
+  expect(placed()).toBe(1);
+  events['pill-state']({ payload: 'idle' });
+  vi.advanceTimersByTime(20_000);
+  expect(shown()).toBe(false);
+  // The displays can be others by now.
+  events['factory-sent']({ payload: { message: 'Sent' } });
+  expect(placed()).toBe(2);
+});
+
+test('the pill rises even if nobody can place it', async () => {
+  await boot();
+  ipc.invoke.mockRejectedValue('no');
+  events['pill-state']({ payload: 'recording' });
+  await settle();
+  expect(shown()).toBe(true);
+});
+
 test('the words heard so far show while recording and go when it ends', async () => {
   await boot();
   events['pill-state']({ payload: 'recording' });

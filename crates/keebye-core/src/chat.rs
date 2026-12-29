@@ -146,11 +146,16 @@ pub struct Log {
     changed: BTreeSet<u32>,
     /// The open answer broke off, so the next piece begins it again.
     broken: bool,
+    /// An answer has lost its end since the work began.
+    cut: bool,
 }
 
 /// Most bytes of one answer that are kept.
 const MOST_ANSWER: usize = 64 * 1024;
-/// Most items of one chat, and most bytes of words in them. The oldest go.
+/// Below an answer that was longer.
+const CUT: &str = "This answer is too long to keep whole, so its end is missing. Ask for the rest in your next message.";
+/// Most items of one chat, and most bytes of words in them. The oldest go, but
+/// never the last message of the person.
 pub const MOST_ITEMS: usize = 400;
 pub const MOST_BYTES: usize = 1024 * 1024;
 
@@ -201,6 +206,17 @@ impl Log {
                 self.step(None, Icon::Think, "Thinking".into(), None, state);
             }
         }
+    }
+
+    /// The program has lost the conversation and gets it from this chat. The
+    /// work goes on meanwhile, so this is a step of it. A note would say that
+    /// it had stopped.
+    pub fn begins_anew(&mut self, agent: &str) {
+        let why = format!("{agent} no longer has the earlier part");
+        let read = "Read this chat again".into();
+        self.step(None, Icon::Read, read, Some(why), Progress::Done);
+        let state = Progress::Running;
+        self.step(None, Icon::Think, "Thinking".into(), None, state);
     }
 
     /// A step under the number it has, or as a new one. Returns its number.
@@ -258,6 +274,10 @@ impl Log {
                 }
             }
         }
+        // Not sooner: the agent can say the same answer twice.
+        if std::mem::take(&mut self.cut) {
+            self.note(Tone::Info, CUT, None);
+        }
     }
 
     pub fn note(&mut self, tone: Tone, text: &str, action: Option<Action>) {
@@ -288,7 +308,7 @@ impl Log {
             if broken {
                 text.clear();
             }
-            if text.len() < MOST_ANSWER {
+            if text.len() <= MOST_ANSWER {
                 text.push_str(piece);
                 self.changed.insert(*seq);
             }
@@ -309,6 +329,7 @@ impl Log {
         if whole.is_empty() {
             return self.answer_ends();
         }
+        self.cut |= whole.len() > MOST_ANSWER;
         let whole = clip(whole, MOST_ANSWER);
         match self.items.last_mut() {
             Some(Item::Agent { text, done, .. }) if *done && text.trim() == whole => {}
@@ -349,6 +370,7 @@ impl Log {
         }) = self.items.last_mut()
         {
             if !*done {
+                self.cut |= text.trim_end().len() > MOST_ANSWER;
                 *text = clip(text.trim_end(), MOST_ANSWER);
                 *done = true;
                 self.changed.insert(*seq);
@@ -403,26 +425,38 @@ impl Log {
     }
 
     fn drop_oldest(&mut self) {
-        let mut bytes = 0;
+        // The work after the last message of the person goes on from it, so it
+        // stays however much came after it.
+        let asked = |item: &Item| matches!(item, Item::You { .. });
+        let asked = self.items.iter().rposition(asked);
+        let mut bytes = asked.map_or(0, |at| self.items[at].bytes());
+        let mut count = usize::from(asked.is_some());
         let kept = self
             .items
             .iter()
+            .enumerate()
             .rev()
-            .take(MOST_ITEMS)
-            .take_while(|item| {
-                bytes += item.bytes();
-                bytes <= MOST_BYTES
+            .take_while(|(at, item)| {
+                if asked != Some(*at) {
+                    (bytes, count) = (bytes + item.bytes(), count + 1);
+                }
+                count <= MOST_ITEMS && bytes <= MOST_BYTES
             })
             .count();
-        // What came last stays, however long it is.
-        self.items.drain(..self.items.len() - kept.max(1));
+        // What came last stays too, however long it is.
+        let mut gone = self.items.len() - kept.max(1);
+        if let Some(at) = asked.filter(|at| *at < gone) {
+            gone -= 1;
+            self.items.swap(at, gone);
+        }
+        self.items.drain(..gone);
     }
 }
 
-/// Most bytes of an earlier chat that a new conversation begins with, and of
-/// one message in it.
-const MOST_RECAP: usize = 24 * 1024;
-const MOST_RECAP_ITEM: usize = 4 * 1024;
+/// Most bytes of an earlier chat that a new conversation begins with. The
+/// longest answer fits in twice, and it leaves an agent most of what it can
+/// keep in mind.
+const MOST_RECAP: usize = 2 * MOST_ANSWER;
 
 /// The last message of the person for a program that knows nothing of the chat
 /// so far. `None` without a message.
@@ -432,29 +466,36 @@ pub fn recap(items: &[Item]) -> Option<String> {
     let Item::You { text: message, .. } = &items[at] else {
         return None;
     };
-    let mut bytes = 0;
-    let mut said: Vec<String> = items
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(n, _)| *n != at)
-        .filter_map(|(_, item)| match item {
-            Item::You { text, .. } => Some(("The person wrote", text)),
-            Item::Agent { text, .. } => Some(("You answered", text)),
-            _ => None,
-        })
-        .map(|(who, text)| format!("{who}:\n{}", clip(text, MOST_RECAP_ITEM)))
-        .take_while(|said| {
-            bytes += said.len();
-            bytes <= MOST_RECAP
-        })
-        .collect();
+    // The numbers begin at 1 and skip none, so a long chat has lost some.
+    let mut all = items.last()?.seq() as usize == items.len();
+    let mut room = MOST_RECAP;
+    let mut said = Vec::new();
+    for (n, item) in items.iter().enumerate().rev() {
+        let (who, text) = match item {
+            _ if n == at => continue,
+            Item::You { text, .. } => ("The person wrote", text),
+            Item::Agent { text, .. } => ("You answered", text),
+            _ => continue,
+        };
+        // Half a text would pass for the whole of it, so it is left out.
+        let Some(rest) = room.checked_sub(text.len()) else {
+            all = false;
+            break;
+        };
+        room = rest;
+        said.push(format!("{who}:\n{text}"));
+    }
     if said.is_empty() {
         return Some(message.clone());
     }
     said.reverse();
+    let begins = if all {
+        "What was said in it so far, oldest first:"
+    } else {
+        "It is too long to repeat here, so its older part is missing. If you need something from there, ask the person. The newest part of what was said, oldest first:"
+    };
     Some(format!(
-        "This chat goes on in a new conversation. What was said in it so far, oldest first:\n\n{}\n\nWork on the last message may have begun already, so look first at what is there.\n\nThe last message of the person:\n\n{message}",
+        "This chat goes on in a new conversation. {begins}\n\n{}\n\nWork on the last message may have begun already, so look first at what is there.\n\nThe last message of the person:\n\n{message}",
         said.join("\n\n")
     ))
 }
@@ -580,6 +621,24 @@ mod tests {
             &log.take_changed()[..],
             [Item::Note { seq: 2, .. }]
         ));
+    }
+
+    #[test]
+    fn a_lost_conversation_is_a_step_of_work_that_goes_on() {
+        let mut log = Log::default();
+        log.you("Hello", AT);
+        log.think();
+        log.begins_anew("Claude Code");
+        let step = Item::Step {
+            seq: 2,
+            icon: Icon::Read,
+            text: "Read this chat again".into(),
+            detail: Some("Claude Code no longer has the earlier part".into()),
+            state: Progress::Done,
+        };
+        assert_eq!(log.items()[1], step);
+        // The page has something to count the time on.
+        assert!(log.items()[2].is_thinking());
     }
 
     #[test]
@@ -726,6 +785,27 @@ mod tests {
     }
 
     #[test]
+    fn the_last_message_of_the_person_stays_however_much_comes_after_it() {
+        let long = "a".repeat(MOST_ANSWER);
+        for (answers, answer) in [(MOST_ITEMS + 5, "Fine."), (20, &long)] {
+            let mut log = Log::default();
+            log.you("Hello", AT);
+            log.you("Look at every file", AT);
+            for n in 0..answers {
+                log.answer(&format!("{n} {answer}"), AT);
+            }
+            let seqs: Vec<_> = log.items().iter().map(Item::seq).collect();
+            let last = answers as u32 + 2;
+            assert_eq!((seqs[0], seqs[seqs.len() - 1]), (2, last));
+            // Between the two only the oldest are gone.
+            assert!(seqs[1] > 3 && seqs[1..].windows(2).all(|two| two[0] + 1 == two[1]));
+            let bytes: usize = log.items().iter().map(Item::bytes).sum();
+            assert!(seqs.len() <= MOST_ITEMS && bytes <= MOST_BYTES);
+            assert!(recap(log.items()).unwrap().contains("Look at every file"));
+        }
+    }
+
+    #[test]
     fn a_chat_is_called_after_its_first_words() {
         for (message, called) in [
             ("\n make the pill calmer.\nAnd more", "Make the pill calmer"),
@@ -763,12 +843,62 @@ mod tests {
         ];
         assert!(order.is_sorted() && order[3] < text.len(), "{text}");
         assert!(!text.contains("At a limit") && text.ends_with("And the red?"));
+        assert!(!text.contains("is missing"));
+    }
 
-        for _ in 0..100 {
-            log.answer(&"long ".repeat(2000), AT);
-            log.you("Next", AT);
+    #[test]
+    fn an_answer_that_lost_its_end_says_so_once() {
+        let long = "Отчёт. ".repeat(6_000);
+        for whole in [true, false] {
+            let mut log = Log::default();
+            log.you("Translate the report", AT);
+            log.answer_begins();
+            for piece in long.split_inclusive(' ') {
+                log.answer_grows(piece, AT);
+            }
+            if whole {
+                log.answer(&long, AT);
+                log.answer(&long, AT);
+            }
+            log.stops();
+            log.stops();
+            let [_, Item::Agent { text, .. }, Item::Note { text: note, .. }] = log.items() else {
+                panic!("{:?}", log.items().len());
+            };
+            assert!(text.ends_with('…') && note.contains("end is missing"));
+        }
+        let mut log = Log::default();
+        log.answer(&"a".repeat(MOST_ANSWER), AT);
+        log.stops();
+        assert_eq!(log.items().len(), 1);
+    }
+
+    #[test]
+    fn a_new_conversation_gets_the_newest_texts_whole_and_hears_what_is_missing() {
+        let mut log = Log::default();
+        log.you("Write to the landlord", AT);
+        let letter = format!("{}Yours, Ana", "It is cold again. ".repeat(3_500));
+        log.answer(&letter, AT);
+        log.you("Make the last paragraph shorter", AT);
+        let text = recap(log.items()).unwrap();
+        assert!(letter.len() < MOST_ANSWER && text.contains(&letter));
+        assert!(text.contains("Write to the landlord") && !text.contains("is missing"));
+
+        for n in 0..30 {
+            log.answer(&format!("{n}. {letter}"), AT);
+            log.you(&format!("Next after {n}"), AT);
         }
         let text = recap(log.items()).unwrap();
-        assert!(text.len() < MOST_RECAP + 1024 && !text.contains("calmer"));
+        assert!(text.contains(&format!("29. {letter}")) && text.contains("Next after 28"));
+        assert!(text.contains("is missing") && !text.contains("landlord"));
+        assert!(text.len() < MOST_RECAP + 1024);
+
+        // The chat itself has lost its oldest words.
+        let mut log = Log::default();
+        for n in 0..MOST_ITEMS {
+            log.answer(&format!("{n}"), AT);
+            log.you("Next", AT);
+        }
+        assert!(recap(log.items()).unwrap().contains("is missing"));
     }
 }

@@ -17,6 +17,8 @@ export function formatHotkey(settings: Pick<Settings, "hotkey" | "custom_hotkey"
   const presets = isWindows() ? windowsKeys : macKeys;
   return settings.hotkey === "Custom" ? (settings.custom_hotkey ? formatCustomHotkey(settings.custom_hotkey) : "Custom shortcut") : presets[settings.hotkey] ?? settings.hotkey;
 }
+/** For the Fn key of a Mac, which macOS may use for something of its own. */
+export const globeHint = "If Globe opens the emoji picker, try Right ⌘ or change the Globe key action in Mac Keyboard settings.";
 const macModifiers: Record<Settings["factory_modifier"], string> = {
   Option: "⌥ Option", Control: "⌃ Control", Shift: "⇧ Shift", RightOption: "Right ⌥", RightShift: "Right ⇧",
 };

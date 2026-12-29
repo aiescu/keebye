@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use keebye_core::agent::{instructions, Access, Facts};
 use keebye_core::chat::standing::Standing;
 use keebye_core::chat::turn::{End, Moment, Turn};
-use keebye_core::chat::{recap, Item, Tone, Works};
+use keebye_core::chat::{recap, Item, Works};
 use keebye_core::owner::Account;
 use keebye_core::task_limit::{resume_prompt, stays_awake, Limit, Next};
 use sha2::{Digest, Sha256};
@@ -69,8 +69,10 @@ struct Over;
 impl Ticket {
     pub fn run(self, start: Start) {
         let work = std::panic::AssertUnwindSafe(|| self.work(start));
-        if std::panic::catch_unwind(work).is_err() {
-            // The chat would look busy forever.
+        let _ = std::panic::catch_unwind(work);
+        // Work that still has the chat never came to its end. The chat would
+        // look busy forever.
+        if self.with(|_, _| ()).is_ok() {
             self.finish(&End::Failed(None), None);
         }
     }
@@ -150,14 +152,10 @@ impl Ticket {
 
     /// The program does not know the conversation any more.
     fn begin_anew(&self) -> Result<(), Over> {
-        self.with(|name, chat| {
+        self.with(|_, chat| {
             (chat.head.session, chat.head.told) = (None, None);
             let agent = chat.head.row.works.label();
-            let text = format!(
-                "{agent} no longer has the earlier part of this chat. {name} reads it here again."
-            );
-            chat.log().note(Tone::Info, &text, None);
-            chat.log().think();
+            chat.log().begins_anew(agent);
         })
     }
 
@@ -256,7 +254,7 @@ impl Ticket {
         })?;
         let Some(program) = around.program(job.works) else {
             let agent = job.works.label();
-            let why = format!("{agent} is not on this computer any more. Install it again.");
+            let why = format!("Keebye cannot find {agent} any more. Install it again.");
             return quietly(End::NotStarted(why));
         };
         let ready = prepare(&Order {

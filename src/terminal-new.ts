@@ -115,7 +115,7 @@ export function wireNewSheet(owner: NewOwner): NewSheet {
     for (const input of inputs("agent")) {
       const here = installed(offer(), input.value as Agent);
       input.disabled = busy || !here;
-      write(input.parentElement!.querySelector("small")!, here ? "" : "Not installed");
+      write(input.parentElement!.querySelector("small")!, here ? "" : "Not found");
     }
     el("new-how").hidden = shell || !!whenOpened || !owner.tasks();
     write(el("new-how-hint"), task ? "You read its steps and its answer." : "You see its screen and can type.");

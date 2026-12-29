@@ -17,6 +17,7 @@ import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
 import { wireKee } from "./chat";
 import { chatCalls } from "./chat-calls";
+import { confirmCopied, copyText } from "./copy";
 import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
@@ -196,13 +197,14 @@ function enlarge(pane: Tile): void {
 
 function show(pane: Tile): void {
   panesFirst = true;
+  showList(false);
   current = pane;
   layout();
   pane.focus();
 }
 
 /** The keyboard was on the last row, and nothing is left in the list. */
-const list = wireList(el("runs-list"), { open: run => { showList(false); openRun(run); }, lost: () => barStart().focus() });
+const list = wireList(el("runs-list"), { open: openRun, lost: () => barStart().focus() });
 
 /** How the app says each run stands, by the key of its row. The notices at the bottom of the screen say the same. */
 const news = new Map<string, News>();
@@ -242,6 +244,8 @@ function showList(on: boolean): void {
   if (on === el("runs").hasAttribute("data-open")) return;
   el("runs").toggleAttribute("data-open", on);
   el("list-open").setAttribute("aria-expanded", String(on));
+  // Other rows can be seen now than before.
+  drawList();
   if (on) list.focus();
 }
 
@@ -410,6 +414,7 @@ function openChat(id: string | null): void {
   panesFirst = false;
   if (id) kee.open(id); else kee.start();
   layout();
+  showList(false);
   kee.focus();
 }
 
@@ -745,6 +750,7 @@ const tasks = createTasks(mutate => save(mutate), {
   },
   show: id => openRun({ key: "task:" + id }),
   changed: tasksChanged,
+  reader: { open: owner.openLink, copy: (text, button) => void copyText(text).then(ok => confirmCopied(button, ok)) },
 });
 tasks.wire();
 let person: string | null = null;
@@ -797,7 +803,7 @@ const sender = wireSendSheet(() => panes, text => notice(text, true));
 const voice = wireVoiceLine(el("voice-line"), () => kee.listens() ? kee.name() : typing?.terminal && panes.includes(typing) ? typing.terminal.running && AGENTS[typing.terminal.agent] : null, back);
 const askToQuit = wireQuitDialog(() => notice("Could not quit Keebye. Choose Quit Keebye again."));
 hover(el("chat-new"), `Ask for something new (${keys("N", isWindows())})`);
-el("chat-new").onclick = () => { showList(false); newChat(); };
+el("chat-new").onclick = newChat;
 el("new-open").onclick = () => { sheet.show(); void loadOffer(); };
 el("new-open").addEventListener("keydown", preventHeldActivation);
 el("send-open").onclick = () => sender.show();
@@ -809,7 +815,10 @@ el("runs").addEventListener("keydown", event => {
   showList(false);
   el("list-open").focus();
 });
-document.addEventListener("pointerdown", event => { if (!el("runs").contains(event.target as Node) && !el("list-open").contains(event.target as Node)) showList(false); });
+/** The list is done when somebody presses or goes on beside it. Below a dialog it waits for the keyboard to come back. */
+const beside = (target: EventTarget | null) => { if (target && !(target as Element).closest?.("#runs, #list-open, dialog")) showList(false); };
+document.addEventListener("pointerdown", event => beside(event.target));
+el("runs").addEventListener("focusout", event => beside(event.relatedTarget));
 el("term-notice-close").onclick = () => { el("term-notice").hidden = true; };
 hover(el("term-back"), `Go back to the main window. Your terminals keep running. (${isWindows() ? keys("B", true) : keys("[")})`);
 el("term-back").onclick = back;

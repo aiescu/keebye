@@ -2,6 +2,7 @@
 //! lock keeps warmup and teardown off the capture and inference paths.
 use super::{capabilities, model_fetch, resolve_llm_model_dir, AppState, POLISH_MODE_LOCAL_LLM};
 use crate::polish::{self, LocalLlmPolisher, PolishState};
+use keebye_core::languages::Languages;
 use keebye_core::session::{Polisher, RuleBasedPolisher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{
@@ -135,12 +136,13 @@ pub(super) struct AppPolisher(pub AppHandle);
 fn polish_loaded<P: Polisher>(
     slot: &mut Option<P>,
     text: &str,
+    languages: &Languages,
     wanted: impl Fn() -> bool,
 ) -> Result<Option<String>, PolishState> {
     let Some(model) = slot.as_mut().filter(|_| wanted()) else {
         return Ok(None);
     };
-    match catch_unwind(AssertUnwindSafe(|| model.polish(text, true))) {
+    match catch_unwind(AssertUnwindSafe(|| model.polish(text, languages, true))) {
         Ok(output) => Ok(Some(output)),
         Err(_) => {
             // Drop resets the native model status to Off. Publish the final
@@ -156,11 +158,11 @@ fn polish_loaded<P: Polisher>(
 }
 
 impl Polisher for AppPolisher {
-    fn polish(&mut self, text: &str, enhancement_enabled: bool) -> String {
+    fn polish(&mut self, text: &str, languages: &Languages, enhancement_enabled: bool) -> String {
         if enhancement_enabled {
             if let Some(state) = self.0.try_state::<AppState>() {
                 if let Ok(mut slot) = state.cleanup.model.try_lock() {
-                    match polish_loaded(&mut slot, text, || state.wants_cleanup()) {
+                    match polish_loaded(&mut slot, text, languages, || state.wants_cleanup()) {
                         Ok(Some(output)) => return output,
                         Ok(None) => {}
                         Err(status) => {
@@ -173,7 +175,7 @@ impl Polisher for AppPolisher {
             }
         }
         // Never make insertion wait for the background job.
-        RuleBasedPolisher.polish(text, enhancement_enabled)
+        RuleBasedPolisher.polish(text, languages, enhancement_enabled)
     }
 }
 
@@ -187,7 +189,7 @@ mod tests {
     }
 
     impl Polisher for TestPolisher {
-        fn polish(&mut self, _: &str, _: bool) -> String {
+        fn polish(&mut self, _: &str, _: &Languages, _: bool) -> String {
             assert!(!self.fail, "injected cleanup failure");
             "local".into()
         }
@@ -199,20 +201,23 @@ mod tests {
         {
             let mut slot = cache.try_lock().unwrap();
             assert_eq!(
-                polish_loaded(&mut slot, "test", || true),
+                polish_loaded(&mut slot, "test", &Languages::default(), || true),
                 Err(PolishState::Failed)
             );
             assert!(slot.is_none());
         }
         let mut slot = cache.try_lock().expect("unpoisoned after cleanup failure");
-        assert_eq!(polish_loaded(&mut slot, "test", || true), Ok(None));
+        assert_eq!(
+            polish_loaded(&mut slot, "test", &Languages::default(), || true),
+            Ok(None)
+        );
         assert!(reconcile(
             &mut slot,
             || true,
             || Some(TestPolisher { fail: false })
         ));
         assert_eq!(
-            polish_loaded(&mut slot, "test", || true),
+            polish_loaded(&mut slot, "test", &Languages::default(), || true),
             Ok(Some("local".into()))
         );
     }
@@ -220,10 +225,14 @@ mod tests {
     #[test]
     fn revoked_cleanup_stays_off_after_an_inference_failure() {
         let mut slot = Some(TestPolisher { fail: true });
-        assert_eq!(polish_loaded(&mut slot, "test", || false), Ok(None));
+        assert_eq!(
+            polish_loaded(&mut slot, "test", &Languages::default(), || false),
+            Ok(None)
+        );
         let active = Cell::new(true);
         assert_eq!(
-            polish_loaded(&mut slot, "test", || active.replace(false)),
+            polish_loaded(&mut slot, "test", &Languages::default(), || active
+                .replace(false)),
             Err(PolishState::Off)
         );
         assert!(slot.is_none());
@@ -233,7 +242,9 @@ mod tests {
     #[should_panic(expected = "policy probe")]
     fn policy_errors_are_outside_the_model_unwind_boundary() {
         let mut slot = Some(TestPolisher { fail: false });
-        let _ = polish_loaded(&mut slot, "test", || panic!("policy probe"));
+        let _ = polish_loaded(&mut slot, "test", &Languages::default(), || {
+            panic!("policy probe")
+        });
     }
 
     #[test]

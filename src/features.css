@@ -7,6 +7,7 @@
 .feature-list button[aria-selected="true"] { color: var(--ink); background: var(--accent-soft); }
 .feature-list button:focus-visible { outline-offset: -2px; }
 .feature-pro { color: var(--faint); font-size: 12px; font-weight: 500; }
+.feature-list button[aria-selected="true"] .feature-pro { color: var(--muted); }
 .feature { display: grid; grid-template: 142px minmax(54px, auto) / minmax(0, 1fr) auto; column-gap: 16px; align-items: center; padding: 8px 8px 0 0; }
 .feature > p { margin: 0; padding: 6px 0 6px 4px; color: var(--muted); font-size: 12.5px; line-height: 1.5; text-wrap: balance; }
 .feature > button { margin-right: 4px; }

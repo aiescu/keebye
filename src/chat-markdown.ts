@@ -78,6 +78,8 @@ function sided<T extends HTMLElement>(node: T, text = node.textContent ?? ""): T
 const ESCAPE = /^\\([\\`*_{}[\]()#+\-.!|>~<])/;
 const LINK = /^!?\[((?:[^[\]\\]|\\.|\[[^[\]]{0,500}\]){0,2000})\]\(\s*<?((?:[^\s()<>]|\([^\s()]{0,500}\)){1,2000})>?(?:\s+["'(][^\n]{0,500}?["')])?\s*\)/;
 const BARE = /^https?:\/\/[^\s<>"'`]{1,2000}/;
+/** Where there are no spaces, these signs say that the sentence around an address goes on. */
+export const SENTENCE = /[、。〈-】〔-〟！（），．：；？［］｛｝｡-､،؛؟۔।“”„«»‹›…]/;
 const MARKS: [mark: string, tag: "strong" | "em" | "s"][] = [["**", "strong"], ["__", "strong"], ["~~", "s"], ["*", "em"], ["_", "em"]];
 const word = (sign: string | undefined): boolean => !!sign && /[\p{L}\p{N}]/u.test(sign);
 /** The farthest that the other end of a mark is looked for. */
@@ -136,9 +138,9 @@ function words(text: string, reader: Reader | null, depth = 0): Node[] {
         continue;
       }
     } else if ((sign === "h" || sign === "<") && reader && !word(text[at - 1])) {
-      const from = sign === "<" ? at + 1 : at, found = BARE.exec(text.slice(from, from + 2001))?.[0];
+      const from = sign === "<" ? at + 1 : at, whole = BARE.exec(text.slice(from, from + 2001))?.[0], found = sign === "h" ? whole?.split(SENTENCE)[0] : whole;
       // The sign after an address closes the sentence. A bracket belongs to it only when it was opened inside.
-      const url = found?.replace(/[.,;:!?*_~]+$/, "").replace(/\)+$/, end => found.includes("(") ? end : "");
+      const url = found?.replace(/[.,;:!?*_~’]+$/, "").replace(/\)+$/, end => found.includes("(") ? end : "");
       if (url && web(url) && (sign === "h" || text[from + url.length] === ">")) { link(url, [document.createTextNode(url)]); at = from + url.length + (sign === "<" ? 1 : 0); continue; }
     } else {
       const found = depth < DEEPEST ? MARKS.find(([mark]) => text.startsWith(mark, at)) : undefined;

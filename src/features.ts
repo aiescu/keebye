@@ -8,7 +8,7 @@
 
 import { write } from "./activation";
 import { CAPTIONS } from "./dictation-words";
-import { altGrHint, conflictingKeys, destinations, draftGesture, isDestination, reservedForAltGr } from "./factory-route";
+import { altGrHint, conflictingKeys, customHint, destinations, draftGesture, isDestination, reservedForAltGr } from "./factory-route";
 import { factoryKeys, formatHotkey, physicalKey, shortcutFailure } from "./custom-hotkey";
 import { figure, setFigure, type FigureState } from "./figures";
 import { prefersMotion } from "./motion";
@@ -36,8 +36,9 @@ function draftProblem(): string {
   return shortcutFailure(settings) ? "Check your dictation shortcut in Settings before drafting by voice."
     : locked && proCheckDue && settings.factory_target ? "Coding tasks are paused. Check Pro access in Account, or choose ChatGPT or Claude."
     : locked || !settings.factory_target ? "The draft shortcut is off. Turn it on to draft for ChatGPT or Claude."
-    : settings.hotkey !== "Custom" && reservedForAltGr(settings) ? altGrHint
-    : settings.hotkey === "Custom" || conflictingKeys(settings) ? "Choose two different keys in Drafts to dictate a draft."
+    : settings.hotkey === "Custom" ? customHint("draft")
+    : reservedForAltGr(settings) ? altGrHint
+    : conflictingKeys(settings) ? "Choose two different keys in Drafts to dictate a draft."
     : "";
 }
 

@@ -177,6 +177,8 @@ function updateClock(): void {
 
 /** Bring the pill, or change what it says while it is there. */
 function show(tone?: Tone): void {
+  // The displays can have changed since it was here. Nothing waits for this.
+  if (!pill.classList.contains("visible")) void invoke("pill_rises").catch(() => {});
   pill.dataset.state = pipeline;
   pill.dataset.mode = tone ? "message" : "status";
   if (tone) pill.dataset.tone = tone;

@@ -43,7 +43,7 @@ const NEED_PRO: &str = "Kee is part of Keebye Pro.";
 const NOT_CHECKED: &str =
     "Keebye could not check your sign-in. Connect to the internet, then try again.";
 const NO_AGENT: &str =
-    "Kee works through Claude Code or Codex, and neither is on this computer yet. Install one of them, then try again.";
+    "Kee works through Claude Code or Codex, and Keebye cannot find either on this computer. Install one of them, then try again.";
 const NO_FOLDER: &str = "Keebye could not make a folder for Kee. Check that your disk has space.";
 const FAILED: &str = "That did not work. Try again in a moment.";
 const LONG_NAME: &str = "This name is too long. Use up to 40 characters.";
@@ -186,7 +186,7 @@ impl Around for App {
     }
 
     fn folder(&self, path: &str) -> Result<Place, String> {
-        let folder = picker::reopen_any(Path::new(path))?;
+        let folder = picker::reopen_in_chat(Path::new(path))?;
         Ok(Place {
             dir: folder.dir().to_owned(),
             git: folder.git(),

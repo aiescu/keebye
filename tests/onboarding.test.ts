@@ -702,7 +702,7 @@ describe("the microphone", () => {
   });
 
   it.each([
-    ["quiet", "Your voice arrives very quietly. Come closer or raise the input level."],
+    ["quiet", "No voice heard yet. Say something. If you did, come closer or raise the input level."],
     ["silent", "No sound arrives. The microphone may be muted, or another one is selected."],
     ["none", "No microphone is connected. Connect one or choose one in the sound settings."],
   ])("names one way out for a microphone that is %s, without holding anyone back", async (state, text) => {
@@ -711,7 +711,8 @@ describe("the microphone", () => {
     hear({ name: state === "none" ? null : "USB Audio", level: 0, state });
     expect(info()).toBe(text);
     expect($("#mic-name").textContent).toBe(state === "none" ? "Microphone" : "USB Audio");
-    expect($("#perm-mic-ok").hidden).toBe(true);
+    // Nobody may have spoken yet, and then nothing is wrong with the microphone.
+    expect($("#perm-mic-ok").hidden).toBe(state !== "quiet");
     expect($("#mic-sound").hidden).toBe(false);
     $("#mic-sound").click(); await settle();
     expect(ipc.invoke).toHaveBeenCalledWith("open_system_page", { page: "sound" });
@@ -1255,6 +1256,18 @@ describe("the key lesson", () => {
     expect(status()).toBe("That works. Keebye types after the second tap.");
   });
 
+  it("says what to do when Globe opens the emoji picker, as Test dictation does", async () => {
+    await bootAt("shortcut");
+    expect($("#hk-globe").hidden).toBe(true);
+    $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
+    expect($("#hk-globe").hidden).toBe(false);
+    expect($("#hk-globe").textContent).toBe("If Globe opens the emoji picker, try Right ⌘ or change the Globe key action in Mac Keyboard settings.");
+    // It also shows while the other keys are folded away.
+    expect($("#hk-globe").closest("details")).toBeNull();
+    $('#hk-chips [data-hotkey="RightOption"]').click(); await settle();
+    expect($("#hk-globe").hidden).toBe(true);
+  });
+
   it("offers another key when no press arrives", async () => {
     await bootAt("shortcut");
     vi.advanceTimersByTime(14_000);
@@ -1698,6 +1711,8 @@ describe("platform shortcuts and setup", () => {
     expect($("#hk-altgr").textContent).toBe("Right Alt types characters on some keyboards. Right Ctrl does not.");
     $('#hk-chips [data-hotkey="Fn"]').click(); await settle();
     expect($("#hk-altgr").hidden).toBe(true);
+    // There this is the right Ctrl key.
+    expect($("#hk-globe").hidden).toBe(true);
   });
 
   it("labels the Windows keys", async () => {
@@ -3188,6 +3203,31 @@ describe("dictation availability during practice", () => {
     expect(field.value).toBe("Bună ziua!");
   });
 
+  it("greets the words of a long practice dictation too", async () => {
+    await practice();
+    const field = $<HTMLTextAreaElement>("#try-field"), said = $("#try-cheer");
+    phase("recording");
+    // The app ends a recording after five minutes.
+    vi.advanceTimersByTime(300_000);
+    expect(said.textContent).toMatch(/listening/i);
+    phase("transcribing");
+    vi.advanceTimersByTime(20_000);
+    expect(said.textContent).toMatch(/transcribing/i);
+    phase("injecting");
+    field.value = "Bună ziua!"; field.dispatchEvent(new Event("input"));
+    phase("idle");
+    expect(said.textContent).toContain("Your words are here");
+  });
+
+  it("gives the controls back when the end of a recording is never told", async () => {
+    await practice();
+    phase("recording");
+    expect(next().disabled).toBe(true);
+    vi.advanceTimersByTime(310_000);
+    expect(next().disabled).toBe(false);
+    expect($("#try-cheer").textContent).toBe("");
+  });
+
   it.each(["blur", "timeout", "escape", "idle"])("releases practice on %s and ignores a late injection", async reason => {
     await practice();
     const field = $<HTMLTextAreaElement>("#try-field");
@@ -3195,7 +3235,7 @@ describe("dictation availability during practice", () => {
     expect(next().disabled).toBe(true);
     if (reason === "blur") window.dispatchEvent(new Event("blur"));
     if (reason === "escape") field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    if (reason === "timeout") vi.advanceTimersByTime(6000);
+    if (reason === "timeout") vi.advanceTimersByTime(60_000);
     if (reason === "idle") phase("idle");
     phase("injecting");
     expect(next().disabled).toBe(false);

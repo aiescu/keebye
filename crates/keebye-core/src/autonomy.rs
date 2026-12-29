@@ -26,7 +26,8 @@ pub enum Agent {
 pub enum Access {
     /// It has no tools that edit files.
     Read,
-    /// It asks before changes and commands, whatever its own settings say.
+    /// It asks before it changes a file. What the person allowed in the agent
+    /// itself runs without a question, and Codex runs commands that only read.
     Ask,
     /// It works on without asking, inside its own safety rules.
     Auto,
@@ -254,6 +255,9 @@ pub struct Autonomy {
     /// The limit it stopped at, until it works again. What the person sent
     /// since then may stand below it.
     stopped_at: Option<Limit>,
+    /// The person sent something since it was seen, so the same words can be
+    /// the next limit.
+    sent_since: bool,
     /// Where the limit stood that was last answered.
     answered: Option<String>,
     /// Continue texts since the last finished work.
@@ -304,6 +308,7 @@ impl Autonomy {
             asked: None,
             wait: None,
             stopped_at: None,
+            sent_since: false,
             answered: None,
             continues: 0,
             limits: 0,
@@ -658,14 +663,18 @@ impl Autonomy {
     /// How long the screen has shown the same. Codex blinks its window title
     /// while it waits for the person, so output alone does not mean work.
     fn still_ms(&mut self, screen: &str) -> u64 {
-        if self.screen != screen {
-            self.screen = screen.to_owned();
+        let shown = without_status(screen);
+        if self.screen != shown {
+            self.screen = shown.to_owned();
             self.screen_since = self.time;
             self.asks = asks(self.agent, screen);
         }
-        u64::try_from(self.time - self.screen_since)
-            .unwrap_or(0)
-            .saturating_mul(1000)
+        self.still().saturating_mul(1000)
+    }
+
+    /// For how many seconds the agent had shown nothing new at the last look.
+    pub fn still(&self) -> u64 {
+        u64::try_from(self.time - self.screen_since).unwrap_or(0)
     }
 
     /// Seconds since a moment. The time asleep does not count: agents need a
@@ -696,6 +705,7 @@ impl Autonomy {
             self.left_open = open.then_some(self.time);
             self.asked = None;
             self.forget_limits();
+            self.sent_since = true;
             if let Some(wait) = &mut self.wait {
                 // It may run into the next limit, with a menu of its own.
                 wait.escaped = None;
@@ -743,20 +753,36 @@ impl Autonomy {
     }
 
     fn remember_limit(&mut self, limit: Option<&Limit>) {
-        let old = |limit: &Limit| {
-            let known = self.stopped_at.as_ref();
-            self.is_answered(limit) || known.is_some_and(|known| known.message == limit.message)
-        };
+        let old = |limit: &Limit| self.is_answered(limit) || self.is_known(limit);
         // The time was read when it was new: "3pm" can mean tomorrow by now.
         if let Some(limit) = limit.filter(|limit| limit.kind == LimitKind::Account && !old(limit)) {
             self.stopped_at = Some(limit.clone());
+            self.sent_since = false;
         }
+    }
+
+    /// Whether this is the limit it stopped at. Below a prompt that was sent
+    /// since then the same words are a new one, but a command like `! git
+    /// status` leaves it where it stood.
+    fn is_known(&self, limit: &Limit) -> bool {
+        self.stopped_at.as_ref().is_some_and(|known| {
+            // Its menu may have been closed.
+            let [was, is] = [known, limit]
+                .map(|limit| limit.place.trim_end_matches(LIMIT_MENU_TITLE).trim_end());
+            known.message == limit.message && (!self.sent_since || same_place(was, is))
+        })
     }
 
     fn at_rest(&mut self, seen: &Seen, view: &View) -> Act {
         let new = view.limit.as_ref().filter(|limit| !self.is_answered(limit));
         let above = self.stopped_at.as_ref().filter(|_| self.wait.is_none());
-        let new = new.or(above).cloned();
+        let mut new = new.or(above).cloned();
+        if let (Some(limit), Some(known)) = (&mut new, &self.stopped_at) {
+            // "3am" was meant for the night it was said in.
+            if self.is_known(limit) {
+                limit.until = known.until.or(limit.until);
+            }
+        }
         match &new {
             Some(limit) if limit.kind == LimitKind::Pay => {
                 return self.stop_at(Some(limit.place.clone()), Stop::AccountProblem);
@@ -797,10 +823,8 @@ impl Autonomy {
     }
 
     fn is_answered(&self, limit: &Limit) -> bool {
-        self.answered.as_ref().is_some_and(|place| {
-            // The top of a small screen may cut one of them short.
-            place.ends_with(&limit.place) || limit.place.ends_with(place)
-        })
+        let answered = self.answered.as_ref();
+        answered.is_some_and(|place| same_place(place, &limit.place))
     }
 
     /// Notes a limit, and says whether waiting for it still makes sense.
@@ -1126,9 +1150,11 @@ fn without_model_limits(text: &str) -> String {
     text
 }
 
+const LIMIT_MENU_TITLE: &str = "what do you want to do?";
+
 /// The menu Claude Code opens at the limit. It can be the only sign of it.
 fn has_limit_menu(text: &str) -> bool {
-    text.split("what do you want to do?").skip(1).any(|after| {
+    text.split(LIMIT_MENU_TITLE).skip(1).any(|after| {
         let options: String = after.chars().take(240).collect();
         let options = options.split('?').next().unwrap_or_default();
         options.contains("wait for limit to reset") || options.contains("continue automatically")
@@ -1532,7 +1558,65 @@ fn rows_of(screen: &str) -> Vec<Row> {
         apart = false;
         framed = false;
     }
+    if let Some(survey) = survey_in(&rows) {
+        rows.drain(survey);
+    }
     rows
+}
+
+/// More rows than this below the input line are no status.
+const STATUS_ROWS: usize = 4;
+
+/// The screen down to the lower edge of the input line, where an agent shows
+/// its work. The person can put a clock into the status below, and that is no
+/// work. Without both edges, or with something else below, all of it counts.
+pub(crate) fn without_status(screen: &str) -> &str {
+    let edge = |row: &str| {
+        let row = row.trim_start_matches(['╭', '╰', '┌', '└']);
+        row.starts_with("──") || row.starts_with("━━")
+    };
+    let lines: Vec<&str> = screen.split_inclusive('\n').collect();
+    let mut edges = (0..lines.len()).rev().filter(|at| edge(lines[*at]));
+    let (Some(lower), Some(upper)) = (edges.next(), edges.next()) else {
+        return screen;
+    };
+    let input = rows_of(&lines[upper + 1..lower].concat());
+    let below = rows_of(&lines[lower + 1..].concat());
+    // The helpers of an agent can stand there, each with how long it works.
+    let helper = |row: &Row| row.text.starts_with(['○', '◯']) || counts_seconds(&row.text);
+    let other = |row: &Row| row.pointer || row.marked || helper(row);
+    if !input.first().is_some_and(|row| row.pointer)
+        || below.len() > STATUS_ROWS
+        || below.iter().any(other)
+    {
+        return screen;
+    }
+    let shown = lines[..=lower].iter().map(|line| line.len()).sum();
+    &screen[..shown]
+}
+
+/// `2m 13s`
+fn counts_seconds(text: &str) -> bool {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let mut numbers = words.filter_map(|word| word.strip_suffix('s'));
+    numbers.any(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Where Claude Code asks how it is doing, if that is the last thing on the
+/// screen. Nobody has to answer, and what the agent said stands above it.
+fn survey_in(rows: &[Row]) -> Option<std::ops::Range<usize>> {
+    let start = rows.iter().rposition(|row| row.entry)?;
+    let more = rows[start + 1..].iter();
+    let more = more.take_while(|row| !(row.pointer || row.marked || row.apart));
+    let end = start + 1 + more.count();
+    let asked = joined(&rows[start..end], " ");
+    let (question, options) = asked.split_once("? (optional)")?;
+    // The agent can end a question of its own like this.
+    let of_claude = question.starts_with("how ") && question.contains(" claude ");
+    let options = options.trim_start();
+    // `1: Bad    2: Fine`
+    let survey = options.is_empty() || options.starts_with(|c: char| c.is_ascii_digit());
+    (of_claude && survey).then_some(start..end)
 }
 
 fn joined<'a>(rows: impl IntoIterator<Item = &'a Row>, separator: &str) -> String {
@@ -1840,7 +1924,7 @@ fn find_limit(rows: &[Row], start: usize, seen: &Seen) -> Option<Limit> {
     let menu = part.iter().any(|row| row.pointer && is_option(&row.text));
     let menu = part
         .iter()
-        .position(|row| row.text.starts_with("what do you want to do?"))
+        .position(|row| row.text.starts_with(LIMIT_MENU_TITLE))
         .filter(|i| menu && has_limit_menu(&joined(&part[*i..], " ")))
         .map(|i| (i, LimitKind::Account, part[i].text.clone()));
     let is_menu = menu.is_some();
@@ -1889,6 +1973,12 @@ fn answers_continue(above: &[Row], below: &[Row]) -> bool {
 }
 
 const PLACE_CHARS: usize = 300;
+
+/// Whether the same text stands above two limits. The top of a small screen
+/// may cut one of them short.
+fn same_place(one: &str, other: &str) -> bool {
+    one.ends_with(other) || other.ends_with(one)
+}
 
 /// The paragraph that starts at a row, if it opens with a limit message. A
 /// row in the middle of a text does not count, nor does a sentence that goes
@@ -2776,6 +2866,55 @@ mod tests {
         }
     }
 
+    /// Claude Code asks this now and then above its input line, once the work is
+    /// done.
+    const SURVEY: &str = "● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss";
+    const NARROW_SURVEY: &str = "● How well is Claude following the instructions you\n  gave earlier in this conversation?\n  (optional)\n  1: Bad    2: Fine\n  3: Good   0: Dismiss";
+
+    #[test]
+    fn a_survey_is_no_question_and_hides_none() {
+        for survey in [SURVEY, NARROW_SURVEY] {
+            let said = format!("● Done, the login works.\n\n{survey}");
+            let after = ten_minutes_after("fix the login", &said);
+            assert_eq!(after, (Phase::Watching, true), "{said}");
+            // What the agent itself asked is still open.
+            let said = format!("● Should I delete the old table?\n\n{survey}");
+            let after = ten_minutes_after("fix the login", &said);
+            assert_eq!(after, (Phase::NeedsYou, false), "{said}");
+            assert_eq!(
+                open_question(Agent::Claude, &format!("{said}\n\n────\n❯ \n────")).as_deref(),
+                Some("Should I delete the old table?")
+            );
+        }
+    }
+
+    #[test]
+    fn an_optional_question_of_the_agent_itself_waits_for_the_person() {
+        for said in [
+            "● Which title should the page have? (optional)",
+            "● Do you want a changelog? (optional)\n  1. Yes\n  2. No",
+        ] {
+            let after = ten_minutes_after("fix the login", said);
+            assert_eq!(after, (Phase::NeedsYou, false), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_survey_hides_neither_a_limit_nor_work() {
+        let mut terminal = Terminal::new(keep_going());
+        terminal.person("fix the login", 60);
+        terminal.limit(THREE);
+        terminal.print(SURVEY);
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, at_three() + 60);
+
+        let mut terminal = Terminal::new(repeating(1));
+        terminal.person("fix the login", 60);
+        terminal.print(SURVEY);
+        terminal.working = true;
+        terminal.pass(HOUR);
+    }
+
     #[test]
     fn a_report_that_mentions_a_question_is_finished() {
         let answered = "\n  The token is now renewed a minute before it expires.".repeat(14);
@@ -3077,6 +3216,82 @@ mod tests {
         let (seconds, act) = terminal.next_act();
         assert_eq!(act, say(CONTINUE));
         assert!(seconds <= 120, "{seconds}");
+    }
+
+    /// The limit came at ten in the evening, with the mode off. Nobody looks
+    /// at a quiet terminal then. In the morning the person switches it on.
+    fn on_in_the_morning(terminal: &mut Terminal, quiet_ms: u64) -> (i64, Act) {
+        terminal.now = local(2026, 12, 23, 8, 0);
+        terminal.quiet_ms = quiet_ms;
+        terminal.autonomy.set_plan(keep_going());
+        terminal.next_act()
+    }
+
+    #[test]
+    fn a_limit_from_the_night_is_over_in_the_morning() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.now = local(2026, 12, 22, 22, 0);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets 3am");
+        terminal.pass(10);
+        // The clock of the output stands still while the computer sleeps, and
+        // the agent draws itself anew when the person comes back.
+        for quiet_ms in [10_000, 1_000] {
+            let (seconds, act) = on_in_the_morning(&mut terminal.clone(), quiet_ms);
+            assert_eq!(act, say(CONTINUE));
+            assert!(seconds <= 120, "{} hours", seconds / HOUR);
+        }
+    }
+
+    #[test]
+    fn a_limit_from_the_night_is_over_when_its_menu_is_closed() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.now = local(2026, 12, 22, 22, 0);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets 3am");
+        terminal.menu = Some(LIMIT_MENU);
+        terminal.pass(10);
+        terminal.menu = None;
+        let (seconds, act) = on_in_the_morning(&mut terminal, 1_000);
+        assert_eq!(act, say(CONTINUE));
+        assert!(seconds <= 120, "{} hours", seconds / HOUR);
+    }
+
+    #[test]
+    fn a_limit_from_the_night_is_over_after_a_command_of_the_shell() {
+        for menu in [None, Some(LIMIT_MENU)] {
+            let mut terminal = Terminal::new(Plan::default());
+            terminal.now = local(2026, 12, 22, 22, 0);
+            terminal.person("fix the login", 60);
+            terminal.limit("You've hit your limit · resets 3am");
+            terminal.menu = menu;
+            terminal.pass(10);
+            terminal.menu = None;
+            terminal.now = local(2026, 12, 23, 7, 59);
+            terminal.sent = true;
+            terminal.print("! git status\n  ⎿  On branch main\n");
+            terminal.pass(10);
+            let (seconds, act) = on_in_the_morning(&mut terminal, 1_000);
+            assert_eq!(act, say(CONTINUE));
+            assert!(seconds <= 120, "{} hours", seconds / HOUR);
+        }
+    }
+
+    #[test]
+    fn the_same_words_after_another_prompt_are_a_new_limit() {
+        let mut terminal = Terminal::new(Plan::default());
+        terminal.now = local(2026, 12, 22, 22, 0);
+        terminal.person("fix the login", 60);
+        terminal.limit("You've hit your limit · resets 3am");
+        terminal.pass(10);
+        // The next evening the answer is there before anyone sees it work.
+        terminal.now = local(2026, 12, 23, 22, 0);
+        terminal.sent = true;
+        terminal.print("❯ go on\n\n  ⎿  You've hit your limit · resets 3am\n");
+        terminal.pass(10);
+        terminal.autonomy.set_plan(keep_going());
+        assert_eq!(terminal.next_act().1, say(CONTINUE));
+        assert_eq!(terminal.now, local(2026, 12, 24, 3, 1));
     }
 
     #[test]
@@ -4559,6 +4774,81 @@ mod tests {
         let shortened = screen("✻ Conversation compacted (ctrl+o for history)");
         let sent = acts(&mut autonomy, &shortened, NOW + 30, 60);
         assert_eq!(sent, [(10, say("Check it again."))]);
+    }
+
+    /// One look a second for a minute at a terminal that never stops printing.
+    fn watched(plan: Plan, screen: impl Fn(i64) -> String) -> (Autonomy, Vec<Act>) {
+        let mut autonomy = Autonomy::new(Agent::Claude, plan);
+        let looks = (0..60).map(|second| {
+            let act = autonomy.observe(&Seen {
+                now: NOW + second,
+                utc_offset: EET,
+                screen: &screen(second),
+                quiet_ms: 200,
+                drafting: false,
+                sent: false,
+            });
+            if act != Act::Nothing {
+                autonomy.told(Outcome::Written);
+            }
+            act
+        });
+        let acts = looks.filter(|act| *act != Act::Nothing).collect();
+        (autonomy, acts)
+    }
+
+    /// An agent that works for so long, with `status` below its input line.
+    fn done_after(seconds: i64, second: i64, status: &str) -> String {
+        let work = if second < seconds {
+            format!("✻ Thinking… ({second}s)")
+        } else {
+            "● Done.".into()
+        };
+        format!("❯ fix the login\n\n{work}\n\n────────\n❯\n────────\n{status}")
+    }
+
+    /// Claude Code can draw its status line again every second, for example
+    /// with the time in it.
+    #[test]
+    fn a_clock_below_the_input_line_hides_neither_a_limit_nor_the_end() {
+        let clock = |second: i64| format!("  notes · 14:00:{second:02}\n  ⏵⏵ auto mode on\n");
+        let (autonomy, _) = watched(keep_going(), |second| {
+            format!(
+                "❯ fix the login\n\n  ⎿  {THREE}\n\n────────\n❯\n────────\n{}",
+                clock(second)
+            )
+        });
+        let until = Some(at_three());
+        assert_eq!(autonomy.phase(), &Phase::Waiting { until });
+
+        let screen = |second| done_after(20, second, &clock(second));
+        assert_eq!(watched(repeating(1), screen).1, [say("Check it again.")]);
+    }
+
+    #[test]
+    fn work_is_not_over_while_something_else_moves() {
+        for screen in [
+            // Above the input line.
+            &(|second| done_after(60, second, "  notes\n")) as &dyn Fn(i64) -> String,
+            // It says so below the line.
+            &|second| {
+                let status = format!("  14:00:{second:02} · esc to interrupt\n");
+                done_after(20, second, &status)
+            },
+            // Its helpers go on, and it counts for how long.
+            &|second| done_after(20, second, &format!("  Explore  Tests  {second}s\n")),
+            &|second| done_after(20, second, &format!("  ◯ Explore  {second}.1k tokens\n")),
+            &|second| done_after(20, second, &format!("  ● Explore  {second}.1k tokens\n")),
+            // Nobody knows such a screen.
+            &|second| done_after(20, second, &"  a row\n".repeat(5 + second as usize % 2)),
+            // No input line, or none with an edge below it.
+            &|second| format!("❯ fix the login\n\n● Reading\n\n  14:00:{second:02}\n"),
+            &|second| format!("❯ fix the login\n\n● Done.\n\n❯\n\n  14:00:{second:02}\n"),
+        ] {
+            let (autonomy, acts) = watched(repeating(1), screen);
+            assert_eq!(acts, [], "{}", screen(59));
+            assert_eq!(autonomy.phase(), &Phase::Watching, "{}", screen(59));
+        }
     }
 
     #[test]

@@ -581,6 +581,56 @@ pub fn model_present(dir: &Path, precision: Precision) -> bool {
     manifest_present(dir, &manifest_for(precision))
 }
 
+/// How many tries in a row may fail before a download gives up.
+const MAX_TRIES: u32 = 5;
+/// Backoff cap between download retries (2s, 4s, 8s, 16s, 30s… deterministic).
+const BACKOFF_CAP: Duration = Duration::from_secs(30);
+/// What a download has to gain for its tries to count from the start again. A
+/// server that sends a few bytes each time does not keep it going forever.
+const REAL_PROGRESS: u64 = 1 << 20; // 1 MiB
+
+/// Counts the failed tries of one download. A long one over a weak connection
+/// can break off many times and still arrive, because [`download_model`] goes on
+/// where it stopped. So only tries without progress in between add up.
+pub struct Tries {
+    failed: u32,
+    /// The most that was on the disk when the count last began. After a file that
+    /// starts over, the same bytes again are no progress.
+    most: u64,
+}
+
+impl Tries {
+    pub fn new(manifest: &ModelManifest, dest_dir: &Path) -> Self {
+        Self {
+            failed: 0,
+            most: bytes_on_disk(manifest, dest_dir),
+        }
+    }
+
+    /// After a failed try: how long to wait before the next one, or `None` to
+    /// give up.
+    pub fn failed(&mut self, manifest: &ModelManifest, dest_dir: &Path) -> Option<Duration> {
+        let bytes = bytes_on_disk(manifest, dest_dir);
+        if bytes >= self.most + REAL_PROGRESS {
+            self.failed = 0;
+            self.most = bytes;
+        }
+        self.failed += 1;
+        (self.failed < MAX_TRIES).then(|| Duration::from_secs(1 << self.failed).min(BACKOFF_CAP))
+    }
+}
+
+/// How much of a model has arrived, in finished files and partial ones.
+fn bytes_on_disk(manifest: &ModelManifest, dest_dir: &Path) -> u64 {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
+    manifest
+        .files
+        .iter()
+        .map(|file| dest_dir.join(&file.rel_path))
+        .map(|path| size(&path) + size(&partial_of(&path)))
+        .sum()
+}
+
 /// `<path>.partial` sibling used for in-progress downloads.
 fn partial_of(final_path: &Path) -> PathBuf {
     let mut s = final_path.as_os_str().to_owned();
@@ -624,6 +674,76 @@ mod tests {
             std::fs::create_dir_all(parent).expect("create parent");
         }
         std::fs::write(path, b"x").expect("write stub file");
+    }
+
+    #[test]
+    fn a_download_gives_up_only_after_tries_that_bring_nothing() {
+        let dir = unique_dir();
+        let file = |name: &str| ModelFile {
+            url: String::new(),
+            sha256: String::new(),
+            size: 0,
+            rel_path: name.into(),
+        };
+        let manifest = ModelManifest {
+            name: "test".into(),
+            files: vec![file("a.onnx"), file("b.onnx")],
+        };
+        let has = |name: &str, bytes: u64| {
+            let file = File::create(dir.join(name)).unwrap();
+            file.set_len(bytes).unwrap();
+        };
+        let waits = |tries: &mut Tries| tries.failed(&manifest, &dir).map(|wait| wait.as_secs());
+        const MB: u64 = 1 << 20;
+
+        // Without a connection it waits a little longer each time, then ends.
+        has("a.onnx", 5 * MB);
+        has("b.onnx.partial", 10 * MB);
+        let mut tries = Tries::new(&manifest, &dir);
+        let all: Vec<_> = (0..5).map(|_| waits(&mut tries)).collect();
+        assert_eq!(all, [Some(2), Some(4), Some(8), Some(16), None]);
+
+        // Each break after more of the file is the first one again.
+        let mut tries = Tries::new(&manifest, &dir);
+        for more in 11..40 {
+            has("b.onnx.partial", more * MB);
+            assert_eq!(waits(&mut tries), Some(2));
+            assert_eq!(waits(&mut tries), Some(4));
+        }
+        // The last byte of a file gives it its name, and nothing is lost by that.
+        std::fs::rename(dir.join("b.onnx.partial"), dir.join("b.onnx")).unwrap();
+        assert_eq!(waits(&mut tries), Some(8));
+        std::fs::remove_file(dir.join("b.onnx")).unwrap();
+
+        // Little by little counts once it is a megabyte, byte by byte does not.
+        has("b.onnx.partial", 10 * MB);
+        let mut tries = Tries::new(&manifest, &dir);
+        let little: Vec<_> = (1..=6)
+            .map(|n| {
+                has("b.onnx.partial", 10 * MB + n * MB / 3 + n);
+                waits(&mut tries)
+            })
+            .collect();
+        assert_eq!(little, [2, 4, 2, 4, 8, 2].map(Some));
+        has("b.onnx.partial", 10 * MB);
+        let mut tries = Tries::new(&manifest, &dir);
+        let bytes: Vec<_> = (1..=5)
+            .map(|n| {
+                has("b.onnx.partial", 10 * MB + n);
+                waits(&mut tries)
+            })
+            .collect();
+        assert_eq!(bytes[4], None);
+
+        // A server that starts the file over each time brings nothing new.
+        let mut tries = Tries::new(&manifest, &dir);
+        for part in [3, 8, 2, 9] {
+            has("b.onnx.partial", part * MB);
+            assert!(waits(&mut tries).is_some());
+        }
+        has("b.onnx.partial", 7 * MB);
+        assert_eq!(waits(&mut tries), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

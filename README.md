@@ -156,7 +156,7 @@ The [full results](docs/dictation-quality.md) include technical dictation, quiet
 <details>
 <summary><b>Does my audio leave my computer?</b></summary>
 
-The default Parakeet engine processes audio locally. While the microphone is active, local dictation can include up to half a second of audio held in memory before the shortcut. Sign-in, plan checks, updates and model downloads use the network. The app you dictate into receives the resulting text. Developer builds with Cloud explicitly enabled send dictation audio for transcription. See [History and privacy](https://keebye.com/docs/history-and-privacy).
+The default Parakeet engine processes audio locally. While the microphone is active, local dictation can include up to half a second of audio held in memory before the shortcut. Sign-in, plan checks, updates and model downloads use the network. Keebye looks for an update when it starts and then once a day, or again after an hour if it could not. It installs one only when you choose to. The app you dictate into receives the resulting text. Developer builds with Cloud explicitly enabled send dictation audio for transcription. See [History and privacy](https://keebye.com/docs/history-and-privacy).
 </details>
 
 <details>

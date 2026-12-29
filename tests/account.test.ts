@@ -58,17 +58,30 @@ test("without an answer of the service the page says which details are missing o
 
 test("one line says how long it works offline, by the clock that ends first", () => {
   const on = (ms: number) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(ms);
-  // Without a sign-in nothing works, so Pro never lasts longer than that.
-  expect(offlineWords(plan({ signed_in_until_ms: NOW + 9 * DAY }))).toBe(`Pro works offline until ${on(NOW + 7 * DAY)}.`);
-  expect(offlineWords(plan())).toBe(`Pro works offline until ${on(NOW + 6 * DAY)}.`);
-  expect(offlineWords(plan({ signed_in_until_ms: null }))).toBe(`Pro works offline until ${on(NOW + 7 * DAY)}.`);
-  expect(offlineWords(plan({ check: "soon" }))).toMatch(/^Connect to the internet before .* to keep Pro\.$/);
+  expect(offlineWords(plan({ signed_in_until_ms: NOW + 9 * DAY }), NOW)).toBe(`Pro works offline until ${on(NOW + 7 * DAY)}.`);
+  expect(offlineWords(plan({ signed_in_until_ms: null }), NOW)).toBe(`Pro works offline until ${on(NOW + 7 * DAY)}.`);
+  expect(offlineWords(plan({ check: "soon", signed_in_until_ms: NOW + 9 * DAY }), NOW)).toMatch(/^Connect to the internet before .* to keep Pro\.$/);
+  // Without a sign-in nothing works, dictation neither.
+  for (const until of [NOW + 6 * DAY, NOW + 7 * DAY]) {
+    expect(offlineWords(plan({ signed_in_until_ms: until }), NOW)).toBe(`Dictation and Pro work offline until ${on(until)}.`);
+  }
+  expect(offlineWords(plan({ check: "soon" }), NOW)).toMatch(/^Connect to the internet before .* to stay signed in\.$/);
   // The card itself says that Pro is paused.
   for (const state of [free(), plan({ check: "needed", status: "paused", action: "check_plan" }), plan({ pro_until_ms: null })]) {
-    expect(offlineWords(state)).toBe(`Dictation works offline until ${on(NOW + 6 * DAY)}.`);
+    expect(offlineWords(state, NOW)).toBe(`Dictation works offline until ${on(NOW + 6 * DAY)}.`);
   }
-  expect(offlineWords(plan({ pro_until_ms: null, signed_in_until_ms: null }))).toBe("");
-  expect(offlineWords(free({ plan: "signed_out", action: "sign_in" }))).toBe("");
+  expect(offlineWords(plan({ pro_until_ms: null, signed_in_until_ms: null }), NOW)).toBe("");
+  expect(offlineWords(free({ plan: "signed_out", action: "sign_in" }), NOW)).toBe("");
+});
+
+test("the line for offline use names no day that has passed", () => {
+  // A sign-in counts until the next start of Keebye, also when it ran out before.
+  const over = { signed_in_until_ms: NOW - DAY };
+  for (const state of [free(over), plan(over), plan({ ...over, check: "soon" }), plan({ ...over, check: "needed", status: "paused", action: "check_plan", pro_until_ms: NOW - 2 * DAY })]) {
+    expect(offlineWords(state, NOW)).toBe("Your sign-in has run out. Dictation works until you quit Keebye, then you need the internet to sign in.");
+  }
+  // The window was open while the check of Pro ran out.
+  expect(offlineWords(plan({ pro_until_ms: NOW - DAY }), NOW)).toMatch(/^Dictation works offline until /);
 });
 
 test("under it stands when the plan was checked, and that nobody has to do it", () => {
@@ -91,6 +104,10 @@ test("one line says what is kept on this computer and what is not, as far as it 
   expect(keptWords(free(), null)).toBe(`Your dictations for 30 days and your dictionary. ${online}`);
   expect(keptWords(plan(), { recording_enabled: false, problem: null })).toBe(`Your dictionary and your chats with Kee, but no new dictations. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: null })).toBe(`Your dictionary, but no new dictations. ${online}`);
+  // Chats and runs stay when Pro ends.
+  expect(keptWords(free(), { recording_enabled: true, problem: null, chats: true, runs: true })).toBe(`Your dictations for 30 days, your dictionary, your chats with Kee and your list of open runs. ${online}`);
+  expect(keptWords(free(), { recording_enabled: false, problem: null, chats: true, runs: false })).toBe(`Your dictionary and your chats with Kee, but no new dictations. ${online}`);
+  expect(keptWords(plan(), { recording_enabled: true, problem: null, chats: false, runs: true })).toBe(`Your dictations for 30 days, your dictionary, your chats with Kee and your list of open runs. ${online}`);
   // Switching history off deletes nothing.
   expect(keptWords(plan(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary, your chats with Kee and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
   expect(keptWords(free(), { recording_enabled: false, problem: null }, true)).toBe(`Your dictionary and your earlier dictations until they are 30 days old, but no new ones. ${online}`);
@@ -155,6 +172,8 @@ const buttons = () => [...document.querySelectorAll<HTMLButtonElement>(".pass-st
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // The page asks the clock which days of the samples have passed.
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   document.documentElement.innerHTML = readFileSync("settings.html", "utf8");
   report = vi.fn(); reload = vi.fn();
   ipc.emit.mockResolvedValue(undefined);
@@ -162,7 +181,7 @@ beforeEach(() => {
   replies = { account_plan_now: () => plan({ answered: null }), account_plan_refresh: () => plan(), auth_open_site: () => undefined, auth_logout: () => undefined };
   ipc.invoke.mockImplementation(async (command: string) => { if (!replies[command]) throw `Command ${command} not found`; return replies[command](); });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 test("the page loads, then shows one plan with one action", async () => {
   expect(el("account-pass").getAttribute("aria-busy")).toBe("true");
@@ -239,7 +258,7 @@ test("Check now stands in the row for offline use, for Pro only", async () => {
   account.render(ada, true); await settle();
   expect(el("offline-row").contains(el("pro-check")) && el("offline-row").contains(el("account-offline"))).toBe(true);
   expect(el("account-checked").textContent).toMatch(/^Checked .* Keebye does this by itself while you are online\.$/);
-  expect(el("account-offline").textContent).toMatch(/^Pro works offline until/);
+  expect(el("account-offline").textContent).toMatch(/^Dictation and Pro work offline until/);
   expect(el("pro-check").hidden).toBe(false);
   replies.account_plan_refresh = () => plan({ verified_at_ms: Date.now() });
   el("pro-check").click(); await settle();
@@ -249,15 +268,19 @@ test("Check now stands in the row for offline use, for Pro only", async () => {
   account.render({ ...ada, session_revision: 5 }, true); await settle();
   expect(el("account-offline").dataset.tone).toBe("warn");
   expect(el("pro-check").hidden).toBe(false);
-  replies.account_plan_now = () => free();
+  replies.account_plan_now = () => free({ signed_in_until_ms: NOW - 1 });
   account.render({ ...ada, session_revision: 6 }, false); await settle();
+  expect(el("account-offline").textContent).toMatch(/^Your sign-in has run out\./);
+  expect(el("account-offline").dataset.tone).toBe("warn");
+  replies.account_plan_now = () => free();
+  account.render({ ...ada, session_revision: 7 }, false); await settle();
   expect(el("account-offline").textContent).toMatch(/^Dictation works offline until/);
   expect(el("account-offline").dataset.tone).toBe("");
   expect(el("pro-check").hidden).toBe(true);
   expect(el("account-checked").textContent).toBe("Your sign-in renews itself while you are online.");
   // Nothing is known about how long: then there is no such row.
   replies.account_plan_now = () => free({ signed_in_until_ms: null });
-  account.render({ ...ada, session_revision: 7 }, false); await settle();
+  account.render({ ...ada, session_revision: 8 }, false); await settle();
   expect(el("offline-row").hidden).toBe(true);
 });
 
@@ -278,7 +301,6 @@ test("a check of one account answers nothing about the next, which is asked for 
 });
 
 test("what came of a check stays true while the page stays open", async () => {
-  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   try {
     const account = page();
     account.render(ada, true); await settle();
@@ -417,6 +439,7 @@ test("signing out says what is lost and asks once", async () => {
   expect(document.querySelector<HTMLElement>(".account-foot")!.hidden).toBe(true);
   expect(el("sign-out-answer").hidden).toBe(false);
   expect(el("sign-out-lost").textContent).toContain("Open drafts are cleared, and tasks and chats that are at work end.");
+  expect(el("sign-out-lost").textContent).toContain("Open terminals keep running, but the list of runs to continue is deleted.");
   expect(el("sign-out-lost").textContent).toContain("Your chats with Kee are hidden until you are back.");
   expect(el("sign-out-answer").getAttribute("aria-describedby")).toBe("sign-out-lost");
   // The answer that keeps everything stands where the pointer is after the first click.
@@ -566,7 +589,7 @@ test("nothing below the card is seen before it has its place, and it never waits
   const waits = () => "waiting" in el("panel-account").dataset;
   let answer!: (value: unknown) => void;
   replies.insights_stats = () => new Promise(resolve => { answer = resolve; });
-  vi.useFakeTimers();
+  vi.useRealTimers(); vi.useFakeTimers();
   try {
     const account = page();
     account.render(ada, true); account.opened(); await settle();

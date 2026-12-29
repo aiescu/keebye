@@ -3,9 +3,9 @@
 // already stays while the chat grows, so nothing jumps and no selection is lost.
 
 import { preventHeldActivation } from "./activation";
-import type { Answer, Chat, ChatRow, Note, Step, Works } from "./chat-calls";
+import type { Chat, ChatRow, Note, Step, Works } from "./chat-calls";
 import { drawMarkdown, type Reader } from "./chat-markdown";
-import { stands, turns, worked, type Turn } from "./chat-state";
+import { interrupted, stands, turns, worked, type Turn } from "./chat-state";
 import { figure, setFigure } from "./figures";
 import { hover, iconButton, make, symbol, textButton, write } from "./terminal-dom";
 import { AGENTS } from "./terminal-state";
@@ -33,7 +33,7 @@ const GLYPHS: Record<Step["icon"], string> = { read: "menu-book", edit: "edit", 
 export const other = (works: Works): Works => works === "claude" ? "codex" : "claude";
 
 /** Child nodes with a key each. The ones that are still wanted stay the same nodes. */
-function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create: (one: T) => HTMLElement, fill: (node: HTMLElement, one: T) => void): void {
+export function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create: (one: T) => HTMLElement, fill: (node: HTMLElement, one: T) => void): void {
   const known = new Map(([...box.children] as HTMLElement[]).map(node => [node.dataset.key!, node]));
   wanted.forEach((one, i) => {
     const id = key(one);
@@ -47,7 +47,9 @@ function keep<T>(box: HTMLElement, wanted: T[], key: (one: T) => string, create:
 }
 
 export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
-  let shown: string | null = null, since = NaN;
+  let shown: string | null = null;
+  /** When the work began, and when this page saw it begin again. NaN: nobody knows. */
+  let since = NaN, again = NaN, rests = false;
   /** What each turn was drawn from. An item that has not changed is the same object. */
   const drawn = new WeakMap<HTMLElement, unknown[]>();
 
@@ -69,9 +71,13 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
     if (state === "running") node.append(make("span", "took"));
   }
 
-  const drawSteps = (list: HTMLElement, steps: (Step | Answer)[]) => keep(list, steps, one => one.kind + one.seq,
+  const drawSteps = (list: HTMLElement, steps: Turn["work"]) => keep(list, steps, one => one.kind + one.seq,
     one => make("div", one.kind === "step" ? "step" : "aside"),
-    (node, one) => { if (one.kind === "step") drawStep(node, one); else drawMarkdown(node, one.text, owner); });
+    (node, one) => {
+      if (one.kind === "step") drawStep(node, one);
+      else if (one.kind === "agent") drawMarkdown(node, one.text, owner);
+      else { node.dir = "auto"; write(node, one.text); }
+    });
 
   /** What the button of a note says, and what it does. While the chat waits for its limit, that can be taken back. */
   function noteButton(action: Action, { works, keepGoing, retryAt }: ChatRow): [label: string, hover: string] {
@@ -80,7 +86,7 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
       case "update": return ["How to update", "Opens the page of its maker in your browser"];
       case "retry": return ["Try again", "Sends your last message once more"];
       case "pro": return ["See plans", "Opens the plans in your browser"];
-      case "otherAgent": return ["Continue with " + AGENTS[other(works)], "Hands this chat over, with everything said so far"];
+      case "otherAgent": return ["Continue with " + AGENTS[other(works)], "Hands over what was said in this chat. If it is very long, only the newest part."];
       case "keepGoing": return keepGoing && retryAt ? ["Do not go on", "Nothing starts by itself then"] : ["Keep going after the reset", "This computer has to stay on until then"];
     }
   }
@@ -144,11 +150,13 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
 
   return {
     draw(chat, name) {
-      if (shown !== (chat?.id ?? null)) box.replaceChildren();
+      if (shown !== (chat?.id ?? null)) { box.replaceChildren(); again = NaN; rests = false; }
       shown = chat?.id ?? null;
       if (!chat) return;
-      const all = turns(chat.items, chat.state === "working"), last = all[all.length - 1];
-      since = last && !last.over && last.you ? Date.parse(last.you.at) : NaN;
+      const works = chat.state === "working", all = turns(chat.items, works), last = all[all.length - 1];
+      if (works && rests) again = Date.now();
+      rests = !works;
+      since = !works || !last?.you ? NaN : interrupted(last) ? again : Date.parse(last.you.at);
       keep(box, all, turn => String((turn.you ?? turn.answer ?? turn.work[0] ?? turn.now[0] ?? turn.notes[0]).seq), makeTurn, (root, turn) => fillTurn(root, turn, chat, name, turn === last));
     },
     tick(now) {

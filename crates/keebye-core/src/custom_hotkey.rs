@@ -273,9 +273,15 @@ impl ChordMachine {
     }
     /// The listener was off and can have missed the release. A key that is up
     /// again owns nothing, or its next press would be taken for a repeat.
-    pub fn resync(&mut self, down: bool) {
-        if !down {
-            self.held = Held::Up;
+    pub fn resync(&mut self) {
+        self.held = Held::Up;
+    }
+    /// The key is up and nobody saw it go (see [`HotkeyMachine::missed_up`]).
+    pub fn missed_up(&mut self, at_ms: u64, now_ms: u64, mut emit: impl FnMut(Cmd) -> bool) {
+        self.resync();
+        let cmd = self.machine.missed_up(at_ms, now_ms);
+        if cmd != Cmd::None {
+            emit(cmd);
         }
     }
     /// The physical key can be up while a tap recording is still active.
@@ -389,17 +395,16 @@ mod tests {
             (owned, sent)
         };
         assert_eq!(press(&mut m, event(true, 0)), (true, Cmd::StartRecording));
-        // macOS paused the listener. The key is still down at first.
-        assert!(m.cancel(|_| true));
-        m.resync(true);
-        let mut repeat = event(true, 500);
-        repeat.repeat = true;
-        assert_eq!(press(&mut m, repeat), (true, Cmd::None));
-        // This time it was released before the listener was back.
-        m.resync(false);
+        // macOS paused the listener, and the key came up meanwhile.
+        let mut sent = Vec::new();
+        m.missed_up(600, 800, |cmd| {
+            sent.push(cmd);
+            true
+        });
+        assert_eq!(sent, [Cmd::StopAndInsert]);
         assert_eq!(press(&mut m, event(true, 900)), (true, Cmd::StartRecording));
         assert!(m.cancel(|_| true));
-        m.resync(false);
+        m.resync();
         // A plain K is ordinary typing.
         let mut letter = event(true, 1500);
         letter.modifiers = Modifiers::default();

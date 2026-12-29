@@ -10,7 +10,9 @@ Kee needs Claude Code or Codex, installed and signed in.
 
 - With one of them there is nothing to set up.
 - With both, Keebye asks once which one Kee should work with.
-- With neither, the page has a link to each. Install one, sign in there once, and choose **Check again**.
+- When Keebye finds neither, the page has a link to each. Install one, sign in there once, and choose **Check again**.
+
+Keebye looks where Homebrew, npm and the makers' own installers put programs, and in the folders of nvm, fnm, mise, asdf, Volta, pnpm and Bun. On Windows it goes by your `PATH` and also looks where npm and fnm put programs. It does not read the startup files of your shell. If it cannot find an agent that works in your terminal, install that agent again the way its maker shows.
 
 An older Claude Code or Codex may not know everything that Keebye asks it for. The options of a chat were compared with the help of Claude Code 2.1.357 and Codex 0.179.0. Older versions were not tried, so if yours is older and a chat does not start, update it first.
 
@@ -56,7 +58,7 @@ Kee is also told never to commit, push, publish, send or pay. Read what Kee chan
 
 - **Signed out.** If Claude Code or Codex asks for a sign-in, the chat says so. **Sign in** opens it in a terminal, where you sign in. Keebye never sees that login. **Back to the chat**, over that terminal, leads back. Then choose **Try again**.
 - **Too old.** If Claude Code or Codex does not know what Keebye asks it for, the chat says so and leads you to its maker's page about updates. Update it, then choose **Try again**.
-- **Usage limit.** The chat says when the limit resets, if the agent named a time. **Keep going after the reset** lets Keebye wait and go on by itself, and **Do not go on** takes that back. It is off until you choose it, Keebye has to stay open, and it gives up when the limit comes back three times in a row with nothing done in between. **Continue with Codex** or **Continue with Claude Code** hands your last message to the other one, together with what was said in the chat. That goes to its provider then. Keebye never switches between accounts.
+- **Usage limit.** The chat says when the limit resets, if the agent named a time. **Keep going after the reset** lets Keebye wait and go on by itself, and **Do not go on** takes that back. It is off until you choose it, Keebye has to stay open, and it gives up when the limit comes back three times in a row with nothing done in between. **Continue with Codex** or **Continue with Claude Code** hands your last message to the other one, together with what was said in the chat. Of a very long chat it gets the newest 128 KB and is told that the rest is missing. That goes to its provider then. Keebye never switches between accounts.
 - **After a restart.** If you quit Keebye or sign out while Kee works, the work ends there. The chat says so and offers **Try again**. Nothing starts by itself.
 
 ## What leaves your computer
@@ -71,6 +73,6 @@ The chats stand in the list at the left, the newest first. ⌘N (Ctrl+Shift+N on
 
 Keebye keeps the chats on this computer, in the same file as your dictation history, which is encrypted while **Lock saved history** is on. They belong to the account you are signed in with. Signing out hides them, and they are back when you sign in again.
 
-Chats are not deleted after 30 days like dictations. Keebye keeps the 100 chats you used last, and of a very long chat the newest part, up to 400 entries or 1 MB. A message can have 20,000 characters.
+Chats are not deleted after 30 days like dictations. Keebye keeps the 100 chats you used last, and of a very long chat the newest part, up to 400 entries or 1 MB. Your last message always stays. One answer is kept up to 64 KB, and the chat says so when it was longer. A message can have 20,000 characters.
 
 Delete a chat to remove it from that file. Claude Code and Codex also keep their conversations in their own folders. Keebye does not touch those, so delete them there if you want them gone.

@@ -236,7 +236,7 @@ fn frame_of(win: &WebviewWindow) -> Option<(Frame, f64)> {
     frame(at.into(), size.into(), win.scale_factor().ok()?)
 }
 
-fn display(monitor: &Monitor) -> Option<Display> {
+pub(super) fn display(monitor: &Monitor) -> Option<Display> {
     let work = monitor.work_area();
     let (work, scale) = frame(
         work.position.into(),

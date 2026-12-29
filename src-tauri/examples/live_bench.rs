@@ -44,6 +44,7 @@ fn main() -> anyhow::Result<()> {
 
     use keebye_core::gain;
     use keebye_core::hotkey::Cmd;
+    use keebye_core::languages::Languages;
     use keebye_core::metrics::DictationMetrics;
     use keebye_core::segment::Word;
     use keebye_core::session::{
@@ -147,6 +148,7 @@ fn main() -> anyhow::Result<()> {
                 terminal: None,
                 command_target: None,
                 names: Vec::new(),
+                languages: Languages::default(),
             }
         }
     }

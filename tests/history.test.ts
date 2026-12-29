@@ -711,11 +711,11 @@ test('a dictation in History reads like one on Home, with all of its words and i
 test('Clear all says before each of its two clicks what it will do', async () => {
   await openHistory([note(1)]);
   const clear = document.querySelector<HTMLButtonElement>('#clear')!;
-  expect(clear.dataset.hover).toBe('Deletes all saved text on this device. Keebye asks once more.');
+  expect(clear.dataset.hover).toBe('Deletes all saved dictations. Your chats with Kee stay. Keebye asks once more.');
   clear.click();
-  expect(clear.dataset.hover).toBe('Click now to delete everything. There is no undo.');
+  expect(clear.dataset.hover).toBe('Click now to delete all saved dictations. There is no undo.');
   clear.blur(); window.dispatchEvent(new Event('blur'));
-  expect(clear.dataset.hover).toBe('Deletes all saved text on this device. Keebye asks once more.');
+  expect(clear.dataset.hover).toBe('Deletes all saved dictations. Your chats with Kee stay. Keebye asks once more.');
 });
 
 test('copying in History confirms on the button, as on Home, and a refused clipboard says how to copy', async () => {

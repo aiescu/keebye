@@ -1,4 +1,4 @@
-// The top bar's search: find a setting or integration by name and go to it.
+// The top bar's search: find a page, a setting or an integration by name and go to it.
 // It searches what the page already shows (labels and their one-line
 // descriptions), so there is no index to keep in step with the markup.
 
@@ -13,8 +13,14 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, 
 
 function entries(): Entry[] {
   const list: Entry[] = [];
-  // The Factory has a window of its own. Its entry stands in the sidebar of this one.
-  list.push({ title: "Factory", alias: "kee chat coding tasks agents review", text: "terminals claude code codex", page: "", pageLabel: "Own window", target: document.getElementById("open-factory")! });
+  // The pages as the sidebar names them. They come first, before a setting of the same name.
+  for (const node of document.querySelectorAll<HTMLElement>('.sidebar [role="tab"], #open-factory')) {
+    const title = node.getAttribute("aria-label")!;
+    // The Factory has a window of its own. Its entry stands in the sidebar of this one.
+    if (node.id === "open-factory") list.push({ title, alias: "kee chat coding tasks agents review", text: "terminals claude code codex", page: "", pageLabel: "Own window", target: node });
+    else if (node.id === "tab-invite") list.push({ title, text: "share recommend link message mail", page: "invite", pageLabel: "Page", target: document.getElementById("invite-text")! });
+    else list.push({ title, text: "", page: node.id.slice(4), pageLabel: "Page", target: node });
+  }
   // Only public destination names. Never index a draft, job or project.
   for (const label of document.querySelectorAll<HTMLLabelElement>("#draft-modes label")) {
     const radio = label.querySelector("input");
@@ -29,7 +35,6 @@ function entries(): Entry[] {
   list.push({ title: "Your plan", text: "account billing payment price upgrade pro free offline", page: "account", pageLabel: "Account", target: document.getElementById("account-pass")! });
   const leave = document.getElementById("sign-out-ask")!;
   if (!leave.hidden) list.push({ title: "Sign out", alias: "log out", text: "", page: "account", pageLabel: "Account", target: leave });
-  list.push({ title: "Invite friends", text: "share recommend link message mail", page: "invite", pageLabel: "Invite friends", target: document.getElementById("invite-text")! });
   let counter = 0;
   for (const row of document.querySelectorAll<HTMLElement>(".set-row, .int-row, .group")) {
     const panel = row.closest<HTMLElement>("[role='tabpanel']");
@@ -58,6 +63,12 @@ function destination(target: HTMLElement): HTMLElement {
   return target.querySelector("#translate-english:disabled") ? source.closest<HTMLElement>(".set-row")! : target;
 }
 
+/** A short light on what was looked for. */
+export function lightUp(target: HTMLElement): void {
+  target.dataset.found = "true";
+  setTimeout(() => { delete target.dataset.found; }, 1600);
+}
+
 export function wireSearch(): void {
   const input = document.getElementById("dashboard-search") as HTMLInputElement;
   const results = document.getElementById("search-results")!;
@@ -72,8 +83,8 @@ export function wireSearch(): void {
     if (entry.category) document.querySelector<HTMLButtonElement>(`.int-cat[aria-controls="${entry.category}"]`)?.click();
     const target = destination(entry.target);
     openPage(entry.page, target.id);
-    target.dataset.found = "true";
-    setTimeout(() => { delete target.dataset.found; }, 1600);
+    // An open page is marked in the sidebar already.
+    if (!target.matches('[role="tab"]')) lightUp(target);
   };
   const render = () => {
     results.replaceChildren(...matches.map((entry, index) => {

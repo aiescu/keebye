@@ -312,6 +312,25 @@ impl HotkeyMachine {
         }
     }
 
+    /// The key is up and nobody saw it go. `at_ms` is when that seems to have
+    /// been, which cannot be before the press. A press under way ends as at a
+    /// release. Only a first tap is never cancelled for its length: that is a
+    /// guess here, and the person may be speaking.
+    pub fn missed_up(&mut self, at_ms: u64, now_ms: u64) -> Cmd {
+        if self.mode == Mode::TapStarting {
+            self.mode = Mode::TapOn;
+            Cmd::None
+        } else if self.is_held() {
+            self.key_up(if at_ms < self.pressed_at_ms {
+                now_ms
+            } else {
+                at_ms
+            })
+        } else {
+            Cmd::None
+        }
+    }
+
     /// Another key, button or wheel event turned the press into a shortcut.
     /// For taps and modified holds, cancel an accidental start or leave the
     /// current recording running. A plain hold goes on, since it may yet be a
@@ -496,6 +515,54 @@ mod tests {
             m.key_up(HOLD_THRESHOLD.as_millis() as u64),
             Cmd::StopAndInsert
         );
+    }
+
+    #[test]
+    fn a_release_that_was_missed_ends_a_hold_and_keeps_its_words() {
+        for modified in [false, true] {
+            let mut m = HotkeyMachine::new();
+            assert_eq!(m.preset_down(1_000, modified), Cmd::StartRecording);
+            // Up since 9,000, and noticed a second later.
+            assert_eq!(m.missed_up(9_000, 10_000), Cmd::StopAndInsert);
+            assert!(!m.is_active());
+            assert_eq!(m.missed_up(9_000, 10_000), Cmd::None);
+            // The time of another key. This one is up since some time later.
+            assert_eq!(m.preset_down(20_000, modified), Cmd::StartRecording);
+            assert_eq!(m.missed_up(3_000, 29_000), Cmd::StopAndInsert);
+        }
+    }
+
+    #[test]
+    fn a_missed_release_leaves_a_recording_that_goes_on_by_itself() {
+        // A quick tap under the hold trigger, and the first tap under the other.
+        for trigger in [Trigger::Hold, Trigger::Tap] {
+            let mut m = HotkeyMachine::new();
+            m.set_trigger(trigger);
+            assert_eq!(m.key_down(1_000), Cmd::StartRecording);
+            assert_eq!(m.missed_up(1_150, 2_600), Cmd::None);
+            assert!(m.is_active() && !m.is_held());
+            // The key is up now, so there is nothing more to miss.
+            assert_eq!(m.missed_up(50_000, 50_000), Cmd::None);
+            // The press that ends it, with its release missed as well.
+            assert_eq!(m.key_down(60_000), Cmd::None);
+            assert_eq!(m.missed_up(60_100, 61_500), Cmd::StopAndInsert);
+            assert!(!m.is_active());
+        }
+        // Another key moved later than this one. The tap may have been short.
+        let mut m = HotkeyMachine::new();
+        m.set_trigger(Trigger::Tap);
+        assert_eq!(m.key_down(1_000), Cmd::StartRecording);
+        assert_eq!(m.missed_up(2_400, 2_600), Cmd::None);
+        assert!(m.is_active() && !m.is_held());
+    }
+
+    #[test]
+    fn a_missed_release_without_a_recording_tells_and_starts_nothing() {
+        let mut m = HotkeyMachine::new();
+        m.pass(0, false);
+        assert_eq!(m.missed_up(900, 1_000), Cmd::None);
+        assert_eq!(m.take_note(), None);
+        assert!(!m.is_active());
     }
 
     #[test]

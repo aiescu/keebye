@@ -44,7 +44,7 @@ let replies: Record<string, (args: any) => unknown>;
 let events: Record<string, (event: { payload: unknown }) => void>;
 let tasks: ReturnType<typeof import("../src/tasks").createTasks>;
 /** The window around the tasks: here every task has its pane. */
-let room: { host: ReturnType<typeof vi.fn>; review: ReturnType<typeof vi.fn>; started: ReturnType<typeof vi.fn>; show: ReturnType<typeof vi.fn>; changed: ReturnType<typeof vi.fn> };
+let room: { host: ReturnType<typeof vi.fn>; review: ReturnType<typeof vi.fn>; started: ReturnType<typeof vi.fn>; show: ReturnType<typeof vi.fn>; changed: ReturnType<typeof vi.fn>; reader: Record<"open" | "copy", ReturnType<typeof vi.fn>> };
 /** The ids whose pane is closed. */
 let closed: Set<string>;
 let saves: number;
@@ -99,7 +99,7 @@ beforeEach(() => {
       panes.append(pane);
       return pane;
     }),
-    review: vi.fn(), started: vi.fn(), show: vi.fn(),
+    review: vi.fn(), started: vi.fn(), show: vi.fn(), reader: { open: vi.fn(), copy: vi.fn() },
     // A task that is gone takes its pane along.
     changed: vi.fn(() => {
       const ids = new Set(tasks.runs(Date.now(), new Map(), () => false).map(run => run.id));
@@ -736,11 +736,11 @@ test("Factory with no agent is explained, and Check again recovers", async () =>
   replies.tasks_status = () => ({ available: false, name: null });
   await boot();
   expect(el("start-workspace").hidden).toBe(true);
-  expect(el("start-notice-text").textContent).toContain("Install Claude Code or Codex");
+  expect(el("start-notice-text").textContent).toContain("cannot find Claude Code or Codex");
   expect(el("start-notice-action").textContent).toBe("Check again");
   replies.tasks_status = () => ({ available: false, name: "Factory" });
   el("start-notice-action").click(); await settle();
-  expect(el("start-notice-text").textContent).toContain("Install Claude Code or Codex");
+  expect(el("start-notice-text").textContent).toContain("cannot find Claude Code or Codex");
   replies.tasks_status = () => ({ available: true, name: "Factory" });
   el("start-notice-action").click(); await settle();
   expect(el("start-workspace").hidden).toBe(false);
@@ -899,7 +899,7 @@ test("a task, the agent's words and your answer take their direction from their 
   // The direction alone would turn the lines, but leave them at the left of the row.
   const starts = (id: string, selector: string) => [...row(id).querySelectorAll<HTMLElement>(selector)].map(node => `${node.dir}, ${node.style.textAlign}`);
   expect(starts("asks", ".task-row-title, .task-row-question > p")).toEqual(["auto, start", "auto, start"]);
-  expect(starts("done", ".task-row-summary")).toEqual(["auto, start"]);
+  expect(row("done").querySelector<HTMLElement>(".task-row-summary > p")!.dir).toBe("rtl");
   expect(starts("run", ".act-text, .act-detail")).toEqual(["auto, start", "auto, start", "auto, start"]);
   expect(part("asks", "answer").dir).toBe("auto");
 });
@@ -919,7 +919,7 @@ test("a long answer is shown whole in a box the keyboard can scroll, and keeps i
   const list = (step: string) => [job("busy", "running", { summary: step }), job("long", "done", { summary: report }), job("short", "done")];
   await openTasks(list("Reading files"));
   const box = part("long", "message");
-  expect(box.textContent).toBe(report); expect(box.tabIndex).toBe(0);
+  expect([...box.querySelectorAll("ol > li")].map((item, n) => `${n + 1}. ${item.textContent}`).join("\n")).toBe(report); expect(box.tabIndex).toBe(0);
   expect(box.getAttribute("role")).toBe("group"); expect(box.getAttribute("aria-label")).toBe("Result: Task long");
   // A short answer needs no box, and no extra stop on the way through the list.
   expect(part("short", "message")).toBeNull(); expect(row("short").textContent).toContain("Fixed in two files.");
@@ -951,6 +951,24 @@ test("a long message that asks something is whole too, and opens where it asks",
   // The browser keeps a reversed column at its end until someone scrolls up.
   expect(rule(".task-row-question .task-row-long")).toContain("flex-direction: column-reverse;");
   expect(rule(".task-row-question > p")).toContain("white-space: pre-wrap;");
+});
+
+test("a result is drawn like an answer in a chat, and keeps the keyboard when it is drawn again", async () => {
+  const summary = "## Done\n\nI changed **two** files, see [the guide](https://example.com/guide):\n\n- `docs/a.md`\n- docs/b_c.md\n\n```sh\nnpm test\n```";
+  await openTasks([job("x", "done", { summary })]);
+  const result = () => row("x").querySelector<HTMLElement>(".task-row-summary")!;
+  expect([...result().children].map(node => node.tagName)).toEqual(["H5", "P", "UL", "DIV"]);
+  expect(result().textContent).not.toMatch(/##|\*\*|`/);
+  expect([...result().querySelectorAll("li")].map(item => item.textContent)).toEqual(["docs/a.md", "docs/b_c.md"]);
+  const link = result().querySelector("a")!, copy = result().querySelector("button")!;
+  link.click(); copy.click();
+  expect(room.reader.open.mock.calls).toEqual([["https://example.com/guide"]]);
+  expect(room.reader.copy.mock.calls).toEqual([["npm test", copy]]);
+  link.focus();
+  replies.tasks_list = () => [job("x", "done", { summary, verification: "reported_pass" })];
+  events["tasks-changed"]({ payload: null }); await settle();
+  expect(link.isConnected).toBe(false);
+  expect(document.activeElement).toBe(row("x"));
 });
 
 test("answering a task that needs you sends the job id and the text", async () => {

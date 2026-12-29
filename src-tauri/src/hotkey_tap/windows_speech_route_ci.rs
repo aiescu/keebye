@@ -55,6 +55,7 @@ impl Policy for Plain {
             terminal: None,
             command_target: Some(keebye_core::devtext::Target::Agent),
             names: vec![],
+            languages: Default::default(),
         }
     }
 }

@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use keebye_core::languages::Languages;
 use keebye_core::polish_prompt::DEADLINE_CEILING_MS;
 use keebye_lib::polish::{self, LocalLlmPolisher, PolishState};
 
@@ -62,7 +63,7 @@ fn real_model_cleans_without_answering_and_stays_bounded() {
 
     let mut llm_wins = 0;
     for (input, must, must_not) in cases {
-        let trace = polisher.trace(input);
+        let trace = polisher.trace(input, &Languages::default());
         let out = trace.final_text.to_lowercase();
         println!(
             "{input}\n  -> {}\n  [{} ms, {}]",
@@ -107,7 +108,7 @@ fn real_model_cleans_without_answering_and_stays_bounded() {
         ("please type `git add -p` in the note", &["`git add -p`"]),
     ];
     for (input, literals) in protected {
-        let out = polisher.trace(input).final_text;
+        let out = polisher.trace(input, &Languages::default()).final_text;
         for literal in *literals {
             assert!(
                 out.contains(literal),

@@ -105,6 +105,11 @@ pub struct AppleSpeechEngine {
     recognizer: Retained<SFSpeechRecognizer>,
 }
 
+/// The language that an engine without a locale of its own listens in: "en_US".
+pub fn system_language() -> String {
+    NSLocale::currentLocale().localeIdentifier().to_string()
+}
+
 impl AppleSpeechEngine {
     /// Construct an on-device recognizer for `locale` (a BCP-47 identifier such
     /// as `"en-US"`), or the **system default locale** when `None`.
