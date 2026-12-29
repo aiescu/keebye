@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { preventHeldActivation, write } from "./activation";
 import { copyText, confirmCopied } from "./copy";
 import { factoryKeys, factoryShortcut, formatHotkey, isWindows, shortcutFailure } from "./custom-hotkey";
-import { altGrHint, conflictingKeys, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
+import { altGrHint, conflictingKeys, customHint, desktopNote, destinations, draftGesture, isDestination, quickPair, reservedForAltGr, shortcutOrder, type Destination } from "./factory-route";
 import type { Settings } from "./settings-types";
 
 type Apply = (mutate: (s: Settings) => void) => Promise<boolean>;
@@ -414,7 +414,7 @@ export function createFactory(apply: Apply) {
     el("draft-output").textContent = !usable ? "Preview" : on ? name : taken ? "Factory" : "Preview";
     el("draft-output").dataset.hover = (on || taken) && usable ? "Where your words go with this shortcut" : "Nothing goes anywhere yet. This shortcut is not active.";
     const tap = next.dictation_mode === "tap";
-    el("start-shortcut-label").textContent = refused ? "Check shortcut" : !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
+    el("start-shortcut-label").textContent = refused ? "Check shortcut" : next.hotkey === "Custom" ? "Pick a single key" : !usable ? "Choose two keys" : tap ? "Hold, then tap" : "Hold in order";
     const keys = el("start-shortcut");
     keys.hidden = !usable;
     const [first, second] = factoryKeys(next);
@@ -424,7 +424,7 @@ export function createFactory(apply: Apply) {
     keys.parentElement!.dataset.active = String((on || taken) && usable);
     const note = !known ? "Update Keebye before using this shortcut."
       : refused ? "Choose a working dictation shortcut in Settings before drafting by voice."
-      : next.hotkey === "Custom" ? "A custom shortcut always dictates. Pick a single key to draft with it."
+      : next.hotkey === "Custom" ? customHint("draft")
       : reservedForAltGr(next) ? altGrHint
       : !usable ? "Choose two different keys for this shortcut."
       : taken ? draftGesture(next) + (tap ? " Review the task in the Factory before it starts." : " Release to review the task in the Factory.")
@@ -450,6 +450,9 @@ export function createFactory(apply: Apply) {
     speak.checked = taken;
     speak.disabled = saving || (!coding && !taken);
     el("task-speak-hint").textContent = !coding ? "Part of Keebye Pro."
+      : refused ? "Choose a working dictation shortcut before speaking a task."
+      : next.hotkey === "Custom" ? customHint("speak a task")
+      : reservedForAltGr(next) ? altGrHint
       : !usable ? "Choose two different keys for this shortcut."
       : `Hold ${shortcutOrder(next)} and say what should get done. You check it in the Factory before anything runs.${desktop && next.factory_target ? ` Now these keys draft in ${name}.` : ""}`;
     refreshControls();

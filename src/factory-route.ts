@@ -40,7 +40,9 @@ export function reservedForAltGr({ hotkey, factory_modifier }: Pair): boolean {
     || (hotkey === "RightOption" && factory_modifier === "Control"));
 }
 
-export const altGrHint = "Keebye reserves this shortcut for AltGr. Choose Right Shift + Right Ctrl to draft.";
+export const altGrHint = "Keebye reserves this shortcut for AltGr. Choose Right Shift + Right Ctrl instead.";
+/** No second key helps then: the listener knows a custom shortcut only as dictation. */
+export const customHint = (to: string) => `A custom shortcut always dictates. Pick a single key to ${to} with it.`;
 
 export function conflictingKeys(pair: Pair): boolean {
   const { hotkey, factory_modifier: modifier } = pair;
