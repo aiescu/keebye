@@ -28,6 +28,7 @@ import { conflictingKeys, shortcutOrder, tapStopHint } from "./factory-route";
 import { uiError } from "./ui-error";
 import { jobRun, type News, type Run } from "./room-state";
 import { appLabel } from "./app-icons";
+import { drawMarkdown, type Reader } from "./chat-markdown";
 import { agentName } from "./targets";
 
 export interface Project { id: string; name: string; detail?: string }
@@ -100,6 +101,8 @@ export interface Room {
   show(id: string): void;
   /** The tasks or the draft are not what they were. */
   changed(): void;
+  /** For the links and the code in a result, as in a chat. */
+  reader: Reader;
 }
 
 /** Everything about a draft that its window would lose. The app keeps it in memory. */
@@ -1185,8 +1188,7 @@ export function createTasks(apply: Apply, room: Room) {
     const hover = <T extends HTMLElement>(node: T, text: string): T => { node.dataset.hover = text; return node; };
     control(row, "row").tabIndex = -1;
     // The agent's words, whole. Long ones scroll in a box the keyboard can reach.
-    const message = (name: string, text: string, className = ""): HTMLElement => {
-      const node = prose(className, text);
+    const message = (name: string, text: string, node: HTMLElement = prose("", text)): HTMLElement => {
       if (isLong(text)) {
         control(node, "message").classList.add("task-row-long");
         node.tabIndex = 0;
@@ -1253,8 +1255,10 @@ export function createTasks(apply: Apply, room: Room) {
       row.append(box);
     }
     if ((state === "done" || state === "failed" || state === "running") && job.summary) {
-      const reset = state === "failed" && job.limit?.resets_at;
-      row.append(message("Result", reset ? `${job.summary} ${resetNote(reset)}` : job.summary, "task-row-summary"));
+      const reset = state === "failed" && job.limit?.resets_at, result = make("div", "answer task-row-summary");
+      const text = reset ? `${job.summary} ${resetNote(reset)}` : job.summary;
+      drawMarkdown(result, text, room.reader);
+      row.append(message("Result", text, result));
     }
     if (waiting) row.append(make("p", "task-row-summary", waitNote(job.limit!)));
     const problem = rowErrors.get(job.id);
@@ -1336,8 +1340,9 @@ export function createTasks(apply: Apply, room: Room) {
 
     // Rebuilding a task must not take the keyboard away from an answer.
     const active = document.activeElement as HTMLElement | null;
-    const held = active?.dataset.job && active.dataset.role
-      ? { job: active.dataset.job, role: active.dataset.role, at: (active as HTMLInputElement).selectionStart } : null;
+    // A link in a result has no name of its own. Its result has one, or else the task.
+    const named = active?.closest<HTMLElement>("[data-job][data-role]");
+    const held = named ? { job: named.dataset.job!, role: named.dataset.role!, at: (active as HTMLInputElement).selectionStart } : null;
     const live = new Set(jobs.map(job => job.id));
     for (const store of [answers, rowErrors]) for (const id of store.keys()) if (!live.has(id)) store.delete(id);
     for (const id of confirming) if (!live.has(id)) confirming.delete(id);

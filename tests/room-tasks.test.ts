@@ -5,11 +5,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeTerminals } from "./fake-terminals";
 import { made } from "./fake-xterm";
 
-const bridge = vi.hoisted(() => ({ invoke: undefined as any, listeners: [] as Array<[name: string, hear: (e: { payload: unknown }) => void]> }));
+const bridge = vi.hoisted(() => ({ invoke: undefined as any, openUrl: async (_url: string) => {}, listeners: [] as Array<[name: string, hear: (e: { payload: unknown }) => void]> }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (command: string, args: unknown) => new Promise((done, fail) => { try { done(bridge.invoke(command, args)); } catch (e) { fail(e); } }) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: (e: { payload: unknown }) => void) => { bridge.listeners.push([name, fn]); return () => {}; }, emit: async () => {} }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ close: async () => {}, isMaximized: async () => false, onResized: async () => () => {} }) }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: (url: string) => bridge.openUrl(url) }));
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./fake-xterm")).FakeTerm }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { term?: object; fit() { Object.assign(this.term!, { cols: 80, rows: 24 }); } } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
@@ -280,4 +280,17 @@ test("Open on a notice leads to its task, whether the window was open or not", a
   app.jobs.push(app.job({ id: "j9" }));
   tell("tasks-changed"); await settle();
   expect(pane("j9")).toBeNull();
+});
+
+test("the links in a result open in the browser, and its code can be copied", async () => {
+  const opened = vi.spyOn(bridge, "openUrl"), writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  app.jobs = [app.job({ state: "done", summary: "See https://example.com/guide.\n\n```sh\nnpm test\n```" })];
+  await start();
+  await click(row("task:j1")!);
+  await click(pane("j1")!.querySelector("a")!);
+  expect(opened.mock.calls).toEqual([["https://example.com/guide"]]);
+  await click(button(pane("j1")!, "Copy"));
+  expect(writeText.mock.calls).toEqual([["npm test"]]);
+  expect(button(pane("j1")!, "Copied")).toBeDefined();
 });

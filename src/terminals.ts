@@ -17,6 +17,7 @@ import { wireOpenRuns } from "./open-runs";
 import { wireSendSheet } from "./terminal-send";
 import { wireKee } from "./chat";
 import { chatCalls } from "./chat-calls";
+import { confirmCopied, copyText } from "./copy";
 import { AGENTS, handover, NO_PLAN, placeName, planned, type Agent, type Terminal } from "./terminal-state";
 import { inTurn, type Output } from "./terminal-view";
 import { isWindows } from "./platform";
@@ -749,6 +750,7 @@ const tasks = createTasks(mutate => save(mutate), {
   },
   show: id => openRun({ key: "task:" + id }),
   changed: tasksChanged,
+  reader: { open: owner.openLink, copy: (text, button) => void copyText(text).then(ok => confirmCopied(button, ok)) },
 });
 tasks.wire();
 let person: string | null = null;
