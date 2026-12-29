@@ -195,6 +195,11 @@ pub fn passes(input: &str, output: &str, languages: &Languages) -> bool {
     {
         return false;
     }
+    // Two words that only look like a stutter: "Kommer I i morgen?".
+    let pairs = |text: &str| crate::cleanup::pairs(text, languages);
+    if pairs(input) > pairs(output) {
+        return false;
+    }
     if same {
         return true;
     }
@@ -1616,7 +1621,7 @@ mod tests {
     }
 
     #[test]
-    fn a_word_that_is_only_a_filler_in_english_may_not_go() {
+    fn a_word_that_is_only_a_filler_or_a_stutter_in_english_may_not_go() {
         for (language, spoken, edited) in [
             ("de", "wir treffen uns um 14 uhr", "Wir treffen uns 14 Uhr."),
             (
@@ -1645,6 +1650,12 @@ mod tests {
                 "Mødet flyttet til fredag?",
             ),
             ("nl", "ik denk er morgen aan", "Ik denk morgen aan."),
+            ("da", "kommer I i morgen", "Kommer I morgen?"),
+            (
+                "de",
+                "wir ziehen um um geld zu sparen",
+                "Wir ziehen um Geld zu sparen.",
+            ),
             (
                 "sv",
                 "jag ringer er i morgon bitti",
@@ -1667,6 +1678,11 @@ mod tests {
                 );
             }
         }
+        assert!(super::passes(
+            "wir ziehen um um geld zu sparen",
+            "Wir ziehen um, um Geld zu sparen.",
+            &languages(&["de"]),
+        ));
         // What was taken back may still go.
         assert!(super::passes(
             "wir treffen uns um drei ich meine um vier",

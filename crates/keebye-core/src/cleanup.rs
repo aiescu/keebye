@@ -86,7 +86,8 @@ pub fn strip_fillers(text: &str, languages: &Languages) -> String {
             && word != "A"
             // "We chose plan A a week later" needs both.
             && !(word == "a" && matches!(words[..], [.., before, "A"] if !ends_sentence(before)))
-            && (one_of(word, STUTTER_WORDS) || one_of(word, &["you", "it"]) && is_subject(&words));
+            && (one_of(word, STUTTER_WORDS) || one_of(word, &["you", "it"]) && is_subject(&words))
+            && !two_words(&words, word, &raw[i + 1..], languages);
         if !stutter {
             words.push(word);
         }
@@ -120,6 +121,35 @@ fn spelled_lowercase(word: &str) -> bool {
 
 pub(crate) fn is_hesitation(bare: &str) -> bool {
     matches!(bare, "uh" | "Uh" | "erm" | "Erm" | "um" | "Um")
+}
+
+// Whether the last of `words` and `word` only look like one word said twice.
+fn two_words(words: &[&str], word: &str, ahead: &[&str], languages: &Languages) -> bool {
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    let codes: &[&str] = match (last.trim_end_matches(','), word) {
+        // "Kommer I i morgen?" is "you" and "in", "Rozdział I i II" is "one and two".
+        ("I", "i") => &["da", "sv", "pl", "hr", "cs", "sk"],
+        // "Huset vi bor i i dag", "tout ce qu'il y a a changé".
+        ("i", "i") => &["da", "sv"],
+        ("a", "a") => &["fr"],
+        // "A a B jsou hotové" is "A and B".
+        ("A", "a") => &["cs", "sk", "pl", "sl", "hr"],
+        // "Es kommt darauf an an welchem Tag", "wir ziehen um um Geld zu sparen".
+        ("an", "an") => &["de"],
+        ("um", "um") => &["de"],
+        _ => return false,
+    };
+    languages.may_be(codes, &before.join(" "), &ahead.join(" "))
+}
+
+/// How many such pairs `text` has.
+pub(crate) fn pairs(text: &str, languages: &Languages) -> usize {
+    let words = words_outside_quotes(text);
+    (1..words.len())
+        .filter(|&i| two_words(&words[..i], words[i], &words[i + 1..], languages))
+        .count()
 }
 
 // "Um" is also a German word ("um 14 Uhr", "es geht um die Firma"), the Portuguese
@@ -772,6 +802,7 @@ mod tests {
             "Der Kunde hat um Verlängerung der Frist gebeten.",
             "Wir ziehen um, um Geld zu sparen.",
             "Drehen Sie sich um.",
+            "Es kommt darauf an an welchem Tag.",
             "Ich rufe an, um, wie besprochen, den Termin zu klären.",
             "Treffen um drei.",
             "Er weiß, dass er kommt.",
@@ -786,18 +817,24 @@ mod tests {
             "Um, por favor.",
             "Eles vivem em paz um com o outro.",
         ]),
-        ("hr", &["Nije mi palo na um.", "Zdrav um u zdravom tijelu.", "Imaj na um da sutra ne radimo."]),
+        ("hr", &["Poglavlje I i II su gotova.", "Nije mi palo na um.", "Zdrav um u zdravom tijelu.", "Imaj na um da sutra ne radimo."]),
         ("sl", &["Zdrav um v zdravem telesu.", "Njegov um je bister.", "Um in srce sta pomembna."]),
-        ("cs", &["Ten člověk má um.", "Její um obdivují všichni.", "Je to lidský um."]),
+        ("cs", &["A a B jsou hotové.", "Ten člověk má um.", "Její um obdivují všichni.", "Je to lidský um."]),
         ("sk", &["Ľudský um nemá hranice.", "Jeho um obdivujú všetci.", "Má um aj talent."]),
+        ("da", &[
+            "Kommer I i morgen?",
+            "Er I i gang?",
+            "Hvornår er I i Aarhus?",
+            "Kan I i stedet sende den på mandag?",
+        ]),
         ("da", &["Er du klar?", "Hvad er klokken?", "Mødet er flyttet til fredag."]),
         ("nl", &["Er is nog koffie.", "Ik denk er morgen aan.", "Wat is er aan de hand?"]),
-        ("sv", &["Jag ringer er i morgon.", "Tack för er hjälp.", "Hur mår ni och er familj?"]),
+        ("sv", &["Huset vi bor i i dag är rött.", "Jag ringer er i morgon.", "Tack för er hjälp.", "Hur mår ni och er familj?"]),
         ("es", &["Eh, ¿quién llama?", "Ah, ya entiendo.", "No sé si él viene."]),
         ("it", &["Eh già, hai ragione.", "Ah, ho capito.", "Mm, che buono."]),
-        ("fr", &["Eh bien, on y va.", "Ah, je comprends.", "Hm, ce n'est pas sûr."]),
+        ("fr", &["Tout ce qu'il y a a changé.", "Eh bien, on y va.", "Ah, je comprends.", "Hm, ce n'est pas sûr."]),
         ("ro", &["Eh, nu contează.", "Ah, am înțeles.", "Hm, nu cred."]),
-        ("pl", &["Ech, szkoda.", "Ah, rozumiem.", "Hm, nie wiem."]),
+        ("pl", &["Rozdział I i II są gotowe.", "A a B to dwie różne rzeczy.", "Hm, nie wiem."]),
         ("hu", &["Ah, értem.", "Hm, nem tudom.", "Eh, mindegy."]),
         ("fi", &["Ah, ymmärrän.", "Hm, en tiedä.", "He ovat jo täällä."]),
         ("et", &["Ah, saan aru.", "Hm, ma ei tea.", "Need on minu omad."]),
@@ -859,6 +896,7 @@ mod tests {
                 ("Can you um send it?", "Can you send it?"),
                 ("Um what's the plan?", "What's the plan?"),
                 ("Um, so the the test runs.", "So the test runs."),
+                ("I I think a a test is enough.", "I think a test is enough."),
                 ("Open the, uh, second file.", "Open the second file."),
                 ("We should, erm, wait.", "We should wait."),
             ] {
