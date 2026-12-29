@@ -174,6 +174,13 @@ test("a link says where it leads, whatever words a program has put over it", () 
   }
 });
 
+test("an address ends where the sentence around it goes on, in every script", () => {
+  view();
+  const found = (text: string) => [...text.matchAll(new RegExp(xterm.hovers.urlRegex, "g"))].map(([url]) => url.replace("https://example.com/", ""));
+  expect(found("詳しくは https://example.com/a。をご覧ください。（https://example.com/b）と「https://example.com/c」 انظر https://example.com/d، ثم")).toEqual(["a", "b", "c", "d"]);
+  expect(found("See https://example.com/x?y=1&z=[2], (https://example.com/a-b_c~d#e) and https://example.com/日本語.")).toEqual(["x?y=1&z=[2", "a-b_c~d#e", "日本語"]);
+});
+
 test("on Windows Ctrl opens links, and Ctrl+Shift+C and V copy and paste", () => {
   windows();
   const writeText = vi.fn().mockResolvedValue(undefined);

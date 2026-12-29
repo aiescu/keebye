@@ -4,6 +4,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type IBufferRange, type ITheme } from "@xterm/xterm";
+import { SENTENCE } from "./chat-markdown";
 import { isWindows } from "./platform";
 import { hover } from "./terminal-dom";
 
@@ -96,6 +97,9 @@ const ANSWER = /^\x1b(?:\[(?:[IO]$|[?>]?[\d;]*(?:[cnRt]|\$y))|[P\]])/;
  */
 const clean = (text: string): string => text.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\t\n]/gu, "");
 
+/** An address as the add-on looks for it, but it ends where a sentence without spaces goes on. */
+const ADDRESS = new RegExp(String.raw`(?:https?|HTTPS?)://(?:(?!${SENTENCE.source})[^\s"'!*(){}|\\^<>\x60])*(?!${SENTENCE.source})[^\s"':,.!?{}|\\^~[\]\x60()<>]`);
+
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
 
 /** The colours of terminals.css as plain values, since xterm cannot read variables. */
@@ -171,7 +175,7 @@ export class TerminalView {
       ...(isWindows() ? { windowsPty: { backend: "conpty" as const } } : {}),
     });
     this.term.loadAddon(this.fitter);
-    this.term.loadAddon(new WebLinksAddon(open, hovers));
+    this.term.loadAddon(new WebLinksAddon(open, { ...hovers, urlRegex: ADDRESS }));
     this.term.attachCustomKeyEventHandler(event => this.passKey(event));
     this.term.onData(data => { if (!this.replaying || !ANSWER.test(data)) options.onInput(data); });
     this.term.open(this.host);

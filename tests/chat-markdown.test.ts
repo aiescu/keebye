@@ -142,3 +142,13 @@ test("words to copy, as a mail, are read as words and not as code", () => {
   // A drawing of folders keeps its columns.
   expect(draw("```text\nsrc\n├── main.ts\n└── page.css\n```").querySelector("pre")).not.toBeNull();
 });
+
+test("a link ends where the sentence around it goes on, in every script", () => {
+  const links = (text: string) => { draw(text); return [...box.querySelectorAll("a")].map(one => one.getAttribute("href")!.replace("https://example.com/", "")); };
+  expect(links("詳しくは https://example.com/a。をご覧ください。\n\n（https://example.com/b）と「https://example.com/c」、https://example.com/d？")).toEqual(["a", "b", "c", "d"]);
+  expect(links("انظر https://example.com/a، ثم https://example.com/b؟")).toEqual(["a", "b"]);
+  expect(links("See “https://example.com/a”, «https://example.com/b» and ‘https://example.com/c’.")).toEqual(["a", "b", "c"]);
+  // Letters of a script belong to an address, and one that is marked goes to its mark.
+  expect(links("https://example.com/日本語 and https://example.com/Bose–Einstein <https://example.com/娘。>")).toEqual(["日本語", "Bose–Einstein", "娘。"]);
+  expect(box.textContent).toBe("https://example.com/日本語 and https://example.com/Bose–Einstein https://example.com/娘。");
+});
