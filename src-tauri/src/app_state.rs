@@ -1182,7 +1182,7 @@ struct AppDispatcher {
 impl Dispatcher for AppDispatcher {
     fn dispatch(&mut self, text: &str, history_enabled_at_start: bool) -> Result<String, String> {
         let (permit, source) = self.utterance.finish(&self.app)?;
-        match plan_injection(&focus::focus_info(), text) {
+        match plan_injection(&focus::focus_info().away_from_the_cursor(), text) {
             InjectPlan::Skip => return Err("No speech detected. Try again.".to_string()),
             InjectPlan::Refuse { reason } => return Err(format!("Not sent: {reason}")),
             InjectPlan::PasteWhole | InjectPlan::PasteChunked { .. } => {}
@@ -1217,10 +1217,11 @@ const ASK_HISTORY_TARGET: &str = "Agent question";
 ///
 /// The secure-context rule is the same one dictation uses
 /// ([`plan_injection`]): with a password field focused or secure input on,
-/// nothing is returned and the question keeps waiting. An answer is saved to
-/// history only when history was on at the recording's start and still is.
-/// A translation, or an answer whose start had to wait for the microphone,
-/// waits for the user's approval, and the approved text is saved.
+/// nothing is returned and the question keeps waiting. No field needs to have
+/// the cursor. An answer is saved to history only when history was on at the
+/// recording's start and still is. A translation, or an answer whose start had
+/// to wait for the microphone, waits for the user's approval, and the approved
+/// text is saved.
 ///
 /// While the answer is being recorded the desk holds the question, so it
 /// cannot time out under the user's words. It can still go away: the user
@@ -1259,7 +1260,7 @@ impl Answerer for AppAnswerer {
         history_enabled_at_start: bool,
         start: Start,
     ) -> Result<String, String> {
-        match plan_injection(&focus::focus_info(), text) {
+        match plan_injection(&focus::focus_info().away_from_the_cursor(), text) {
             InjectPlan::Skip => {
                 return Err("Nothing heard. The question is still waiting.".to_string())
             }
