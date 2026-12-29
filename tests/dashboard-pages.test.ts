@@ -300,6 +300,20 @@ test("search finds the Factory before what is only about it, in the order of the
   expect(found.map(([title]) => title)).toContain("Draft shortcut");
 });
 
+test("search finds every page by its name in the sidebar, before a setting of the same name", async () => {
+  await boot();
+  const pages = [...document.querySelectorAll<HTMLElement>('.sidebar [role="tab"]')];
+  expect(pages.map(tab => tab.getAttribute("aria-label"))).toEqual(["Home", "Insights", "Drafts", "Dictionary", "Integrations", "Settings", "Invite friends", "Account"]);
+  for (const tab of pages) {
+    const name = tab.getAttribute("aria-label")!;
+    findSetting(name.toLowerCase()); await settle();
+    expect(el("context-title").textContent).toBe(name);
+    expect(el(tab.getAttribute("aria-controls")!).hidden, name).toBe(false);
+    expect(document.activeElement, name).toBe(name === "Invite friends" ? el("invite-text") : tab);
+    expect(tab.dataset.found, name).toBeUndefined();
+  }
+});
+
 test("every search result moves the keyboard to the setting it names", async () => {
   // On Free, some rows start with a locked switch.
   replies.auth_get_state = () => auth("free", FREE);
