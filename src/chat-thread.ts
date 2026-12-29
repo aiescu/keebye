@@ -80,7 +80,7 @@ export function wireThread(box: HTMLElement, owner: ThreadOwner): Thread {
       case "update": return ["How to update", "Opens the page of its maker in your browser"];
       case "retry": return ["Try again", "Sends your last message once more"];
       case "pro": return ["See plans", "Opens the plans in your browser"];
-      case "otherAgent": return ["Continue with " + AGENTS[other(works)], "Hands this chat over, with everything said so far"];
+      case "otherAgent": return ["Continue with " + AGENTS[other(works)], "Hands over what was said in this chat. If it is very long, only the newest part."];
       case "keepGoing": return keepGoing && retryAt ? ["Do not go on", "Nothing starts by itself then"] : ["Keep going after the reset", "This computer has to stay on until then"];
     }
   }
