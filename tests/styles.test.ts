@@ -274,3 +274,11 @@ test("where the list of the Factory shrinks to marks or goes away, a button open
   // Everything that hides a part of the list leaves the open one alone.
   for (const line of rules.split("\n").filter(line => /\.runs?\b|\.chat-new/.test(line))) expect(line).toMatch(/^  \.runs(\[data-open\]|:not\(\[data-open\]\))/);
 });
+
+test("the drawing at the top of setup keeps clear of the words above it, however narrow the window is", () => {
+  const css = read("onboarding.css"), svg = readFileSync("onboarding.html", "utf8").split('id="ob-sky"')[1].split("</svg>")[0];
+  // Its line is the only path straight in the group, and the ribbon goes with the group.
+  expect(svg.split('class="ob-script">')[1].split("</g>")[0].match(/<path /g)).toHaveLength(1);
+  expect(css).toMatch(/@media \(max-width: 899px\) \{ \.ob-script > path \{ display: none; \} \}/);
+  expect(css).toMatch(/@media \(max-width: 710px\) \{ \.ob-script \{ display: none; \} \}/);
+});

@@ -32,6 +32,10 @@ body { background: var(--haze), var(--bg); overflow: hidden; }
   width: clamp(656px, 100%, 1120px); height: auto;
   pointer-events: none; user-select: none;
 }
+/* The drawing shrinks with the window and the words above it do not. First its line would
+   run through the name of the app, then its ribbon through the name of the step. */
+@media (max-width: 899px) { .ob-script > path { display: none; } }
+@media (max-width: 710px) { .ob-script { display: none; } }
 @media (min-width: 1121px) {
   #ob-sky {
     --ends: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
