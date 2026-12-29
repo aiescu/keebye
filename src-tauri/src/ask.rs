@@ -945,9 +945,10 @@ impl Service {
 /// Pill window height while a question is showing, in logical points: room
 /// for the longest question in full-width letters. It grows by the same
 /// amount above and below, so the pill itself (centered in the window) stays
-/// where it was and the question sits in the space above it. The width is not
-/// changed: the window is already as wide as the pill may get, and the card
-/// (440 points) fits inside it.
+/// where it was and the question sits in the space above it. On a short screen
+/// it ends at the top edge, and the card scrolls. The width is not changed:
+/// the window is already as wide as the pill may get, and the card (440 points)
+/// fits inside it.
 const ASKING_HEIGHT: f64 = 640.0;
 /// A rectangle in the pill window, or in that of a notice: its left, top, right
 /// and bottom edges as parts of the window's width and height.
@@ -959,9 +960,9 @@ static CARD: Mutex<Area> = Mutex::new(ABOVE_PILL);
 /// How often the cursor is read while a question shows.
 const HIT_POLL: Duration = Duration::from_millis(50);
 
-/// The pill window's own position and size, remembered while it is enlarged.
-static PILL_AT_REST: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>> =
-    Mutex::new(None);
+/// Whether a question has made the pill window larger. Only the main thread
+/// changes the window and this.
+static ENLARGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Counts questions shown, so a hit-test thread knows when it is stale.
 static ASKING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Held by the one hit-test thread that may be changing the window. A
@@ -969,18 +970,8 @@ static ASKING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// thread to put the window back, so their changes cannot interleave.
 static HIT_TEST: Mutex<()> = Mutex::new(());
 
-/// How tall the pill window gets while a question shows, in physical pixels.
-/// On a short screen it ends at the top edge, `above` the pill's centre, and
-/// the card scrolls.
-fn asking_height(scale: f64, above: Option<f64>) -> u32 {
-    let wanted = ASKING_HEIGHT * scale;
-    above.map_or(wanted, |above| wanted.min(2.0 * above)) as u32
-}
-
-/// The size of the pill window while a question shows, in physical pixels:
-/// `rest` grown to `asking`, never shrunk in either direction.
-fn asking_size(rest: (u32, u32), asking: (u32, u32)) -> (u32, u32) {
-    (rest.0.max(asking.0), rest.1.max(asking.1))
+pub(crate) fn pill_is_enlarged() -> bool {
+    ENLARGED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Whether the cursor is over the question card, or a notice. `window` is the
@@ -1143,29 +1134,9 @@ fn set_pill_asking(app: &tauri::AppHandle, asking: bool) {
     let Some(window) = app.get_webview_window(crate::windows::PILL) else {
         return;
     };
-    let mut at_rest = PILL_AT_REST.lock().unwrap_or_else(|p| p.into_inner());
+    let was_enlarged = ENLARGED.swap(asking, Ordering::SeqCst);
     if asking {
-        if at_rest.is_none() {
-            let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-                return;
-            };
-            *at_rest = Some((position, size));
-        }
-        let Some((position, size)) = *at_rest else {
-            return;
-        };
-        let above = window.current_monitor().ok().flatten().map(|screen| {
-            f64::from(position.y - screen.position().y) + f64::from(size.height) / 2.0
-        });
-        let wanted = asking_height(window.scale_factor().unwrap_or(1.0), above);
-        let (width, height) = asking_size((size.width, size.height), (0, wanted));
-        let dx = (width as i32 - size.width as i32) / 2;
-        let dy = (height as i32 - size.height as i32) / 2;
-        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
-        let _ = window.set_position(tauri::PhysicalPosition::new(
-            position.x - dx,
-            position.y - dy,
-        ));
+        let _ = crate::overlay::settle(app, ASKING_HEIGHT);
         // Click-through everywhere but over the card, from here on.
         *CARD.lock().unwrap_or_else(|p| p.into_inner()) = ABOVE_PILL;
         watch_card(app.clone(), ASKING.fetch_add(1, Ordering::SeqCst) + 1);
@@ -1173,9 +1144,8 @@ fn set_pill_asking(app: &tauri::AppHandle, asking: bool) {
         // Retires the hit-test thread before the window goes back.
         ASKING.fetch_add(1, Ordering::SeqCst);
         let _ = window.set_ignore_cursor_events(true);
-        if let Some((position, size)) = at_rest.take() {
-            let _ = window.set_size(size);
-            let _ = window.set_position(position);
+        if was_enlarged {
+            let _ = crate::overlay::settle(app, crate::overlay::WINDOW_HEIGHT);
         }
     }
 }
@@ -1321,24 +1291,8 @@ mod tests {
     }
 
     #[test]
-    fn a_question_never_makes_the_pill_window_narrower() {
-        // The pill window at 2x: 560 by 108 points. The old asking width was
-        // 460 points, which shrank it and clipped the preview.
-        let rest = (1_120, 216);
-        assert_eq!(asking_size(rest, (920, 472)), (1_120, 472));
-        assert_eq!(asking_size(rest, (0, 472)), (1_120, 472));
-        // Nor shorter, should the pill ever be taller than the question.
-        assert_eq!(asking_size((1_120, 600), (0, 472)), (1_120, 600));
+    fn a_question_fits_into_the_width_of_the_pill_window() {
         assert!(css(".ask", "width")[0] <= crate::overlay::PILL_WIDTH);
-    }
-
-    #[test]
-    fn the_question_window_never_passes_the_top_of_a_short_screen() {
-        // The pill's centre is 118 points above the bottom of the screen.
-        assert_eq!(asking_height(1.0, Some(900.0 - 118.0)), 640);
-        assert_eq!(asking_height(2.0, Some(1_800.0 - 236.0)), 1_280);
-        assert_eq!(asking_height(3.0, Some(1_080.0 - 354.0)), 1_452);
-        assert_eq!(asking_height(1.0, None), 640);
     }
 
     /// The numbers in one declaration of `src/pill.css`, which draws the card.

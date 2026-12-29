@@ -12,10 +12,10 @@
 //! nothing because its background is transparent and the pill DOM starts at
 //! `opacity: 0` (see `src/pill.css`), so there is no launch flash. All actual
 //! show/hide is driven by the pill's own JS reacting to the `pill-state` /
-//! `audio-level` / error events (see `src/pill.ts`) via CSS fades — no Rust
-//! orchestration and no per-state IPC. The panel is also click-through
-//! (`set_ignore_cursor_events`) so it can float over other apps without
-//! swallowing clicks.
+//! `audio-level` / error events (see `src/pill.ts`) via CSS fades. All it asks of
+//! Rust is the place, before the pill rises (`super::pill_rises`). The panel is
+//! also click-through (`set_ignore_cursor_events`) so it can float over other
+//! apps without swallowing clicks.
 //!
 //! ## Non-activation gotcha
 //!

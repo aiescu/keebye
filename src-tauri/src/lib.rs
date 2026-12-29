@@ -247,6 +247,7 @@ pub fn run() {
             invite::invite_open,
             model_progress::model_download_status,
             mcp_stdio::agent_tool_path,
+            overlay::pill_rises,
             ask::ask_pending,
             ask::question_pending,
             ask::ask_visibility,
