@@ -69,8 +69,10 @@ struct Over;
 impl Ticket {
     pub fn run(self, start: Start) {
         let work = std::panic::AssertUnwindSafe(|| self.work(start));
-        if std::panic::catch_unwind(work).is_err() {
-            // The chat would look busy forever.
+        let _ = std::panic::catch_unwind(work);
+        // Work that still has the chat never came to its end. The chat would
+        // look busy forever.
+        if self.with(|_, _| ()).is_ok() {
             self.finish(&End::Failed(None), None);
         }
     }

@@ -150,7 +150,8 @@ pub struct Log {
 
 /// Most bytes of one answer that are kept.
 const MOST_ANSWER: usize = 64 * 1024;
-/// Most items of one chat, and most bytes of words in them. The oldest go.
+/// Most items of one chat, and most bytes of words in them. The oldest go, but
+/// never the last message of the person.
 pub const MOST_ITEMS: usize = 400;
 pub const MOST_BYTES: usize = 1024 * 1024;
 
@@ -403,19 +404,31 @@ impl Log {
     }
 
     fn drop_oldest(&mut self) {
-        let mut bytes = 0;
+        // The work after the last message of the person goes on from it, so it
+        // stays however much came after it.
+        let asked = |item: &Item| matches!(item, Item::You { .. });
+        let asked = self.items.iter().rposition(asked);
+        let mut bytes = asked.map_or(0, |at| self.items[at].bytes());
+        let mut count = usize::from(asked.is_some());
         let kept = self
             .items
             .iter()
+            .enumerate()
             .rev()
-            .take(MOST_ITEMS)
-            .take_while(|item| {
-                bytes += item.bytes();
-                bytes <= MOST_BYTES
+            .take_while(|(at, item)| {
+                if asked != Some(*at) {
+                    (bytes, count) = (bytes + item.bytes(), count + 1);
+                }
+                count <= MOST_ITEMS && bytes <= MOST_BYTES
             })
             .count();
-        // What came last stays, however long it is.
-        self.items.drain(..self.items.len() - kept.max(1));
+        // What came last stays too, however long it is.
+        let mut gone = self.items.len() - kept.max(1);
+        if let Some(at) = asked.filter(|at| *at < gone) {
+            gone -= 1;
+            self.items.swap(at, gone);
+        }
+        self.items.drain(..gone);
     }
 }
 
@@ -723,6 +736,27 @@ mod tests {
         let bytes: usize = log.items().iter().map(Item::bytes).sum();
         assert!(bytes <= MOST_BYTES && bytes > MOST_BYTES - 2 * MOST_ANSWER);
         assert_eq!(log.items().last().unwrap().seq(), 40);
+    }
+
+    #[test]
+    fn the_last_message_of_the_person_stays_however_much_comes_after_it() {
+        let long = "a".repeat(MOST_ANSWER);
+        for (answers, answer) in [(MOST_ITEMS + 5, "Fine."), (20, &long)] {
+            let mut log = Log::default();
+            log.you("Hello", AT);
+            log.you("Look at every file", AT);
+            for n in 0..answers {
+                log.answer(&format!("{n} {answer}"), AT);
+            }
+            let seqs: Vec<_> = log.items().iter().map(Item::seq).collect();
+            let last = answers as u32 + 2;
+            assert_eq!((seqs[0], seqs[seqs.len() - 1]), (2, last));
+            // Between the two only the oldest are gone.
+            assert!(seqs[1] > 3 && seqs[1..].windows(2).all(|two| two[0] + 1 == two[1]));
+            let bytes: usize = log.items().iter().map(Item::bytes).sum();
+            assert!(seqs.len() <= MOST_ITEMS && bytes <= MOST_BYTES);
+            assert!(recap(log.items()).unwrap().contains("Look at every file"));
+        }
     }
 
     #[test]

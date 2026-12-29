@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use keebye_core::account::PRO_PAUSED;
 use keebye_core::agent::Access;
-use keebye_core::chat::record::{Folder, Row};
+use keebye_core::chat::record::{Folder, Head, Row};
 use keebye_core::chat::standing::{Cut, State};
 use keebye_core::chat::turn::Moment;
-use keebye_core::chat::{Action, Item, Tone, Works};
+use keebye_core::chat::{Action, Item, Tone, Works, MOST_ITEMS};
 use keebye_core::owner::Account;
 use keebye_core::run_state::{RunState, Why};
 
@@ -307,6 +307,28 @@ fn buttons(desk: &Desk, id: &str) -> Vec<Action> {
     items(desk, id).into_iter().filter_map(button).collect()
 }
 
+/// A chat from an earlier start of Keebye.
+fn kept(id: &str, state: State, at: i64) -> Head {
+    Head {
+        row: Row {
+            id: id.into(),
+            title: id.into(),
+            project: None,
+            works: Works::Claude,
+            access: Access::Read,
+            state,
+            line: String::new(),
+            updated_at: super::iso(at),
+            keep_going: false,
+            retry_at: None,
+            seen: true,
+            change: 0,
+        },
+        session: None,
+        told: None,
+    }
+}
+
 fn again(id: &str, stage: &Stage, text: &str) -> Message {
     Message {
         id: Some(id.into()),
@@ -478,6 +500,63 @@ fn keep_going_from_the_first_message_needs_nobody_at_the_limit() {
     stage.time_passes();
     until("goes on", || row(&desk, &id).state == State::Ready);
     assert_eq!(stage.read("visits").lines().count(), 2);
+}
+
+#[test]
+fn long_work_goes_on_after_the_limit_too() {
+    let stage = Stage::new();
+    let desk = stage.desk();
+    // It says something about each file that it reads, and then the limit comes.
+    let file = |n: usize| {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t{n}","name":"Read","input":{{"file_path":"{n}.css"}}}}]}}}}
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"File {n} is fine."}}]}}}}"#
+        )
+    };
+    let begins =
+        r#"{"type":"system","subtype":"init","session_id":"019fe8f3-e859-7f6d-90fd-b72a079d5050"}"#;
+    let ends = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1900000000}}
+{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit"}"#;
+    let files = (0..MOST_ITEMS).map(file).collect::<Vec<_>>().join("\n");
+    let script = format!("{begins}\n{files}\n{ends}");
+    fs::write(stage.project().join("script"), script).unwrap();
+    stage.plays("script");
+    let message = Message {
+        keep_going: true,
+        ..stage.message("Look at every file")
+    };
+    let id = desk.send(message).unwrap().0.id;
+    until("waits", || row(&desk, &id).retry_at.is_some());
+    assert_eq!(items(&desk, &id).len(), MOST_ITEMS);
+    assert_eq!(words(&desk, &id)[0], "Look at every file");
+    stage.plays("answer");
+    stage.time_passes();
+    until("goes on", || row(&desk, &id).state == State::Ready);
+    assert!(stage.read("resume-stdin").contains("where you left off"));
+}
+
+#[test]
+fn a_chat_does_not_look_busy_when_nothing_can_be_sent() {
+    let stage = Stage::new();
+    // An earlier start of Keebye has left it without a message of the person.
+    let note = Item::Note {
+        seq: 1,
+        tone: Tone::Problem,
+        text: "At a limit.".into(),
+        action: Some(Action::KeepGoing),
+    };
+    let head = kept("c-kept-0001", State::Limit, RESET - 7_200);
+    let person = "ana@example.com";
+    stage.db.save_chat(person, &head, &[note]).unwrap();
+    let desk = stage.desk();
+    desk.options(&head.row.id, Access::Read, true, Ok(()))
+        .unwrap();
+    stage.time_passes();
+    until("ends", || desk.at_work() == 0);
+    let ended = row(&desk, &head.row.id);
+    assert_eq!((ended.state, ended.retry_at), (State::Needs, None));
+    let visits = fs::read_to_string(stage.own().join("visits"));
+    assert_eq!(visits.unwrap(), "");
 }
 
 #[test]
