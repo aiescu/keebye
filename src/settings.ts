@@ -367,7 +367,9 @@ function wireUpdates(): void {
     if (value.status === "error") console.error("Keebye update failed", value.error);
     const windows = isWindows();
     const labels: Record<string, string> = { preview: "Preview build. Install updates manually.", idle: "Check for a new version.", checking: "Checking for updates…", available: `Version ${value.version ?? ""} is available. ${windows ? "Keebye closes to install it and then opens again. Finish dictating first." : "Install when you have finished dictating."}`, up_to_date: "You're up to date.", by_hand: "Updates for Windows are installed by hand. Download the latest version from keebye.com.", installing: windows ? "Downloading the update. Keebye closes to install it." : "Installing update…", installed: "Update installed. Restart Keebye when you're ready.", look_failed: "Keebye could not look for updates. It tries again later.", error: "Could not update Keebye. Check again to retry." };
-    status.textContent = labels[value.status] ?? "Update status unavailable.";
+    // An install that had to wait after the download says what for.
+    const waits = value.status === "available" && value.error;
+    status.textContent = waits || (labels[value.status] ?? "Update status unavailable.");
     document.getElementById("update-notes")!.textContent = value.body ?? "";
     const preview = value.status === "preview";
     check.hidden = preview;

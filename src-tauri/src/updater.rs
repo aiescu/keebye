@@ -294,40 +294,48 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
         status: "installing",
         completed: false,
     };
+    let failed = |error: Error| ("error", error.to_string());
     let result = async {
-        let installer = update
-            .download(|_, _| {}, || {})
-            .await
-            .map_err(|error| error.to_string())?;
+        let installer = update.download(|_, _| {}, || {}).await.map_err(failed)?;
         // A task can have started since. On Windows, install never returns.
-        spare_tasks(cfg!(windows))?;
+        spare_tasks(cfg!(windows)).map_err(|reason| ("available", reason))?;
         // It also skips what Keebye does when it quits.
         #[cfg(windows)]
         {
             app.state::<AppState>().ask_desk().keep_review();
             crate::injector::finish_restore();
         }
-        update.install(installer).map_err(|error| error.to_string())
+        update.install(installer).map_err(failed)
     }
     .await;
     drop(reservation);
     app_state::emit_availability(&app);
     let state = app.state::<UpdateState>();
     let mut inner = state.lock();
-    match result {
-        Ok(()) => {
-            inner.dto.status = "installed";
-            inner.pending = None;
-        }
-        Err(error) => {
-            inner.dto.status = "error";
-            inner.dto.error = Some(error);
-        }
+    if result.is_ok() {
+        inner.pending = None;
     }
     operation.completed = true;
-    publish(&app, &inner.dto);
+    let told = after_install(&mut inner.dto, result);
+    publish(&app, &told);
     // No automatic restart. Settings explains that the update applies on next launch.
-    Ok(inner.dto.clone())
+    Ok(told)
+}
+
+/// What Settings hears after an install. One that had to wait is said once, with
+/// its reason: a window that opens later finds an update that can be installed.
+fn after_install(dto: &mut UpdateDto, result: Result<(), (&'static str, String)>) -> UpdateDto {
+    let (status, error) = match result {
+        Ok(()) => ("installed", None),
+        Err((status, error)) => (status, Some(error)),
+    };
+    dto.status = status;
+    dto.error = error;
+    let told = dto.clone();
+    if status == "available" {
+        dto.error = None;
+    }
+    told
 }
 
 #[cfg(test)]
@@ -411,6 +419,28 @@ mod tests {
         let missing = Err(("by_hand", "windows-x86_64".to_string()));
         let after = after_look(&before, missing);
         assert_eq!((after.status, after.waiting()), ("by_hand", None));
+    }
+
+    #[test]
+    fn an_install_that_has_to_wait_after_the_download_says_what_for_and_can_be_repeated() {
+        let mut dto = known("installing", Some("0.3.1"));
+        let told = after_install(&mut dto, Err(("available", "A terminal runs.".into())));
+        assert_eq!(told.error.as_deref(), Some("A terminal runs."));
+        assert_eq!((told.status, told.waiting()), ("available", Some("0.3.1")));
+        assert_eq!(dto, known("available", Some("0.3.1")), "said once");
+
+        let mut dto = known("installing", Some("0.3.1"));
+        let told = after_install(&mut dto, Err(("error", "disk full".into())));
+        assert_eq!(
+            (told.status, told.error.as_deref()),
+            ("error", Some("disk full"))
+        );
+        assert_eq!(dto, told);
+        let told = after_install(&mut dto, Ok(()));
+        assert_eq!(
+            (told.status, told.error, told.version),
+            ("installed", None, dto.version)
+        );
     }
 
     #[test]

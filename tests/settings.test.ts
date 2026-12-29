@@ -874,6 +874,17 @@ test("an update that has to wait says only what for, and can be tried again", as
   ipc.invoke.mockRejectedValueOnce(new TypeError('no bridge')); el('#update-check').click(); await settle();
   expect(el('#update-state').textContent).toBe('Keebye could not look for updates. Keebye could not connect to the app. Reopen this window to retry.');
 });
+test("an update that has to wait after its download says what for", () => {
+  const show = (status: string, error: string | null) =>
+    (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error}});
+  show('installing', null);
+  const reason = 'A terminal is still running, and Keebye closes to install the update. Close your terminals first.';
+  show('available', reason);
+  expect(el('#update-state').textContent).toBe(reason);
+  expect([el('#update-install').hidden, el('#update-install').disabled]).toEqual([false, false]);
+  show('available', null);
+  expect(el('#update-state').textContent).toContain('Version 1.2 is available.');
+});
 test("Windows says before and during an update that Keebye closes", () => {
   const show = (status: string) => {
     (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error:null}});
