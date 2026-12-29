@@ -847,6 +847,34 @@ test("whoever goes to another chat while a message is on its way stays there", a
   expect(all(".run[data-kind=chat] .run-name").map(one => one.textContent)).toEqual(["Something new", "One"]);
 });
 
+test("words that come into the field while a message is on its way are kept for the next one", async () => {
+  await start();
+  const ready = async () => { app.kee.does(app.kee.chats[0].id, [], { state: "ready" }); await settle(); };
+  let arrive = slowly();
+  await say(" Why is the page slow?");
+  // Somebody speaks on, so the words come after the ones that are being sent.
+  await type("#kee-input", " Why is the page slow? And the other page? ");
+  await arrive();
+  expect([all(".said").map(one => one.textContent), field().value]).toEqual([["Why is the page slow?"], "And the other page? "]);
+  await ready();
+  arrive = slowly();
+  await say("And the other page?");
+  // Another word that only begins the same.
+  await type("#kee-input", "And the other page?! ");
+  await arrive();
+  expect(field().value).toBe("And the other page?! ");
+  // Also when they have gone to another chat with it.
+  await ready();
+  arrive = slowly();
+  await say("Look at the pictures");
+  await type("#kee-input", "Look at the pictures\nand the fonts");
+  await click("#chat-new");
+  await arrive();
+  expect(field().value).toBe("");
+  await click(".run[data-kind=chat]");
+  expect(field().value).toBe("and the fonts");
+});
+
 test("a message that is answered after another person signed in shows nothing", async () => {
   await start();
   let arrive!: (chat: unknown) => void;

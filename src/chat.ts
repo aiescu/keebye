@@ -73,6 +73,12 @@ const ALOUD = 400;
 /** What the maker of each agent says about updating it. */
 const UPDATE: Record<Works, string> = { claude: "https://code.claude.com/docs/en/setup#update-claude-code", codex: "https://learn.chatgpt.com/docs/codex/cli#getting-started" };
 
+/** What stays of `typed` when `sent` has gone out: the words that came in meanwhile, after it or in its place. */
+function rest(typed: string, sent: string): string {
+  const from = typed.trimStart(), more = from.slice(sent.length);
+  return from.startsWith(sent) && /^(\s|$)/.test(more) ? more.trimStart() : typed;
+}
+
 export function wireKee(owner: KeeOwner): Kee {
   const root = el("kee"), scroll = el("chat-scroll"), form = el("kee-form"), newest = el("chat-newest");
   let setup: AgentSetup | null = null, folders: Project[] = [], rows: ChatRow[] = [], current: string | null = null;
@@ -272,6 +278,7 @@ export function wireKee(owner: KeeOwner): Kee {
       const answer = await chatCalls.send({ id: chat?.id ?? null, text, project: chat ? chat.project?.id ?? null : project, access, keepGoing: chat?.keepGoing ?? false });
       if (who !== account) return;
       take(answer);
+      const left = rest(drafts.get(chat?.id ?? null) ?? "", text);
       drafts.delete(chat?.id ?? null);
       // Whoever has gone to another chat meanwhile stays there.
       if ((chat?.id ?? null) === current) {
@@ -279,9 +286,9 @@ export function wireKee(owner: KeeOwner): Kee {
         follows = true;
         // First the place, then the height of the text in it.
         draw();
-        field.set("");
+        field.set(rest(field.read().typed, text));
         if (!chat) land(from);
-      }
+      } else drafts.set(answer.id, left);
       owner.changed();
     } catch (error) {
       if (who === account) (chat?.id ?? null) === current ? field.problem(uiError(error)) : owner.notice(uiError(error));
