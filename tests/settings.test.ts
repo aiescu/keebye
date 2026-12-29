@@ -862,6 +862,18 @@ test("the update in the menu leads to the button that installs it", async () => 
   asked = true; events['update-open'](); await settle();
   expect([el('#panel-settings').hidden, document.activeElement?.id]).toEqual([false, 'update-state']);
 });
+test("an update that has to wait says only what for, and can be tried again", async () => {
+  (events['update-status'] as Function)({payload: {status:'available', version:'1.2', body:'Fixes', error:null}});
+  const busy = 'Keebye is still busy. Finish your dictation or wait a moment, then choose Install update again.';
+  // The sentence is the one that Rust sends.
+  expect(readFileSync('src-tauri/src/updater.rs', 'utf8')).toContain(`"${busy}"`);
+  ipc.invoke.mockRejectedValueOnce(busy); el('#update-install').click(); await settle();
+  expect(el('#update-state').textContent).toBe(busy);
+  expect([el('#update-install').hidden, el('#update-install').disabled]).toEqual([false, false]);
+  // The bridge can fail on a look too.
+  ipc.invoke.mockRejectedValueOnce(new TypeError('no bridge')); el('#update-check').click(); await settle();
+  expect(el('#update-state').textContent).toBe('Keebye could not look for updates. Keebye could not connect to the app. Reopen this window to retry.');
+});
 test("Windows says before and during an update that Keebye closes", () => {
   const show = (status: string) => {
     (events['update-status'] as Function)({payload: {status, version:'1.2', body:null, error:null}});

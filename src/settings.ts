@@ -368,7 +368,8 @@ function wireUpdates(): void {
   const run = async (command: string) => {
     const request = ++generation; check.disabled = true; install.disabled = true;
     try { const value = await invoke<UpdateState>(command); if (request === generation) render(value); }
-    catch (e) { if (request === generation) { status.textContent = `Could not update: ${uiError(e)}. Check again to retry.`; check.disabled = false; install.disabled = false; } }
+    // An install that Keebye refuses says itself what to do first. Looking again would not help then.
+    catch (e) { if (request === generation) { status.textContent = `${command === "install_update" ? "" : "Keebye could not look for updates. "}${uiError(e)}`; check.disabled = false; install.disabled = false; } }
   };
   check.addEventListener("click", () => void run("check_for_updates"));
   install.addEventListener("click", () => void run("install_update"));

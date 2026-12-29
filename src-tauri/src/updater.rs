@@ -255,13 +255,13 @@ fn failed_look(error: &Error, windows: bool) -> &'static str {
 /// On macOS the update applies at the next launch.
 pub(crate) fn spare_tasks(installer_closes_keebye: bool) -> Result<(), String> {
     if installer_closes_keebye && crate::local_agents::open_tasks() > 0 {
-        return Err("A coding task is still open, and Keebye closes to install the update. Finish or stop the task first".into());
+        return Err("A coding task is still open, and Keebye closes to install the update. Finish or stop the task first.".into());
     }
     if installer_closes_keebye && crate::agent_chat::at_work() > 0 {
-        return Err("A chat is not finished, and Keebye closes to install the update. Stop it or wait for the answer first".into());
+        return Err("A chat is not finished, and Keebye closes to install the update. Stop it or wait for the answer first.".into());
     }
     if installer_closes_keebye && crate::factory_terminals::any_running() {
-        return Err("A terminal is still running, and Keebye closes to install the update. Close your terminals first".into());
+        return Err("A terminal is still running, and Keebye closes to install the update. Close your terminals first.".into());
     }
     Ok(())
 }
@@ -274,7 +274,7 @@ pub async fn install_update(app: AppHandle) -> Result<UpdateDto, String> {
     spare_tasks(cfg!(windows))?;
     let pipeline = app.state::<AppState>();
     let reservation = pipeline.admission.reserve_update().ok_or(
-        "Dictation is busy. Stop recording and wait for processing to finish before installing.",
+        "Keebye is still busy. Finish your dictation or wait a moment, then choose Install update again.",
     )?;
     let update = {
         let state = app.state::<UpdateState>();
