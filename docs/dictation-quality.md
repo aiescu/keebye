@@ -63,10 +63,11 @@ Cleanup takes out “um” and “uh”. In German and Portuguese “um” is an
 ordinary word. Choose every language you dictate in under **Settings →
 Speech**, in **Languages you speak**. “Um” then goes only where it stands
 between pauses, where you say it twice or in a sentence that is clearly
-English. If you chose Portuguese and not English, it stays between pauses
-too: “Um, talvez dois.” If you never chose a language, Keebye goes by the
-languages of your computer and English. Apple Speech hears only the language
-of your Mac, so with it that one counts.
+English. Right before a number it stays, because a lost “um” in “Treffen um
+14 Uhr” is worse than a filler in “um 5 chairs”. If you chose Portuguese and
+not English, it stays between pauses too: “Um, talvez dois.” If you never
+chose a language, Keebye goes by the languages of your computer and English.
+Apple Speech hears only the language of your Mac, so with it that one counts.
 
 ## Correcting what you heard
 
