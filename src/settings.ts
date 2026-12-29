@@ -318,6 +318,7 @@ function renderPremium(): void {
   cloudOption.disabled = !capabilities.cloudStt;
   (document.querySelector('#polish-mode option[value="local_llm"]') as HTMLOptionElement).disabled = !canUsePolish();
   renderCanaryControls();
+  renderLivePreview();
   document.getElementById("speech-upgrade")!.hidden = accountSignedIn === false || premiumVerificationRequired || (capabilities.canary && capabilities.localLlm);
   document.getElementById("premium-hint")!.textContent = accountSignedIn === false
     ? "Sign in to dictate. Your speech preferences are saved on this device." : premiumVerificationRequired
@@ -1635,6 +1636,17 @@ function renderFactory(): void {
   factory.render(pending);
 }
 
+const livePreviewHint = document.getElementById("live-preview-hint")!;
+const livePreviewText = livePreviewHint.textContent;
+/** Only Parakeet gives words before the end. The saved choice waits until it dictates again. */
+function renderLivePreview(): void {
+  const works = speechDownloadTarget().startsWith("parakeet");
+  const input = document.getElementById("live-preview") as HTMLInputElement;
+  input.disabled = !works;
+  input.checked = works && pending.live_preview;
+  write(livePreviewHint, works ? livePreviewText : "Your speech engine shows its words when you finish, so this works only with Parakeet.");
+}
+
 const SWITCHES = [
   ["agents-can-ask", "agents_can_ask"],
   ["live-preview", "live_preview"],
@@ -1657,6 +1669,7 @@ function renderControls(): void {
   for (const [id, field] of SWITCHES) {
     (document.getElementById(id) as HTMLInputElement).checked = pending[field];
   }
+  renderLivePreview();
   (document.getElementById("task-autonomy-cap") as HTMLSelectElement).value =
     pending.task_autonomy_cap;
   (document.getElementById("dictation-mode") as HTMLSelectElement).value =

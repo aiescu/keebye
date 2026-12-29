@@ -1771,6 +1771,30 @@ test("per-app cleanup names the app and keeps its id in the tooltip", async () =
   expect(el("#perapp-list [title]").title).toBe("com.tinyspeck.slackmacgap");
 });
 
+test.each(["canary", "canary_202612", "native", "cloud"])("Show words as you speak waits for Parakeet while %s dictates, and says why", async engine => {
+  const says = el("#live-preview-hint").textContent;
+  expect([el("#live-preview").disabled, el("#live-preview").checked]).toEqual([false, true]);
+  backend.stt_engine = engine; events["settings-changed"](); await settle();
+  expect(el("#stt-engine").value).toBe(engine);
+  expect([el("#live-preview").disabled, el("#live-preview").checked]).toEqual([true, false]);
+  expect(el("#live-preview-hint").textContent).toMatch(/Parakeet/);
+  change("#history-enabled", false); await settle();
+  expect(el("#live-preview").disabled).toBe(true);
+  // The choice stays as it was saved and is back with Parakeet.
+  expect(backend.live_preview).toBe(true);
+  backend.stt_engine = "parakeet_fp32"; events["settings-changed"](); await settle();
+  expect([el("#live-preview").disabled, el("#live-preview").checked]).toEqual([false, true]);
+  expect(el("#live-preview-hint").textContent).toBe(says);
+});
+
+test("without Pro, Show words as you speak follows the Parakeet that dictates in place of Canary", async () => {
+  backend.stt_engine = "canary"; events["settings-changed"](); await settle();
+  expect(el("#live-preview").disabled).toBe(true);
+  (events["auth-state-changed"] as Function)({ payload: { authenticated: true, user: null, entitlement: { status: "free" }, capabilities: { canary: false, localLlm: false } } });
+  await settle();
+  expect(el("#live-preview").disabled).toBe(false);
+});
+
 test("pointing at a language or an app in Settings says what a click does", async () => {
   Object.assign(backend, { languages: ["en"], per_app_enhancement: { "com.tinyspeck.slackmacgap": true } });
   change("#history-enabled", false); await settle();
