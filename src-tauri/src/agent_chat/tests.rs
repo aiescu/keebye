@@ -412,6 +412,12 @@ fn a_conversation_that_its_program_lost_goes_on_from_the_chat() {
     let told = stage.read("start-stdin");
     assert!(told.contains("My dog is Bo") && told.contains("Who is my dog?"));
     assert_eq!(stage.read("visits").lines().count(), 2);
+    // It never stopped, so nothing stands there as if it had.
+    let all = items(&desk, &id);
+    assert!(!all.iter().any(|item| matches!(item, Item::Note { .. })));
+    let said =
+        |item: &&Item| matches!(item, Item::Step { text, .. } if text == "Read this chat again");
+    assert_eq!(all.iter().filter(said).count(), 1);
 }
 
 #[test]

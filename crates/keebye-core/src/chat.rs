@@ -208,6 +208,17 @@ impl Log {
         }
     }
 
+    /// The program has lost the conversation and gets it from this chat. The
+    /// work goes on meanwhile, so this is a step of it. A note would say that
+    /// it had stopped.
+    pub fn begins_anew(&mut self, agent: &str) {
+        let why = format!("{agent} no longer has the earlier part");
+        let read = "Read this chat again".into();
+        self.step(None, Icon::Read, read, Some(why), Progress::Done);
+        let state = Progress::Running;
+        self.step(None, Icon::Think, "Thinking".into(), None, state);
+    }
+
     /// A step under the number it has, or as a new one. Returns its number.
     fn step(
         &mut self,
@@ -610,6 +621,24 @@ mod tests {
             &log.take_changed()[..],
             [Item::Note { seq: 2, .. }]
         ));
+    }
+
+    #[test]
+    fn a_lost_conversation_is_a_step_of_work_that_goes_on() {
+        let mut log = Log::default();
+        log.you("Hello", AT);
+        log.think();
+        log.begins_anew("Claude Code");
+        let step = Item::Step {
+            seq: 2,
+            icon: Icon::Read,
+            text: "Read this chat again".into(),
+            detail: Some("Claude Code no longer has the earlier part".into()),
+            state: Progress::Done,
+        };
+        assert_eq!(log.items()[1], step);
+        // The page has something to count the time on.
+        assert!(log.items()[2].is_thinking());
     }
 
     #[test]
