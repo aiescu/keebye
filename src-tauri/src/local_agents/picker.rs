@@ -417,9 +417,14 @@ pub(crate) fn reopen(path: &Path) -> Result<Folder, String> {
     validate(path).map(|Picked(repo)| Folder(repo))
 }
 
-/// The same for the folder of a chat.
-pub(crate) fn reopen_any(path: &Path) -> Result<Folder, String> {
+/// The same for the folder of a chat, when a new one is to work there too.
+pub(super) fn reopen_any(path: &Path) -> Result<Folder, String> {
     validate_any_with(path, install::git()).map(|Picked(repo)| Folder(repo))
+}
+
+/// The folder of a chat that goes on.
+pub(crate) fn reopen_in_chat(path: &Path) -> Result<Folder, String> {
+    reopen_any(path).map_err(folders::in_chat)
 }
 
 /// The draft stores immutable identities, not a path looked up again at

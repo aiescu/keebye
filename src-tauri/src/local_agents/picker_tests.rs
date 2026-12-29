@@ -327,6 +327,17 @@ fn a_chat_works_in_any_folder_of_the_person() {
 }
 
 #[test]
+fn a_chat_that_has_begun_does_not_ask_for_another_folder() {
+    let sandbox = Sandbox::new();
+    let gone = picker::reopen_in_chat(&sandbox.root.join("gone")).err();
+    let says =
+        "This folder is no longer there. Put it back, or start a new chat with another folder.";
+    assert_eq!(gone.as_deref(), Some(says));
+    let home = picker::reopen_in_chat(&dirs::home_dir().unwrap()).err();
+    assert!(home.unwrap().ends_with("You can do that in a new chat."));
+}
+
+#[test]
 fn a_folder_that_no_chat_gets_has_its_own_reason() {
     use folders::{BROKEN_GIT, HOME, MISSING, NAME, SYSTEM};
     let sandbox = Sandbox::new();
